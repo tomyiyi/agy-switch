@@ -139,6 +139,13 @@ struct DashboardView: View {
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.brandOrange.opacity(0.4), lineWidth: 1))
                 }
 
+                // P1 当前活跃会话上下文健康度监控条（本地只读，零风控）
+                if let ctx = store.analytics?.active_context {
+                    ActiveContextBanner(ctx: ctx) {
+                        store.refreshAnalytics(showFeedback: true)
+                    }
+                }
+
                 // Hero 当前运行账号主舱
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .center, spacing: 12) {

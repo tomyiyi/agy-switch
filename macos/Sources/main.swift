@@ -104,32 +104,250 @@ struct MainRootView: View {
     @ObservedObject var store: SwitchStore
     @State private var tab: SidebarTab = .dashboard
 
+    private var isGeminiTab: Bool { tab == .gemini || tab == .geminiAccounts }
+
     var body: some View {
         NavigationSplitView {
-            List(SidebarTab.allCases, selection: $tab) { item in
-                Label(item.rawValue, systemImage: item.icon)
-                    .font(.system(size: 13, weight: .medium))
-                    .tag(item)
+            List(selection: $tab) {
+                Section {
+                    ForEach([SidebarTab.dashboard, .accounts, .analytics, .search, .handoff]) { item in
+                        HStack(spacing: 6) {
+                            Label {
+                                Text(item.rawValue)
+                                    .lineLimit(1)
+                            } icon: {
+                                Image(systemName: item.icon).foregroundColor(DS.brandBlue)
+                            }
+                            .font(.system(size: 13, weight: .medium))
+                            Spacer(minLength: 4)
+                            if item == .accounts, let cnt = store.status?.accounts.count, cnt > 0 {
+                                Text("\(cnt)")
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(tab == item ? .white.opacity(0.9) : .secondary)
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(tab == item ? Color.white.opacity(0.22) : Color.primary.opacity(0.06)))
+                            }
+                        }
+                        .padding(.vertical, 1.5)
+                        .tag(item)
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        Text("AGY")
+                            .font(.system(size: 9, weight: .heavy, design: .rounded))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(DS.brandBlue))
+                        Text("反重力 · Antigravity")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(DS.brandBlue)
+                            .lineLimit(1)
+                        Spacer()
+                        Circle()
+                            .fill(store.status?.running_id.isEmpty == false ? DS.brandGreen : Color.gray.opacity(0.45))
+                            .frame(width: 6, height: 6)
+                    }
+                    .padding(.top, 4)
+                    .padding(.bottom, 3)
+                }
+
+                Section {
+                    HStack(spacing: 6) {
+                        Label {
+                            Text("总览与接力")
+                                .lineLimit(1)
+                        } icon: {
+                            Image(systemName: SidebarTab.gemini.icon).foregroundColor(DS.brandPurple)
+                        }
+                        .font(.system(size: 13, weight: .medium))
+                        Spacer(minLength: 4)
+                        if let slot = store.geminiStatus?.active_slot, !slot.isEmpty {
+                            Text(slot)
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundColor(tab == .gemini ? .white.opacity(0.95) : DS.brandPurple)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(tab == .gemini ? Color.white.opacity(0.24) : DS.brandPurple.opacity(0.14)))
+                        }
+                    }
+                    .padding(.vertical, 1.5)
+                    .tag(SidebarTab.gemini)
+
+                    HStack(spacing: 6) {
+                        Label {
+                            Text("账号池")
+                                .lineLimit(1)
+                        } icon: {
+                            Image(systemName: SidebarTab.geminiAccounts.icon).foregroundColor(DS.brandPurple)
+                        }
+                        .font(.system(size: 13, weight: .medium))
+                        Spacer(minLength: 4)
+                        if let cnt = store.geminiStatus?.accounts.count, cnt > 0 {
+                            Text("\(cnt)")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundColor(tab == .geminiAccounts ? .white.opacity(0.9) : DS.brandPurple)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(tab == .geminiAccounts ? Color.white.opacity(0.22) : DS.brandPurple.opacity(0.12)))
+                        }
+                    }
+                    .padding(.vertical, 1.5)
+                    .tag(SidebarTab.geminiAccounts)
+                } header: {
+                    HStack(spacing: 6) {
+                        Text("GEM")
+                            .font(.system(size: 9, weight: .heavy, design: .rounded))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(DS.brandPurple))
+                        Text("Gemini App")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(DS.brandPurple)
+                            .lineLimit(1)
+                        Spacer()
+                        Circle()
+                            .fill(store.geminiStatus?.running_id.isEmpty == false ? DS.brandPurple : Color.gray.opacity(0.45))
+                            .frame(width: 6, height: 6)
+                    }
+                    .padding(.top, 8)
+                    .padding(.bottom, 3)
+                }
+
+                Section {
+                    ForEach([SidebarTab.doctor, .settings, .about]) { item in
+                        Label(item.rawValue, systemImage: item.icon)
+                            .font(.system(size: 13, weight: .medium))
+                            .padding(.vertical, 1.5)
+                            .tag(item)
+                    }
+                } header: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 9.5))
+                        Text("系统工具")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundColor(.secondary)
+                    .padding(.top, 8)
+                    .padding(.bottom, 3)
+                }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 158, ideal: 172, max: 196)
+            .navigationSplitViewColumnWidth(min: 206, ideal: 220, max: 250)
+            .safeAreaInset(edge: .top) {
+                VStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        Button {
+                            if isGeminiTab { tab = .dashboard }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(!isGeminiTab ? Color.white : DS.brandBlue)
+                                    .frame(width: 6, height: 6)
+                                Text("反重力")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .foregroundColor(!isGeminiTab ? .white : .primary)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(!isGeminiTab ? DS.brandBlue : Color.clear)
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            if !isGeminiTab { tab = .gemini }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(isGeminiTab ? Color.white : DS.brandPurple)
+                                    .frame(width: 6, height: 6)
+                                Text("Gemini")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .foregroundColor(isGeminiTab ? .white : .primary)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(isGeminiTab ? DS.brandPurple : Color.clear)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(3)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.06)))
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
+                    Divider()
+                }
+            }
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 6) {
                     Divider()
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(store.status?.running_id.isEmpty == false ? DS.brandBlue : Color.gray)
-                            .frame(width: 8, height: 8)
-                        Text(store.status?.running_id.isEmpty == false ? store.status!.running_id : "未运行")
-                            .font(.caption.bold())
-                            .lineLimit(1)
-                        Spacer()
-                        Text("v\(APP_VERSION)")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(.secondary)
+                    Button {
+                        tab = .dashboard
+                    } label: {
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 2).fill(DS.brandBlue).frame(width: 3, height: 14)
+                            Text("AGY")
+                                .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                                .foregroundColor(DS.brandBlue)
+                                .fixedSize()
+                            Text(store.status?.running_id.isEmpty == false ? store.status!.running_id : "未运行")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 2)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5.5)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.brandBlue.opacity(0.08)))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 10)
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 10)
+
+                    Button {
+                        tab = .gemini
+                    } label: {
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 2).fill(DS.brandPurple).frame(width: 3, height: 14)
+                            Text("GEM")
+                                .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                                .foregroundColor(DS.brandPurple)
+                                .fixedSize()
+                            let gRun = store.geminiStatus?.running_id ?? ""
+                            let gSlot = store.geminiStatus?.active_slot ?? ""
+                            Text(gRun.isEmpty ? "未运行" : (gSlot.isEmpty ? gRun : "\(gRun) · \(gSlot)"))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 2)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5.5)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.brandPurple.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 10)
+
+                    HStack {
+                        Spacer()
+                        Text("AGY Switch v\(APP_VERSION)")
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .foregroundColor(.secondary.opacity(0.75))
+                        Spacer()
+                    }
+                    .padding(.bottom, 6)
                 }
             }
         } detail: {
@@ -138,7 +356,11 @@ struct MainRootView: View {
                     switch tab {
                     case .dashboard: DashboardView(store: store)
                     case .accounts: AccountsView(store: store)
+                    case .analytics: AnalyticsView(store: store)
+                    case .search: SearchView(store: store)
                     case .handoff: HandoffView(store: store)
+                    case .gemini: GeminiAppView(store: store)
+                    case .geminiAccounts: GeminiAccountsView(store: store)
                     case .doctor: DoctorView(store: store)
                     case .settings: SettingsView(store: store)
                     case .about: AboutView()
@@ -403,6 +625,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(NSMenuItem.separator())
         }
 
+        if let gAccounts = store.geminiStatus?.accounts, !gAccounts.isEmpty {
+            let gHeader = NSMenuItem(title: "✨ Gemini App 账号切换：", action: nil, keyEquivalent: "")
+            gHeader.isEnabled = false
+            menu.addItem(gHeader)
+            for gAcc in gAccounts.prefix(8) {
+                let badge = gAcc.running ? " ● 运行中" : (gAcc.logged_in ? "" : " · 待登录")
+                let gItem = NSMenuItem(
+                    title: "  \(gAcc.label)\(badge)",
+                    action: #selector(menuSwitchGeminiAccount(_:)),
+                    keyEquivalent: ""
+                )
+                gItem.target = self
+                gItem.representedObject = gAcc.id
+                menu.addItem(gItem)
+            }
+            menu.addItem(NSMenuItem.separator())
+        }
+
         let handoffItem = NSMenuItem(title: "生成 HANDOFF_AUTO.md 并复制接力词", action: #selector(menuSaveHandoff), keyEquivalent: "h")
         handoffItem.target = self
         menu.addItem(handoffItem)
@@ -429,6 +669,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func menuSwitchAccount(_ sender: NSMenuItem) {
         if let targetId = sender.representedObject as? String {
             store.switchTo(targetId)
+        }
+    }
+
+    @objc private func menuSwitchGeminiAccount(_ sender: NSMenuItem) {
+        if let targetId = sender.representedObject as? String {
+            store.switchGeminiTo(targetId)
         }
     }
 

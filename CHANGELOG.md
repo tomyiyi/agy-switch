@@ -1,5 +1,26 @@
 # 更新日志 (CHANGELOG)
 
+## v5.12.0 (2026-11-29)
+- **Gemini App 跨号无缝工作接力闭环（`--cli-gemini-handoff` / `--cli-gemini-sync`）**：
+  - **自动桥接共享工作区与 Skills/MCP**：新建或同步 Gemini 隔离实例时，自动软链共享真实 `Desktop`（避免新账号变成空白新目录找不到原工作区）、`~/.gemini/skills`、`~/.gemini/GEMINI.md` 及初始自定义 MCP 配置（严守红线，绝不触碰 `auth` 登录态）。
+  - **原生多账号槽位感知**：只读识别 `com.google.GeminiMacOS/Data/user1, user2...` 槽位与当前激活槽位，以及 `~/.gemini/tasks/c_*` 最近任务目录。
+  - **切号自动生成 `HANDOFF_GEMINI.md` & 带绝对路径续接词**：支持在「Gemini App」页填写一句交接备注并一键生成工作区交接单（自动关联 `git status` 与现有 `HANDOFF.md` / `HANDOFF_AUTO.md`，打通 Antigravity ↔ Gemini App 双向接力），切号时自动复制带原工作区绝对路径的续接提示词。
+- **单元测试扩充至 18 项**：新增 `test_gemini_handoff_and_shared_assets_bridge`。
+
+## v5.11.0 (2026-11-29)
+- **P2 跨账号全池历史对话全文检索（`--cli-search` + `SearchView`）**：
+  - 侧边栏新增 **「全池检索」**，100% 本地只读复用 Antigravity 原生 SQLite `conversations_fts` 索引（多词空格 AND 匹配，支持中英文），实测横跨 11 个隔离账号全池检索 `<450ms`。
+  - 自动按 `conversation_id` 跨账号去重并优先归属拥有本地非软链 `transcript.jsonl` 的隔离账号，结果卡片标注命中角色（`用户` / `AI` / `标题`）与上下文摘要，支持一键 **「复制上下文」**、**「生成交接单」** 或 **「切到此号」**。
+- **单元测试扩充至 17 项**：新增 `test_search_all_conversations_cross_account_dedup_and_snippet` 覆盖多词检索、跨账号归属去重、摘要截取与单号筛选。
+
+## v5.10.0 (2026-11-29)
+- **P0 全池本地只读用量看板（`--cli-analytics` + `AnalyticsView`）**：
+  - 严格遵守本地只读安全红线（零公网、零 CDP 注入、零触碰 OAuth），只读解析全账号池 `transcript.jsonl` 与 `conversation_summaries.db`，内置 `(realpath, mtime, size)` 增量缓存（冷扫 `~650ms`、热扫 `<50ms`）与软链共享会话自动去重。
+  - 提供 **7 天 / 30 天 / 90 天 / 全部** 窗口与按账号下钻筛选，呈现总 Token 吞吐（Fresh Input / Cache Read / Output 拆解）、缓存命中率、**短间隔异常掉缓存检出**（自动排除 `CHECKPOINT` 压缩导致的合法重建）、公开列表价等效参考费用（支持 `¥ CNY / $ USD` 切换）、**近 16 周 GitHub 风格活跃热力图**、各账号用量排行条形图与 Top 20 最近活跃会话明细。
+- **P1 当前活跃上下文健康度监控（`ActiveContextBanner`）**：
+  - 在「总览」页与「用量看板」顶部实时展示当前运行账号最新会话的真实 Context Token 占用进度、缓存命中率、已压缩次数与异常掉缓存红标预警。
+- **单元测试扩充至 16 项**：新增 `test_collect_usage_analytics_dedup_cache_drop_and_active_context` 覆盖软链去重、掉缓存检出、压缩防误报、SQLite 标题读取与增量缓存一致性。
+
 ## v5.8.0 (2026-11-25)
 - **全场景 Clash 节点直控闭环**：继总览页后，顶部系统菜单栏（`⚡` 下拉菜单新增「切换 Clash 节点」子菜单与「自动优选」）及全局浮窗 `QuickSwitchHUDView`（`⌃⌥A` 底部哨兵胶囊点击弹出 `NetworkSentinelPopover`）现已全数打通，不打开主窗口即可随时切换与优选健康节点。
 - **账号池全布局视觉对齐与搜索增强**：`AccountsView` 搜索框扩展支持邮箱与家庭组字母（如搜 `busmus` 或 `D`）；列表模式 `AccountListRow` 与紧凑模式 `CompactMiniAccountCard` 同步呈现同邮箱撞车提醒（`duplicateTarget`），三种布局体验完全一致。

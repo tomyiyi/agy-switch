@@ -12,6 +12,7 @@ import glob
 import http.client
 import json
 import os
+import plistlib
 import re
 import signal
 import shutil
@@ -23,11 +24,11 @@ import time
 import urllib.parse
 import urllib.request
 import urllib.error
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 
-APP_VERSION = "5.8.0"
+APP_VERSION = "5.12.0"
 
 _raw_home = str(Path.home())
 HOME = (
@@ -37,13 +38,28 @@ HOME = (
 )
 MULTI_DIR = HOME / ".antigravity_multi_instances"
 APP_DIR = HOME / "Desktop" / "Antigravity多开管理"
+GEMINI_MULTI_DIR = HOME / ".gemini_app_multi_instances"
+GEMINI_APP_DIR = HOME / "Desktop" / "Gemini多开管理"
+GEMINI_APP_CANDIDATES = (
+    "/Applications/Gemini.app",
+    "/Applications/Google Gemini.app",
+    "/Applications/Gemini Desktop.app",
+)
 STATE_DIR = HOME / ".agy-switch"
 STATE_FILE = STATE_DIR / "state.json"
 LOCK_FILE = STATE_DIR / "state.lock"
 NET_CACHE_FILE = STATE_DIR / "network_cache.json"
+ANALYTICS_CACHE_FILE = STATE_DIR / "analytics_cache.json"
+ANALYTICS_CACHE_VERSION = 1
 NET_CACHE_TTL = 60.0
+# 等效 API 公开参考价（USD / 1M tokens，仅作订阅制用量参考估算）
+PRICE_FRESH_INPUT_PER_M = 1.25
+PRICE_CACHE_READ_PER_M = 0.125
+PRICE_OUTPUT_PER_M = 10.0
+USD_TO_CNY = 7.25
+DEFAULT_MAX_CONTEXT_TOKENS = 1_000_000
 DEFAULT_WORKSPACE = str(HOME / "Desktop" / "workspace")
-RELAY_PROMPT = "请先阅读 HANDOFF_AUTO.md，接力继续刚才未完成的工作。"
+RELAY_PROMPT = "请先阅读 HANDOFF.md（如有需要再看 HANDOFF_AUTO.md），接力继续刚才未完成的工作。"
 WARN_5H_LIMIT = 200
 WARN_7D_LIMIT = 1000
 
@@ -80,12 +96,14 @@ def load_state() -> dict:
     base = {
         "cooldowns": {},
         "notes": {},
+        "gemini_notes": {},
         "calibrations": {},
         "workspace": DEFAULT_WORKSPACE,
         "workspaces": [DEFAULT_WORKSPACE],
         "warn_5h_limit": WARN_5H_LIMIT,
         "warn_7d_limit": WARN_7D_LIMIT,
         "last_switch": "",
+        "last_gemini_switch": "",
         "switch_history": [],
         "auto_paste": False,
     }
@@ -97,6 +115,8 @@ def load_state() -> dict:
                     base["cooldowns"] = loaded["cooldowns"]
                 if isinstance(loaded.get("notes"), dict):
                     base["notes"] = loaded["notes"]
+                if isinstance(loaded.get("gemini_notes"), dict):
+                    base["gemini_notes"] = loaded["gemini_notes"]
                 if isinstance(loaded.get("calibrations"), dict):
                     base["calibrations"] = loaded["calibrations"]
                 if isinstance(loaded.get("workspace"), str) and loaded["workspace"].strip():
@@ -111,6 +131,8 @@ def load_state() -> dict:
                     base["warn_7d_limit"] = int(loaded["warn_7d_limit"])
                 if isinstance(loaded.get("last_switch"), str):
                     base["last_switch"] = loaded["last_switch"]
+                if isinstance(loaded.get("last_gemini_switch"), str):
+                    base["last_gemini_switch"] = loaded["last_gemini_switch"]
                 if isinstance(loaded.get("switch_history"), list):
                     base["switch_history"] = [x for x in loaded["switch_history"] if isinstance(x, dict)]
                 if isinstance(loaded.get("auto_paste"), bool):
@@ -265,6 +287,754 @@ def scan_account_metrics(gemini_dir: Path):
         "latest_mtime": latest_mtime,
         "latest_active": datetime.fromtimestamp(latest_mtime).strftime("%m-%d %H:%M") if latest_mtime else "从未",
         "sessions": sessions,
+    }
+
+
+def _estimate_cost_usd(input_tokens: int, cache_read_tokens: int, output_tokens: int) -> float:
+    """基于公开标准 API 列表价保守估算等效参考费用（订阅制并非按量计费）。"""
+    fresh_in = max(0, input_tokens - cache_read_tokens)
+    cost = (
+        (fresh_in / 1_000_000.0) * PRICE_FRESH_INPUT_PER_M
+        + (max(0, cache_read_tokens) / 1_000_000.0) * PRICE_CACHE_READ_PER_M
+        + (max(0, output_tokens) / 1_000_000.0) * PRICE_OUTPUT_PER_M
+    )
+    return round(cost, 4)
+
+
+def _parse_transcript_usage(file_path: str) -> dict:
+    """只读解析单个 transcript.jsonl，提取真实 Token、缓存命中率、压缩次数、报错与短间隔异常掉缓存。"""
+    st = os.stat(file_path)
+    mtime = st.st_mtime
+    size = st.st_size
+    parts = Path(file_path).parts
+    conv_id = parts[-4] if len(parts) >= 4 else "unknown"
+
+    turns = 0
+    requests = 0
+    input_tokens = 0
+    cache_read_tokens = 0
+    output_tokens = 0
+    compactions = 0
+    errors = 0
+    cache_drops = 0
+    latest_context_tokens = 0
+    latest_cache_hit_rate = 0.0
+    first_ts = 0.0
+    last_ts = 0.0
+    daily: Dict[str, Dict[str, int]] = {}
+
+    prev_req_ts = 0.0
+    prev_req_in = 0
+    prev_req_hit = 0.0
+    compacted_since_prev = False
+
+    def _bucket(ts_val: float) -> Dict[str, int]:
+        day_key = datetime.fromtimestamp(ts_val if ts_val > 0 else mtime).strftime("%Y-%m-%d")
+        b = daily.get(day_key)
+        if b is None:
+            b = {"req": 0, "turns": 0, "in": 0, "cache": 0, "out": 0, "drops": 0, "compactions": 0, "errors": 0}
+            daily[day_key] = b
+        return b
+
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="replace") as fp:
+            for line in fp:
+                if not line.strip():
+                    continue
+                # 快速跳过无需统计的 GENERIC/SYSTEM 行以提升解析速度
+                if (
+                    '"PLANNER_RESPONSE"' not in line
+                    and '"USER_INPUT"' not in line
+                    and '"CHECKPOINT"' not in line
+                    and '"ERROR_MESSAGE"' not in line
+                ):
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                t = obj.get("type", "")
+                ts = _parse_iso_ts(obj.get("created_at", "")) or mtime
+                if ts > 0:
+                    if first_ts == 0.0 or ts < first_ts:
+                        first_ts = ts
+                    if ts > last_ts:
+                        last_ts = ts
+
+                if t == "USER_INPUT":
+                    turns += 1
+                    _bucket(ts)["turns"] += 1
+                elif t == "CHECKPOINT":
+                    compactions += 1
+                    compacted_since_prev = True
+                    _bucket(ts)["compactions"] += 1
+                elif t == "ERROR_MESSAGE":
+                    errors += 1
+                    _bucket(ts)["errors"] += 1
+                elif t == "PLANNER_RESPONSE":
+                    requests += 1
+                    in_tok = int(obj.get("input_tokens") or 0)
+                    cache_tok = int(obj.get("cache_read_tokens") or 0)
+                    out_tok = int(obj.get("output_tokens") or 0)
+                    if cache_tok > in_tok > 0:
+                        cache_tok = in_tok
+                    input_tokens += max(0, in_tok)
+                    cache_read_tokens += max(0, cache_tok)
+                    output_tokens += max(0, out_tok)
+
+                    b = _bucket(ts)
+                    b["req"] += 1
+                    b["in"] += max(0, in_tok)
+                    b["cache"] += max(0, cache_tok)
+                    b["out"] += max(0, out_tok)
+
+                    if in_tok > 0:
+                        hit = cache_tok / in_tok
+                        latest_context_tokens = in_tok
+                        latest_cache_hit_rate = hit
+                        # 5 分钟内连续高上下文请求且未经历压缩，缓存命中率从 >=70% 骤降至 <30% 视为异常掉缓存
+                        if (
+                            not compacted_since_prev
+                            and prev_req_ts > 0
+                            and 0 < (ts - prev_req_ts) <= 300
+                            and prev_req_in >= 20_000
+                            and in_tok >= 20_000
+                            and prev_req_hit >= 0.70
+                            and hit < 0.30
+                        ):
+                            cache_drops += 1
+                            b["drops"] += 1
+                        prev_req_ts = ts
+                        prev_req_in = in_tok
+                        prev_req_hit = hit
+                        compacted_since_prev = False
+    except Exception:
+        pass
+
+    return {
+        "mtime": mtime,
+        "size": size,
+        "conv_id": conv_id,
+        "turns": turns,
+        "requests": requests,
+        "input_tokens": input_tokens,
+        "cache_read_tokens": cache_read_tokens,
+        "output_tokens": output_tokens,
+        "compactions": compactions,
+        "errors": errors,
+        "cache_drops": cache_drops,
+        "latest_context_tokens": latest_context_tokens,
+        "latest_cache_hit_rate": round(latest_cache_hit_rate, 4),
+        "first_ts": first_ts or mtime,
+        "last_ts": last_ts or mtime,
+        "daily": daily,
+    }
+
+
+def _load_conversation_titles(gemini_dir: Path) -> Dict[str, Dict[str, str]]:
+    """只读读取 conversation_summaries.db 中的会话标题与工作区名（永不写库）。"""
+    db_path = gemini_dir / "antigravity" / "conversation_summaries.db"
+    if not db_path.is_file():
+        return {}
+    out: Dict[str, Dict[str, str]] = {}
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
+        rows = conn.execute(
+            "SELECT conversation_id, title, workspace_uris FROM conversation_summaries"
+        ).fetchall()
+        for cid, title, ws_uris in rows:
+            if not cid:
+                continue
+            ws_name = ""
+            if ws_uris:
+                try:
+                    raw = str(ws_uris)
+                    if raw.startswith("["):
+                        arr = json.loads(raw)
+                        if arr:
+                            raw = str(arr[0])
+                    raw = urllib.parse.unquote(raw.replace("file://", "")).rstrip("/")
+                    ws_name = os.path.basename(raw) if raw else ""
+                except Exception:
+                    ws_name = ""
+            out[str(cid)] = {"title": (title or "").strip(), "workspace": ws_name}
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return out
+
+
+def _iter_account_gemini_dirs() -> List[tuple]:
+    """列出所有账号 ID 及其 .gemini 目录（main 排最后以便软链去重时优先归属具体隔离账号）。"""
+    items: List[tuple] = []
+    if MULTI_DIR.is_dir():
+        for entry in sorted(MULTI_DIR.iterdir(), key=lambda p: natural_sort_key(p.name)):
+            if entry.is_dir() and not entry.name.startswith("."):
+                gdir = entry / ".gemini"
+                if gdir.is_dir():
+                    items.append((entry.name, gdir))
+    main_g = HOME / ".gemini"
+    if main_g.is_dir():
+        items.append(("main", main_g))
+    return items
+
+
+def collect_usage_analytics(
+    days: int = 30,
+    account_filter: str = "",
+    running_id: str = "",
+) -> dict:
+    """
+    全池本地只读用量与上下文健康度分析（带增量 mtime+size 缓存，零风控）。
+    - days: 统计窗口天数（7 / 30 / 90 / 365，0 或 <=0 表示全部历史）
+    - account_filter: 仅汇总指定账号（空串=全池去重汇总）
+    """
+    t0 = time.time()
+    days = int(days) if days is not None else 30
+    account_filter = (account_filter or "").strip()
+    now_dt = datetime.now()
+    cutoff_day = (now_dt - timedelta(days=days - 1)).strftime("%Y-%m-%d") if days > 0 else ""
+
+    # 读取增量缓存
+    cache_files: Dict[str, dict] = {}
+    cache_dirty = False
+    if ANALYTICS_CACHE_FILE.is_file():
+        try:
+            raw_cache = json.loads(ANALYTICS_CACHE_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw_cache, dict) and raw_cache.get("version") == ANALYTICS_CACHE_VERSION:
+                if isinstance(raw_cache.get("files"), dict):
+                    cache_files = raw_cache["files"]
+        except Exception:
+            cache_files = {}
+
+    account_dirs = _iter_account_gemini_dirs()
+    title_map: Dict[str, Dict[str, str]] = {}
+    for _, gdir in account_dirs:
+        for cid, meta in _load_conversation_titles(gdir).items():
+            if cid not in title_map or (not title_map[cid]["title"] and meta["title"]):
+                title_map[cid] = meta
+
+    # 扫描所有 transcript.jsonl 并按 realpath 去重
+    seen_realpaths: Dict[str, str] = {}
+    shared_deduped_count = 0
+    parsed_entries: List[tuple] = []  # (account_id, realpath, entry)
+    live_realpaths = set()
+
+    for acc_id, gdir in account_dirs:
+        pattern = str(gdir / "antigravity" / "brain" / "*" / ".system_generated" / "logs" / "transcript.jsonl")
+        for fpath in glob.glob(pattern):
+            if not os.path.isfile(fpath):
+                continue
+            try:
+                st = os.stat(fpath)
+                if st.st_size <= 0:
+                    continue
+                rpath = os.path.realpath(fpath)
+            except OSError:
+                continue
+
+            live_realpaths.add(rpath)
+            if rpath in seen_realpaths:
+                shared_deduped_count += 1
+                # 若用户显式筛选了当前账号，仍允许看到该账号挂载的共享会话
+                if not account_filter or account_filter != acc_id:
+                    continue
+            else:
+                seen_realpaths[rpath] = acc_id
+
+            cached = cache_files.get(rpath)
+            if cached and cached.get("mtime") == st.st_mtime and cached.get("size") == st.st_size:
+                entry = cached
+            else:
+                entry = _parse_transcript_usage(rpath)
+                cache_files[rpath] = entry
+                cache_dirty = True
+
+            parsed_entries.append((acc_id, rpath, entry))
+
+    # 清理已删除文件的旧缓存条目
+    stale_keys = [k for k in cache_files if k not in live_realpaths]
+    if stale_keys:
+        for k in stale_keys:
+            cache_files.pop(k, None)
+        cache_dirty = True
+
+    if cache_dirty:
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            _atomic_write_text(
+                ANALYTICS_CACHE_FILE,
+                json.dumps({"version": ANALYTICS_CACHE_VERSION, "files": cache_files}, ensure_ascii=False),
+            )
+        except Exception:
+            pass
+
+    # 汇总指标
+    total_req = 0
+    total_turns = 0
+    total_in = 0
+    total_cache = 0
+    total_out = 0
+    total_compactions = 0
+    total_errors = 0
+    total_drops = 0
+
+    by_account: Dict[str, dict] = {}
+    daily_agg: Dict[str, dict] = {}
+    session_rows: List[dict] = []
+    active_ctx_candidate: Optional[tuple] = None  # (last_ts, acc_id, entry)
+
+    for acc_id, _rpath, entry in parsed_entries:
+        # 记录当前运行账号的最新活跃会话用于 P1 上下文健康度监控
+        if running_id and acc_id == running_id and entry.get("latest_context_tokens", 0) > 0:
+            if active_ctx_candidate is None or entry["last_ts"] > active_ctx_candidate[0]:
+                active_ctx_candidate = (entry["last_ts"], acc_id, entry)
+
+        if account_filter and acc_id != account_filter:
+            continue
+
+        # 按窗口过滤 daily
+        s_req = s_turns = s_in = s_cache = s_out = s_comp = s_err = s_drop = 0
+        for day_key, d in (entry.get("daily") or {}).items():
+            if cutoff_day and day_key < cutoff_day:
+                continue
+            s_req += d.get("req", 0)
+            s_turns += d.get("turns", 0)
+            s_in += d.get("in", 0)
+            s_cache += d.get("cache", 0)
+            s_out += d.get("out", 0)
+            s_comp += d.get("compactions", 0)
+            s_err += d.get("errors", 0)
+            s_drop += d.get("drops", 0)
+
+            da = daily_agg.get(day_key)
+            if da is None:
+                da = {"req": 0, "turns": 0, "in": 0, "cache": 0, "out": 0}
+                daily_agg[day_key] = da
+            da["req"] += d.get("req", 0)
+            da["turns"] += d.get("turns", 0)
+            da["in"] += d.get("in", 0)
+            da["cache"] += d.get("cache", 0)
+            da["out"] += d.get("out", 0)
+
+        if s_req == 0 and s_turns == 0:
+            continue
+
+        total_req += s_req
+        total_turns += s_turns
+        total_in += s_in
+        total_cache += s_cache
+        total_out += s_out
+        total_compactions += s_comp
+        total_errors += s_err
+        total_drops += s_drop
+
+        acc_stat = by_account.get(acc_id)
+        if acc_stat is None:
+            acc_stat = {
+                "account_id": acc_id,
+                "requests": 0,
+                "turns": 0,
+                "input_tokens": 0,
+                "cache_read_tokens": 0,
+                "output_tokens": 0,
+                "compactions": 0,
+                "errors": 0,
+                "cache_drops": 0,
+                "sessions": 0,
+                "last_ts": 0.0,
+            }
+            by_account[acc_id] = acc_stat
+        acc_stat["requests"] += s_req
+        acc_stat["turns"] += s_turns
+        acc_stat["input_tokens"] += s_in
+        acc_stat["cache_read_tokens"] += s_cache
+        acc_stat["output_tokens"] += s_out
+        acc_stat["compactions"] += s_comp
+        acc_stat["errors"] += s_err
+        acc_stat["cache_drops"] += s_drop
+        acc_stat["sessions"] += 1
+        if entry["last_ts"] > acc_stat["last_ts"]:
+            acc_stat["last_ts"] = entry["last_ts"]
+
+        cid = entry["conv_id"]
+        meta = title_map.get(cid, {})
+        session_rows.append({
+            "conv_id": cid,
+            "account_id": acc_id,
+            "title": meta.get("title") or f"会话 {cid[:8]}",
+            "workspace": meta.get("workspace") or "",
+            "requests": s_req,
+            "turns": s_turns,
+            "input_tokens": s_in,
+            "cache_read_tokens": s_cache,
+            "output_tokens": s_out,
+            "total_tokens": s_in + s_out,
+            "cache_hit_rate": round(s_cache / s_in, 4) if s_in > 0 else 0.0,
+            "context_tokens": entry.get("latest_context_tokens", 0),
+            "compactions": s_comp,
+            "cache_drops": s_drop,
+            "errors": s_err,
+            "cost_usd": _estimate_cost_usd(s_in, s_cache, s_out),
+            "last_ts": entry["last_ts"],
+            "updated_at": datetime.fromtimestamp(entry["last_ts"]).strftime("%m-%d %H:%M") if entry["last_ts"] else "",
+        })
+
+    # 整理账号排行
+    account_list = []
+    for stat in by_account.values():
+        s_in = stat["input_tokens"]
+        s_cache = stat["cache_read_tokens"]
+        s_out = stat["output_tokens"]
+        cost_usd = _estimate_cost_usd(s_in, s_cache, s_out)
+        account_list.append({
+            "account_id": stat["account_id"],
+            "requests": stat["requests"],
+            "turns": stat["turns"],
+            "sessions": stat["sessions"],
+            "input_tokens": s_in,
+            "fresh_input_tokens": max(0, s_in - s_cache),
+            "cache_read_tokens": s_cache,
+            "output_tokens": s_out,
+            "total_tokens": s_in + s_out,
+            "cache_hit_rate": round(s_cache / s_in, 4) if s_in > 0 else 0.0,
+            "compactions": stat["compactions"],
+            "errors": stat["errors"],
+            "cache_drops": stat["cache_drops"],
+            "cost_usd": cost_usd,
+            "cost_cny": round(cost_usd * USD_TO_CNY, 2),
+            "last_active": datetime.fromtimestamp(stat["last_ts"]).strftime("%m-%d %H:%M") if stat["last_ts"] else "从未",
+        })
+    account_list.sort(key=lambda x: (-x["total_tokens"], -x["requests"], natural_sort_key(x["account_id"])))
+
+    # 生成 16 周（112 天）热力图（对齐到周日/周一网格，展示紧凑直观）
+    heatmap_days = 112
+    start_day_dt = now_dt - timedelta(days=heatmap_days - 1)
+    raw_daily_tokens = []
+    for i in range(heatmap_days):
+        dk = (start_day_dt + timedelta(days=i)).strftime("%Y-%m-%d")
+        da = daily_agg.get(dk)
+        tot = (da["in"] + da["out"]) if da else 0
+        if tot > 0:
+            raw_daily_tokens.append(tot)
+    max_day_tokens = max(raw_daily_tokens) if raw_daily_tokens else 0
+
+    heatmap = []
+    for i in range(heatmap_days):
+        dt_i = start_day_dt + timedelta(days=i)
+        dk = dt_i.strftime("%Y-%m-%d")
+        da = daily_agg.get(dk)
+        req_i = da["req"] if da else 0
+        in_i = da["in"] if da else 0
+        cache_i = da["cache"] if da else 0
+        out_i = da["out"] if da else 0
+        tot_i = in_i + out_i
+        if tot_i <= 0 or max_day_tokens <= 0:
+            lvl = 0
+        else:
+            ratio = tot_i / max_day_tokens
+            if ratio >= 0.75:
+                lvl = 4
+            elif ratio >= 0.45:
+                lvl = 3
+            elif ratio >= 0.18:
+                lvl = 2
+            else:
+                lvl = 1
+        heatmap.append({
+            "date": dk,
+            "weekday": dt_i.weekday(),  # 0=Mon .. 6=Sun
+            "requests": req_i,
+            "total_tokens": tot_i,
+            "cost_usd": _estimate_cost_usd(in_i, cache_i, out_i) if tot_i > 0 else 0.0,
+            "level": lvl,
+        })
+
+    # 最近 20 条活跃会话
+    session_rows.sort(key=lambda x: -x["last_ts"])
+    recent_sessions = []
+    for row in session_rows[:20]:
+        r = dict(row)
+        r.pop("last_ts", None)
+        recent_sessions.append(r)
+
+    # P1: 当前活跃会话上下文健康度
+    active_context = None
+    if active_ctx_candidate is not None:
+        _, a_id, entry = active_ctx_candidate
+        cid = entry["conv_id"]
+        meta = title_map.get(cid, {})
+        ctx_tok = entry.get("latest_context_tokens", 0)
+        pct = round(min(100.0, (ctx_tok / DEFAULT_MAX_CONTEXT_TOKENS) * 100.0), 1)
+        alert = "high" if pct >= 70.0 or entry.get("cache_drops", 0) > 0 else ("warn" if pct >= 45.0 else "ok")
+        active_context = {
+            "account_id": a_id,
+            "conv_id": cid,
+            "title": meta.get("title") or f"会话 {cid[:8]}",
+            "workspace": meta.get("workspace") or "",
+            "context_tokens": ctx_tok,
+            "max_context_tokens": DEFAULT_MAX_CONTEXT_TOKENS,
+            "usage_pct": pct,
+            "cache_hit_rate": entry.get("latest_cache_hit_rate", 0.0),
+            "compactions": entry.get("compactions", 0),
+            "cache_drops": entry.get("cache_drops", 0),
+            "updated_at": datetime.fromtimestamp(entry["last_ts"]).strftime("%m-%d %H:%M") if entry["last_ts"] else "",
+            "alert_level": alert,
+        }
+
+    total_cost_usd = _estimate_cost_usd(total_in, total_cache, total_out)
+    return {
+        "days": days,
+        "account_filter": account_filter,
+        "generated_at": now_dt.strftime("%H:%M:%S"),
+        "elapsed_ms": int((time.time() - t0) * 1000),
+        "shared_deduped_count": shared_deduped_count,
+        "usd_to_cny": USD_TO_CNY,
+        "summary": {
+            "requests": total_req,
+            "turns": total_turns,
+            "sessions": len(session_rows),
+            "input_tokens": total_in,
+            "fresh_input_tokens": max(0, total_in - total_cache),
+            "cache_read_tokens": total_cache,
+            "output_tokens": total_out,
+            "total_tokens": total_in + total_out,
+            "cache_hit_rate": round(total_cache / total_in, 4) if total_in > 0 else 0.0,
+            "compactions": total_compactions,
+            "errors": total_errors,
+            "cache_drops": total_drops,
+            "cost_usd": total_cost_usd,
+            "cost_cny": round(total_cost_usd * USD_TO_CNY, 2),
+        },
+        "by_account": account_list,
+        "heatmap": heatmap,
+        "recent_sessions": recent_sessions,
+        "active_context": active_context,
+    }
+
+
+def _extract_snippet(text: str, terms: List[str], window: int = 90) -> str:
+    """从命中的正文中截取包含首个关键词的前后上下文摘要。"""
+    clean = re.sub(r"\s+", " ", (text or "")).strip()
+    if not clean:
+        return ""
+    low = clean.lower()
+    pos = -1
+    for term in terms:
+        idx = low.find(term.lower())
+        if idx >= 0 and (pos < 0 or idx < pos):
+            pos = idx
+    if pos < 0:
+        return clean[: window * 2] + ("..." if len(clean) > window * 2 else "")
+    start = max(0, pos - window)
+    end = min(len(clean), pos + window + 40)
+    prefix = "..." if start > 0 else ""
+    suffix = "..." if end < len(clean) else ""
+    return prefix + clean[start:end].strip() + suffix
+
+
+def _parse_workspace_name(ws_uris: str) -> str:
+    if not ws_uris:
+        return ""
+    try:
+        raw = str(ws_uris).strip()
+        if raw.startswith("["):
+            arr = json.loads(raw)
+            if arr:
+                raw = str(arr[0])
+        raw = urllib.parse.unquote(raw.replace("file://", "")).rstrip("/")
+        return os.path.basename(raw) if raw else ""
+    except Exception:
+        return ""
+
+
+def search_all_conversations(
+    query: str,
+    account_filter: str = "",
+    limit: int = 30,
+) -> dict:
+    """
+    跨账号全池历史对话全文检索（100% 本地只读，复用原生 SQLite conversations_fts，毫秒级响应）。
+    - 支持空格分隔多词 AND 匹配（中英文均兼容）
+    - 自动跨账号按 conversation_id 去重，优先归属本地存在 transcript.jsonl 的隔离账号
+    """
+    t0 = time.time()
+    raw_query = (query or "").strip()
+    account_filter = (account_filter or "").strip()
+    limit = max(1, min(100, int(limit or 30)))
+    terms = [tok for tok in raw_query.split() if tok]
+    if not terms:
+        return {
+            "query": raw_query,
+            "account_filter": account_filter,
+            "elapsed_ms": 0,
+            "scanned_accounts": 0,
+            "total_hits": 0,
+            "results": [],
+        }
+
+    account_dirs = _iter_account_gemini_dirs()
+    scanned_accounts = 0
+    # conv_id -> best hit record
+    hits_by_cid: Dict[str, dict] = {}
+
+    for acc_id, gdir in account_dirs:
+        if account_filter and acc_id != account_filter:
+            continue
+        db_path = gdir / "antigravity" / "conversation_summaries.db"
+        if not db_path.is_file():
+            continue
+        scanned_accounts += 1
+        conn = None
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.8)
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            has_fts = "conversations_fts" in tables
+            has_sum = "conversation_summaries" in tables
+            if not has_fts and not has_sum:
+                continue
+
+            if has_fts:
+                where_parts = []
+                params: List[str] = []
+                for term in terms:
+                    pat = f"%{term}%"
+                    if has_sum:
+                        where_parts.append(
+                            "(f.title LIKE ? OR f.user_body LIKE ? OR f.agent_body LIKE ? OR COALESCE(s.title, '') LIKE ?)"
+                        )
+                        params.extend([pat, pat, pat, pat])
+                    else:
+                        where_parts.append("(f.title LIKE ? OR f.user_body LIKE ? OR f.agent_body LIKE ?)")
+                        params.extend([pat, pat, pat])
+                where_sql = " AND ".join(where_parts)
+                if has_sum:
+                    sql = f"""
+                        SELECT f.conversation_id, COALESCE(NULLIF(s.title, ''), f.title, ''),
+                               COALESCE(s.workspace_uris, f.workspace, ''),
+                               COALESCE(s.last_modified_time, ''),
+                               f.user_body, f.agent_body
+                        FROM conversations_fts f
+                        LEFT JOIN conversation_summaries s ON f.conversation_id = s.conversation_id
+                        WHERE {where_sql}
+                        LIMIT 150
+                    """
+                else:
+                    sql = f"""
+                        SELECT f.conversation_id, COALESCE(f.title, ''), COALESCE(f.workspace, ''), '',
+                               f.user_body, f.agent_body
+                        FROM conversations_fts f
+                        WHERE {where_sql}
+                        LIMIT 150
+                    """
+                rows = conn.execute(sql, params).fetchall()
+            else:
+                where_parts = []
+                params = []
+                for term in terms:
+                    pat = f"%{term}%"
+                    where_parts.append("(title LIKE ? OR preview LIKE ?)")
+                    params.extend([pat, pat])
+                sql = f"""
+                    SELECT conversation_id, COALESCE(title, ''), COALESCE(workspace_uris, ''),
+                           COALESCE(last_modified_time, ''), COALESCE(preview, ''), ''
+                    FROM conversation_summaries
+                    WHERE {' AND '.join(where_parts)}
+                    LIMIT 100
+                """
+                rows = conn.execute(sql, params).fetchall()
+
+            for cid, title, ws_raw, mod_str, user_body, agent_body in rows:
+                cid = str(cid or "").strip()
+                if not cid:
+                    continue
+                t_path = gdir / "antigravity" / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+                has_local_transcript = t_path.is_file() and not t_path.is_symlink()
+                transcript_str = str(t_path) if t_path.is_file() else ""
+
+                # 计算时间戳
+                ts = _parse_iso_ts(str(mod_str).replace(" ", "T")) if mod_str else 0.0
+                if ts <= 0 and transcript_str:
+                    try:
+                        ts = os.path.getmtime(transcript_str)
+                    except OSError:
+                        ts = 0.0
+
+                # 选择最相关的命中字段做摘要
+                low_terms = [x.lower() for x in terms]
+                u_text = str(user_body or "")
+                a_text = str(agent_body or "")
+                t_text = str(title or "").strip()
+                if any(lt in u_text.lower() for lt in low_terms):
+                    role = "用户"
+                    snippet = _extract_snippet(u_text, terms)
+                elif any(lt in a_text.lower() for lt in low_terms):
+                    role = "AI"
+                    snippet = _extract_snippet(a_text, terms)
+                else:
+                    role = "标题"
+                    snippet = _extract_snippet(t_text or u_text or a_text, terms)
+
+                prev = hits_by_cid.get(cid)
+                if prev is not None:
+                    prev["match_chunks"] += 1
+                    # 优先把归属权交给真正拥有本地非软链 transcript 的隔离账号
+                    if has_local_transcript and not prev["_has_local"]:
+                        prev["account_id"] = acc_id
+                        prev["transcript_path"] = transcript_str
+                        prev["_has_local"] = True
+                    if ts > prev["_ts"]:
+                        prev["_ts"] = ts
+                    if not prev["title"] and t_text:
+                        prev["title"] = t_text
+                    if not prev["snippet"] and snippet:
+                        prev["snippet"] = snippet
+                        prev["match_role"] = role
+                    continue
+
+                hits_by_cid[cid] = {
+                    "conv_id": cid,
+                    "account_id": acc_id,
+                    "title": t_text or f"会话 {cid[:8]}",
+                    "workspace": _parse_workspace_name(ws_raw),
+                    "match_role": role,
+                    "snippet": snippet,
+                    "match_chunks": 1,
+                    "transcript_path": transcript_str,
+                    "updated_at": datetime.fromtimestamp(ts).strftime("%m-%d %H:%M") if ts > 0 else "未知",
+                    "_ts": ts,
+                    "_has_local": has_local_transcript,
+                }
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    ordered = sorted(hits_by_cid.values(), key=lambda x: (-x["_ts"], -x["match_chunks"], x["conv_id"]))
+    results = []
+    for item in ordered[:limit]:
+        clean_item = dict(item)
+        clean_item.pop("_ts", None)
+        clean_item.pop("_has_local", None)
+        results.append(clean_item)
+
+    return {
+        "query": raw_query,
+        "account_filter": account_filter,
+        "elapsed_ms": int((time.time() - t0) * 1000),
+        "scanned_accounts": scanned_accounts,
+        "total_hits": len(hits_by_cid),
+        "results": results,
     }
 
 
@@ -1221,12 +1991,14 @@ def perform_switch(
     target_id: str = "",
     auto_paste: bool = False,
     is_login: bool = False,
+    workspace: str = "",
 ) -> None:
     """
     安全切号编排（在 state_lock 之外运行，不阻塞状态查询）：
     1. 发送优雅退出 -> 轮询最多 6 秒；
     2. 若仍未退出，向该主进程发送 SIGTERM 再等 2 秒；
-    3. 若依然未退出，抛出异常中止拉起新号，彻底杜绝双实例并发串号！
+    3. 若依然未退出，抛出异常中止拉起新号，彻底杜绝双实例并发串号；
+    4. 非登录场景自动透传原工作目录 workspace，确保切号后直接回到原项目目录。
     """
     rid, pid = detect_running_instance()
     if rid:
@@ -1268,11 +2040,15 @@ def perform_switch(
             pass
 
     time.sleep(0.25)
-    subprocess.Popen(["/usr/bin/open", "-n", target_app])
+    open_cmd = ["/usr/bin/open", "-n", target_app]
+    if workspace and not is_login and os.path.isdir(workspace):
+        open_cmd.extend(["--args", workspace])
+    subprocess.Popen(open_cmd)
     if is_login:
         notify_macos(f"已拉起 {target_label} 登录窗口，请完成 Google 授权登录")
     else:
-        notify_macos(f"已切换到 {target_label}，接力词已复制，Cmd+V 即可继续")
+        ws_tip = f"（已回到 {Path(workspace).name}）" if (workspace and os.path.isdir(workspace)) else ""
+        notify_macos(f"已切换到 {target_label}{ws_tip}，接力词已复制，Cmd+V 即可继续")
 
     # 自动粘贴辅助：默认关闭；仅当用户显式开启、非「去登录」且最前窗口确为 Antigravity 时触发，绝不误贴到其他应用
     if auto_paste and not is_login:
@@ -1368,6 +2144,493 @@ def delete_account(acc_id: str, state: dict) -> dict:
     state.setdefault("calibrations", {}).pop(acc_id, None)
     save_state(state)
     return {"ok": True, "deleted": acc_id}
+
+
+# ==================== Gemini App 独立多账号隔离与双端联动模块 ====================
+
+def detect_gemini_app(search_paths: Optional[List[str]] = None) -> dict:
+    """自动探测本机 Gemini 桌面 App 路径与底层架构（Electron / Chromium / Native），不修改官方签名"""
+    env_path = os.environ.get("AGY_GEMINI_APP_PATH", "").strip()
+    candidates: List[Path] = []
+    if env_path:
+        candidates.append(Path(env_path))
+    if search_paths is not None:
+        candidates.extend(Path(p) for p in search_paths)
+    else:
+        candidates.extend(Path(p) for p in GEMINI_APP_CANDIDATES)
+        user_apps = HOME / "Applications"
+        for name in ("Gemini.app", "Google Gemini.app", "Gemini Desktop.app"):
+            candidates.append(user_apps / name)
+
+    found: Optional[Path] = None
+    for cand in candidates:
+        if cand.is_dir() and (cand / "Contents" / "Info.plist").is_file():
+            found = cand
+            break
+
+    if not found:
+        return {
+            "installed": False,
+            "app_path": "",
+            "executable": "",
+            "bundle_id": "",
+            "name": "",
+            "version": "",
+            "runtime": "missing",
+            "supports_user_data_dir": False,
+        }
+
+    info: Dict[str, Any] = {}
+    try:
+        with open(found / "Contents" / "Info.plist", "rb") as fp:
+            loaded = plistlib.load(fp)
+            if isinstance(loaded, dict):
+                info = loaded
+    except Exception:
+        pass
+
+    exec_name = str(info.get("CFBundleExecutable") or found.stem)
+    exec_path = str(found / "Contents" / "MacOS" / exec_name)
+    fw_dir = found / "Contents" / "Frameworks"
+    runtime = "native"
+    if (fw_dir / "Electron Framework.framework").exists():
+        runtime = "electron"
+    elif (fw_dir / "Chromium Embedded Framework.framework").exists():
+        runtime = "chromium"
+
+    return {
+        "installed": True,
+        "app_path": str(found),
+        "executable": exec_path,
+        "bundle_id": str(info.get("CFBundleIdentifier") or ""),
+        "name": str(info.get("CFBundleName") or found.stem),
+        "version": str(info.get("CFBundleShortVersionString") or ""),
+        "runtime": runtime,
+        "supports_user_data_dir": runtime in ("electron", "chromium"),
+    }
+
+
+def detect_running_gemini_instance(app_info: Optional[dict] = None):
+    """检测当前运行的 Gemini App 实例，返回 (instance_id, pid)"""
+    info = app_info or detect_gemini_app()
+    exec_path = info.get("executable", "")
+    try:
+        out = subprocess.check_output(
+            ["ps", "-eo", "pid,command"], text=True, stderr=subprocess.DEVNULL
+        )
+    except Exception:
+        return "", 0
+
+    found_main = None
+    for line in out.splitlines():
+        if "--type=" in line:
+            continue
+        parts = line.strip().split(None, 1)
+        pid = int(parts[0]) if parts and parts[0].isdigit() else 0
+        m_dir = re.search(r"\.gemini_app_multi_instances/([^/\s\"']+)", line)
+        if m_dir:
+            return m_dir.group(1), pid
+        m_app = re.search(r"Gemini-([^/\s]+)\.app", line)
+        if m_app:
+            return m_app.group(1), pid
+        if exec_path and exec_path in line and found_main is None:
+            found_main = ("main", pid)
+    return found_main if found_main else ("", 0)
+
+
+def inspect_gemini_native_state() -> dict:
+    """只读感知本机原生 com.google.GeminiMacOS 的多用户槽位（user1/user2...）与最近任务目录，绝不触碰 auth 凭据。"""
+    app_sup = HOME / "Library" / "Application Support" / "com.google.GeminiMacOS"
+    data_dir = app_sup / "Data"
+    native_slots: List[str] = []
+    if data_dir.is_dir():
+        for entry in sorted(data_dir.iterdir(), key=lambda p: natural_sort_key(p.name)):
+            if entry.is_dir() and re.match(r"^user\d+$", entry.name):
+                native_slots.append(entry.name)
+
+    active_slot = ""
+    ac_file = app_sup / "account_config"
+    if ac_file.is_file():
+        try:
+            raw = ac_file.read_bytes()
+            # 按 protobuf length-delimited 字段读取（例如 b'"\x05user2...' 中 \x05 表示后续 5 字节为槽位名）
+            if len(raw) >= 2 and raw[0] == 0x22:
+                slen = raw[1]
+                if 0 < slen <= len(raw) - 2:
+                    cand = raw[2 : 2 + slen].decode("ascii", errors="ignore")
+                    if re.match(r"^user\d+$", cand):
+                        active_slot = cand
+            if not active_slot and native_slots:
+                for slot in reversed(native_slots):
+                    if slot.encode("ascii") in raw:
+                        active_slot = slot
+                        break
+        except Exception:
+            pass
+
+    # 扫描 ~/.gemini/tasks/c_* 最近任务目录
+    recent_tasks: List[dict] = []
+    tasks_dir = HOME / ".gemini" / "tasks"
+    if tasks_dir.is_dir():
+        t_dirs = [d for d in tasks_dir.iterdir() if d.is_dir() and d.name.startswith("c_")]
+        t_dirs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for d in t_dirs[:6]:
+            ws_dir = d / "workspace"
+            files = []
+            if ws_dir.is_dir():
+                try:
+                    files = [x.name for x in sorted(ws_dir.iterdir()) if not x.name.startswith(".")][:5]
+                except Exception:
+                    files = []
+            recent_tasks.append({
+                "id": d.name,
+                "path": str(ws_dir if ws_dir.is_dir() else d),
+                "updated_at": datetime.fromtimestamp(d.stat().st_mtime).strftime("%m-%d %H:%M"),
+                "files": files,
+            })
+
+    return {
+        "native_slots": native_slots,
+        "active_slot": active_slot,
+        "recent_tasks": recent_tasks,
+    }
+
+
+def sync_gemini_shared_assets(acc_id: str = "") -> dict:
+    """
+    将主目录的 Desktop 工作区入口、~/.gemini/skills、~/.gemini/GEMINI.md 及 MCP 列表安全桥接到 Gemini 隔离实例，
+    彻底解决切到新账号后出现空白新目录、找不到原工作区与技能的问题（严守红线：绝不触碰 auth 登录凭据）。
+    """
+    targets: List[Path] = []
+    if acc_id:
+        acc_id = validate_isolated_acc_id(acc_id)
+        d = GEMINI_MULTI_DIR / acc_id
+        if d.is_dir():
+            targets.append(d)
+    elif GEMINI_MULTI_DIR.is_dir():
+        targets = [d for d in sorted(GEMINI_MULTI_DIR.iterdir(), key=lambda p: natural_sort_key(p.name)) if d.is_dir()]
+
+    linked_items = 0
+    synced_accounts = []
+    main_mcp_store = HOME / "Library" / "Application Support" / "com.google.GeminiMacOS" / "Data" / "custom-local-mcp-servers.store"
+
+    for inst_dir in targets:
+        # 1. 共享真实 Desktop，保证在任意隔离沙箱内都能直接访问同一份 Desktop/workspace
+        real_desktop = HOME / "Desktop"
+        inst_desktop = inst_dir / "Desktop"
+        if real_desktop.is_dir() and not inst_desktop.exists() and not inst_desktop.is_symlink():
+            try:
+                os.symlink(str(real_desktop), str(inst_desktop))
+                linked_items += 1
+            except OSError:
+                pass
+
+        # 2. 共享 ~/.gemini/skills 与 ~/.gemini/GEMINI.md
+        inst_gemini = inst_dir / ".gemini"
+        inst_gemini.mkdir(parents=True, exist_ok=True)
+        for rel in ("skills", "GEMINI.md"):
+            src = HOME / ".gemini" / rel
+            dst = inst_gemini / rel
+            if src.exists() and not dst.exists() and not dst.is_symlink():
+                try:
+                    os.symlink(str(src), str(dst))
+                    linked_items += 1
+                except OSError:
+                    pass
+
+        # 3. 首次初始化时复制自定义 MCP 列表（只复制列表，绝不碰 user*/auth 登录态）
+        if main_mcp_store.is_file():
+            dst_data = inst_dir / "Library" / "Application Support" / "com.google.GeminiMacOS" / "Data"
+            dst_mcp = dst_data / "custom-local-mcp-servers.store"
+            if not dst_mcp.exists():
+                try:
+                    dst_data.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(str(main_mcp_store), str(dst_mcp))
+                    linked_items += 1
+                except OSError:
+                    pass
+
+        synced_accounts.append(inst_dir.name)
+
+    return {
+        "ok": True,
+        "synced_accounts": synced_accounts,
+        "linked_items": linked_items,
+    }
+
+
+def generate_gemini_handoff(workspace: str, note: str = "") -> dict:
+    """
+    为 Gemini App 切号（含原生 user1/user2 切换或隔离实例切换）生成工作区交接单 HANDOFF_GEMINI.md，
+    并生成自带工作区绝对路径与进度摘要的续接提示词复制到剪贴板，让新账号一键接上之前的工作。
+    """
+    ws = (workspace or DEFAULT_WORKSPACE).strip()
+    ws_path = Path(ws)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    native_info = inspect_gemini_native_state()
+
+    # 采集 git status 与最近修改文件
+    git_lines: List[str] = []
+    if ws_path.is_dir():
+        try:
+            out = subprocess.check_output(
+                ["git", "-C", ws, "status", "--short"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            git_lines = [ln for ln in out.splitlines() if ln.strip()][:25]
+        except Exception:
+            git_lines = []
+
+    # 读取现有 HANDOFF.md 或 HANDOFF_AUTO.md 作为跨端（Antigravity <-> Gemini App）上下文衔接
+    existing_summary = ""
+    for fname in ("HANDOFF.md", "HANDOFF_AUTO.md"):
+        hp = ws_path / fname
+        if hp.is_file():
+            try:
+                txt = hp.read_text(encoding="utf-8", errors="replace").strip()
+                if txt:
+                    existing_summary = f"（已关联 {fname}，共 {len(txt)} 字）\n" + txt[:1200]
+                    break
+            except Exception:
+                pass
+
+    md_lines = [
+        "# Gemini App 跨账号工作交接单",
+        "",
+        f"- **生成时间**：{now_str}",
+        f"- **共享工作区（请新账号直接操作此目录，勿在空白新目录重做）**：`{ws}`",
+        f"- **原生槽位状态**：{', '.join(native_info['native_slots']) or '单账号'}（当前：{native_info['active_slot'] or '未知'}）",
+    ]
+    if note.strip():
+        md_lines.extend(["", "## 本次交接特别交代", note.strip()])
+    if git_lines:
+        md_lines.extend(["", "## 工作区近期改动（git status）", "```text", *git_lines, "```"])
+    if existing_summary:
+        md_lines.extend(["", "## 已有工作区交接上下文", existing_summary])
+
+    content = "\n".join(md_lines) + "\n"
+    handoff_file = ws_path / "HANDOFF_GEMINI.md"
+    written_path = ""
+    if ws_path.is_dir():
+        try:
+            _atomic_write_text(handoff_file, content)
+            written_path = str(handoff_file)
+        except Exception:
+            pass
+
+    note_part = f"\n当前进度/交代：{note.strip()}" if note.strip() else ""
+    relay_prompt = (
+        f"请先进入并操作我的原工作区目录 `{ws}`（不要在新的空白目录重新开始）。\n"
+        f"请优先阅读 `{ws}/HANDOFF_GEMINI.md`（若存在 `HANDOFF.md` 或 `HANDOFF_AUTO.md` 也请一并查阅），"
+        f"直接接手继续刚才未完成的工作。{note_part}"
+    )
+    try:
+        subprocess.run(["/usr/bin/pbcopy"], input=relay_prompt, text=True, check=False, timeout=2)
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "workspace": ws,
+        "handoff_file": written_path,
+        "updated_at": now_str,
+        "clipboard": relay_prompt,
+        "preview": content,
+    }
+
+
+def list_gemini_accounts(state: dict):
+    """列出 Gemini App 主账号与全部隔离实例池状态"""
+    app_info = detect_gemini_app()
+    running_id, running_pid = detect_running_gemini_instance(app_info)
+    native_info = inspect_gemini_native_state()
+    g_notes = state.get("gemini_notes") or {}
+    ws = state.get("workspace", DEFAULT_WORKSPACE)
+    accounts = []
+
+    if app_info["installed"]:
+        slot_suffix = f" · 当前 {native_info['active_slot']}" if native_info["active_slot"] else ""
+        accounts.append({
+            "id": "main",
+            "label": f"主账号 ({app_info['name']}{slot_suffix})",
+            "note": g_notes.get("main", ""),
+            "app_path": app_info["app_path"],
+            "app_exists": True,
+            "logged_in": True,
+            "running": running_id == "main",
+            "pid": running_pid if running_id == "main" else 0,
+            "runtime": app_info["runtime"],
+            "workspace": ws,
+        })
+
+    if GEMINI_MULTI_DIR.exists():
+        dirs = [d for d in GEMINI_MULTI_DIR.iterdir() if d.is_dir()]
+        dirs.sort(key=lambda d: natural_sort_key(d.name))
+        for d in dirs:
+            acc_id = d.name
+            app_path = str(GEMINI_APP_DIR / f"Gemini-{acc_id}.app")
+            data_dir = d / "data"
+            logged_in = data_dir.exists() and any(
+                (data_dir / marker).exists()
+                for marker in ("Cookies", "Network", "Local Storage", "Preferences", "Default")
+            )
+            if not logged_in:
+                lib_dir = d / "Library" / "Application Support"
+                logged_in = lib_dir.exists() and any(lib_dir.iterdir())
+            accounts.append({
+                "id": acc_id,
+                "label": acc_id,
+                "note": g_notes.get(acc_id, ""),
+                "app_path": app_path,
+                "app_exists": os.path.exists(app_path),
+                "logged_in": logged_in,
+                "running": running_id == acc_id,
+                "pid": running_pid if running_id == acc_id else 0,
+                "runtime": app_info["runtime"],
+                "workspace": ws,
+            })
+
+    return app_info, accounts, running_id
+
+
+def add_gemini_account(acc_id: str, note: str, state: dict, app_info: Optional[dict] = None) -> dict:
+    """为 Gemini App 新建独立隔离账号实例与桌面 .app 启动器（零修改官方应用包）"""
+    acc_id = validate_isolated_acc_id(acc_id)
+    info = app_info or detect_gemini_app()
+    if not info.get("installed"):
+        raise ValueError("未在本机找到 Gemini.app，可通过环境变量 AGY_GEMINI_APP_PATH 指定路径")
+
+    inst_dir = GEMINI_MULTI_DIR / acc_id
+    app_bundle = GEMINI_APP_DIR / f"Gemini-{acc_id}.app"
+    if inst_dir.exists() or app_bundle.exists():
+        raise ValueError(f"Gemini 隔离账号 {acc_id} 已存在")
+
+    (inst_dir / "data").mkdir(parents=True, exist_ok=True)
+    (inst_dir / "Library" / "Application Support").mkdir(parents=True, exist_ok=True)
+    for rel in [".zshrc", ".zprofile", ".gitconfig", ".ssh", ".local"]:
+        src = HOME / rel
+        dst = inst_dir / rel
+        if src.exists() and not dst.exists() and not dst.is_symlink():
+            os.symlink(str(src), str(dst))
+
+    macos_dir = app_bundle / "Contents" / "MacOS"
+    macos_dir.mkdir(parents=True, exist_ok=True)
+    (app_bundle / "Contents" / "Info.plist").write_text(
+        f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>launcher</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.gemini.multi.{acc_id}</string>
+  <key>CFBundleName</key>
+  <string>Gemini-{acc_id}</string>
+</dict>
+</plist>
+""",
+        encoding="utf-8",
+    )
+    launcher = macos_dir / "launcher"
+    exec_bin = info["executable"]
+    if info.get("supports_user_data_dir"):
+        exec_line = f'exec "{exec_bin}" --user-data-dir="{inst_dir}/data" "$@"'
+    else:
+        exec_line = f'exec "{exec_bin}" "$@"'
+    launcher.write_text(
+        f"""#!/bin/bash
+export HOME="{inst_dir}"
+export USERPROFILE="{inst_dir}"
+{exec_line}
+""",
+        encoding="utf-8",
+    )
+    os.chmod(launcher, 0o755)
+    sync_gemini_shared_assets(acc_id)
+
+    if note.strip():
+        state.setdefault("gemini_notes", {})[acc_id] = note.strip()
+        save_state(state)
+    return {
+        "ok": True,
+        "id": acc_id,
+        "app_path": str(app_bundle),
+        "runtime": info["runtime"],
+        "supports_user_data_dir": info["supports_user_data_dir"],
+    }
+
+
+def switch_gemini_account(
+    target_id: str,
+    state: dict,
+    workspace: str = "",
+    auto_paste: bool = False,
+    app_info: Optional[dict] = None,
+) -> dict:
+    """切换 Gemini App 隔离账号，自动复制工作区接力词并尽量透传原工作目录"""
+    info = app_info or detect_gemini_app()
+    if not info.get("installed"):
+        raise ValueError("未在本机找到 Gemini.app，无法切换")
+
+    target_id = (target_id or "main").strip()
+    if target_id != "main":
+        target_id = validate_isolated_acc_id(target_id)
+        target_app = str(GEMINI_APP_DIR / f"Gemini-{target_id}.app")
+        if not os.path.exists(target_app):
+            raise ValueError(f"Gemini 启动器不存在: {target_app}（请先运行 --cli-gemini-add {target_id} 创建）")
+    else:
+        target_app = info["app_path"]
+
+    rid, pid = detect_running_gemini_instance(info)
+    if rid and rid != target_id:
+        app_name = info.get("name") or "Gemini"
+        try:
+            subprocess.run(
+                ["/usr/bin/osascript", "-e", f'tell application "{app_name}" to quit'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        except Exception:
+            pass
+        for _ in range(16):
+            rid, pid = detect_running_gemini_instance(info)
+            if not rid:
+                break
+            time.sleep(0.25)
+        if rid and pid > 0:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+            for _ in range(8):
+                rid, _ = detect_running_gemini_instance(info)
+                if not rid:
+                    break
+                time.sleep(0.25)
+        if rid:
+            raise RuntimeError(f"旧 Gemini 实例 ({rid}) 未完全退出，已中止切换以防状态冲突")
+
+    ws = workspace or state.get("workspace", DEFAULT_WORKSPACE)
+    handoff_res = generate_gemini_handoff(ws)
+    relay_text = handoff_res.get("clipboard") or RELAY_PROMPT
+
+    open_cmd = ["/usr/bin/open", "-n", target_app]
+    if info.get("supports_user_data_dir") and ws and os.path.isdir(ws):
+        open_cmd.extend(["--args", ws])
+    subprocess.Popen(open_cmd)
+    notify_macos(f"已切换 Gemini App 至 {target_id}，交接单已更新并复制续接词（工作区：{ws}）")
+    return {
+        "ok": True,
+        "target_id": target_id,
+        "app_path": target_app,
+        "workspace": ws,
+        "runtime": info["runtime"],
+        "handoff_file": handoff_res.get("handoff_file", ""),
+        "clipboard": relay_text,
+    }
 
 
 def run_doctor(state: dict) -> dict:
@@ -1510,6 +2773,11 @@ def main():
     parser.add_argument("--cli-clash-switch", nargs=2, metavar=("GROUP", "NODE"), help="切换指定 Clash 代理组节点（GROUP 可为空串自动匹配）")
     parser.add_argument("--cli-clash-auto", nargs="?", const="", default=None, metavar="GROUP", help="自动对当前代理组节点并发测活并切至最快健康节点")
     parser.add_argument("--cli-doctor", action="store_true", help="输出本地运行环境体检 JSON")
+    parser.add_argument("--cli-analytics", action="store_true", help="输出全池本地只读 Token/缓存/热力图用量分析 JSON")
+    parser.add_argument("--days", type=int, default=30, help="配合 --cli-analytics 指定统计天数（0=全部）")
+    parser.add_argument("--account", default="", help="配合 --cli-analytics / --cli-search 按指定账号筛选")
+    parser.add_argument("--cli-search", metavar="QUERY", help="跨账号全池历史对话全文检索（本地只读 FTS）")
+    parser.add_argument("--limit", type=int, default=30, help="配合 --cli-search 指定最大返回条数")
     parser.add_argument("--cli-sync-assets", action="store_true", help="一键合流并全池共享 Skills / Plugins / Rules")
     parser.add_argument("--cli-add", nargs=2, metavar=("ACC_ID", "NOTE"), help="新增隔离账号实例与启动器")
     parser.add_argument("--cli-delete", metavar="ACC_ID", help="安全删除隔离账号（移入废纸篓）")
@@ -1522,6 +2790,13 @@ def main():
     parser.add_argument("--cli-config", nargs=3, metavar=("WORKSPACE", "LIMIT_5H", "LIMIT_7D"), help="更新工作区与预警阈值")
     parser.add_argument("--cli-switch", nargs="?", const="", default=None, help="一键切换账号（空串=跨家庭组智能选满血号）")
     parser.add_argument("--force", action="store_true", help="配合 --cli-switch 跳过网络哨兵拦截强制启动")
+    parser.add_argument("--sync-gemini", action="store_true", help="配合 --cli-switch 双端联动切换同名 Gemini App 隔离账号")
+    parser.add_argument("--cli-gemini-detect", action="store_true", help="探测本机 Gemini App 安装路径与底层框架")
+    parser.add_argument("--cli-gemini-status", action="store_true", help="输出 Gemini App 多账号隔离池状态 JSON")
+    parser.add_argument("--cli-gemini-add", nargs=2, metavar=("ACC_ID", "NOTE"), help="新增 Gemini App 隔离账号与桌面启动器")
+    parser.add_argument("--cli-gemini-switch", nargs="?", const="main", default=None, help="切换 Gemini App 隔离账号并复制工作区接力词")
+    parser.add_argument("--cli-gemini-handoff", nargs="?", const="", default=None, metavar="NOTE", help="为 Gemini App 生成 HANDOFF_GEMINI.md 并复制带工作区绝对路径的续接提示词")
+    parser.add_argument("--cli-gemini-sync", action="store_true", help="将 Desktop 工作区与 Skills/GEMINI.md/MCP 配置同步桥接到所有 Gemini 隔离实例")
     parser.add_argument("--cli-cooldown", nargs=2, metavar=("ACC_ID", "HOURS"), help="设置账号冷却小时数（0=恢复满血）")
     parser.add_argument("--cli-clear-cooldowns", action="store_true", help="一键解除全部账号冷却")
     parser.add_argument("--cli-restore-handoff", metavar="FILENAME", help="从 .handoff_history 恢复指定交接单")
@@ -1529,10 +2804,88 @@ def main():
     args = parser.parse_args()
 
     try:
+        if args.cli_gemini_detect:
+            print(json.dumps(detect_gemini_app(), ensure_ascii=False))
+            return
+
+        if args.cli_gemini_status:
+            state = _read_state_snapshot()
+            app_info, g_accounts, g_running = list_gemini_accounts(state)
+            native_info = inspect_gemini_native_state()
+            ws = state.get("workspace", DEFAULT_WORKSPACE)
+            gh_file = Path(ws) / "HANDOFF_GEMINI.md"
+            gh_updated = (
+                datetime.fromtimestamp(gh_file.stat().st_mtime).strftime("%m-%d %H:%M")
+                if gh_file.is_file()
+                else ""
+            )
+            print(json.dumps({
+                "app": app_info,
+                "running_id": g_running,
+                "workspace": ws,
+                "accounts": g_accounts,
+                "native_slots": native_info["native_slots"],
+                "active_slot": native_info["active_slot"],
+                "recent_tasks": native_info["recent_tasks"],
+                "handoff_updated": gh_updated,
+            }, ensure_ascii=False))
+            return
+
+        if args.cli_gemini_handoff is not None:
+            state = _read_state_snapshot()
+            ws = state.get("workspace", DEFAULT_WORKSPACE)
+            res = generate_gemini_handoff(ws, note=args.cli_gemini_handoff)
+            print(json.dumps(res, ensure_ascii=False))
+            return
+
+        if args.cli_gemini_sync:
+            print(json.dumps(sync_gemini_shared_assets(), ensure_ascii=False))
+            return
+
+        if args.cli_gemini_add:
+            with state_lock(shared=False):
+                state = load_state()
+                print(json.dumps(add_gemini_account(args.cli_gemini_add[0], args.cli_gemini_add[1], state), ensure_ascii=False))
+            return
+
+        if args.cli_gemini_switch is not None:
+            snap = _read_state_snapshot()
+            res = switch_gemini_account(
+                args.cli_gemini_switch,
+                snap,
+                workspace=snap.get("workspace", DEFAULT_WORKSPACE),
+                auto_paste=bool(snap.get("auto_paste", False)),
+            )
+            with state_lock(shared=False):
+                st = load_state()
+                st["last_gemini_switch"] = f"{datetime.now().strftime('%m-%d %H:%M')} · Gemini → {res['target_id']}"
+                save_state(st)
+            print(json.dumps(res, ensure_ascii=False))
+            return
+
         if args.cli_network:
             net = probe_network_quality(save_cache=True)
             net["clash"] = get_clash_status()
             print(json.dumps(net, ensure_ascii=False))
+            return
+
+        if args.cli_analytics:
+            running_id, _ = detect_running_instance()
+            data = collect_usage_analytics(
+                days=args.days,
+                account_filter=args.account,
+                running_id=running_id,
+            )
+            print(json.dumps(data, ensure_ascii=False))
+            return
+
+        if args.cli_search is not None:
+            data = search_all_conversations(
+                query=args.cli_search,
+                account_filter=args.account,
+                limit=args.limit,
+            )
+            print(json.dumps(data, ensure_ascii=False))
             return
 
         if args.cli_clash_switch:
@@ -1733,7 +3086,18 @@ def main():
                 target["id"],
                 auto_paste=bool(snap.get("auto_paste", False)),
                 is_login=is_login,
+                workspace=ws,
             )
+
+            gemini_synced = False
+            if args.sync_gemini and not is_login:
+                try:
+                    g_launcher = GEMINI_APP_DIR / f"Gemini-{target['id']}.app"
+                    if target["id"] == "main" or g_launcher.exists():
+                        switch_gemini_account(target["id"], snap, workspace=ws)
+                        gemini_synced = True
+                except Exception:
+                    pass
 
             src_acc = next((a for a in accounts if a["id"] == running_id), None)
             src_grp = src_acc["family_group"] if src_acc else ""
@@ -1766,6 +3130,8 @@ def main():
                 "target_id": target["id"],
                 "reason": reason_str,
                 "cross_group": cross_group,
+                "workspace": ws,
+                "gemini_synced": gemini_synced,
             }, ensure_ascii=False))
             return
 

@@ -335,6 +335,240 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertNotIn("香港 01", cand_names)
             self.assertNotIn("美国 B05 Error", cand_names)
 
+    def test_perform_switch_passes_workspace_args_when_not_login(self):
+        with tempfile.TemporaryDirectory() as ws:
+            with mock.patch.object(server, "detect_running_instance", return_value=("", 0)), \
+                 mock.patch.object(server, "unify_shared_assets"), \
+                 mock.patch.object(server, "sync_conversations"), \
+                 mock.patch.object(server, "notify_macos"), \
+                 mock.patch("time.sleep"), \
+                 mock.patch("subprocess.Popen") as popen_mock:
+                server.perform_switch("/tmp/fake.app", "fake", workspace=ws, is_login=False)
+                popen_mock.assert_called_once_with(["/usr/bin/open", "-n", "/tmp/fake.app", "--args", ws])
+
+                popen_mock.reset_mock()
+                server.perform_switch("/tmp/fake.app", "fake", workspace=ws, is_login=True)
+                popen_mock.assert_called_once_with(["/usr/bin/open", "-n", "/tmp/fake.app"])
+
+    def test_gemini_app_detect_add_and_switch_isolation(self):
+        import plistlib
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_app = root / "Gemini.app"
+            (fake_app / "Contents" / "MacOS").mkdir(parents=True)
+            (fake_app / "Contents" / "Frameworks" / "Electron Framework.framework").mkdir(parents=True)
+            with open(fake_app / "Contents" / "Info.plist", "wb") as fp:
+                plistlib.dump({
+                    "CFBundleExecutable": "Gemini",
+                    "CFBundleIdentifier": "com.google.gemini",
+                    "CFBundleName": "Gemini",
+                    "CFBundleShortVersionString": "1.0.0",
+                }, fp)
+
+            info = server.detect_gemini_app(search_paths=[str(fake_app)])
+            self.assertTrue(info["installed"])
+            self.assertEqual(info["runtime"], "electron")
+            self.assertTrue(info["supports_user_data_dir"])
+
+            home = root / "home"
+            home.mkdir()
+            g_multi = home / ".gemini_app_multi_instances"
+            g_apps = home / "Desktop" / "Gemini多开管理"
+            ws = root / "ws"
+            ws.mkdir()
+
+            with mock.patch.object(server, "HOME", home), \
+                 mock.patch.object(server, "GEMINI_MULTI_DIR", g_multi), \
+                 mock.patch.object(server, "GEMINI_APP_DIR", g_apps), \
+                 mock.patch.object(server, "STATE_DIR", root / "state"), \
+                 mock.patch.object(server, "STATE_FILE", root / "state" / "state.json"), \
+                 mock.patch.object(server, "detect_running_gemini_instance", return_value=("", 0)), \
+                 mock.patch.object(server, "notify_macos"), \
+                 mock.patch("subprocess.run"), \
+                 mock.patch("subprocess.Popen") as popen_mock:
+                st = server.load_state()
+                added = server.add_gemini_account("2-work", "工作号", st, app_info=info)
+                self.assertTrue(added["ok"])
+                launcher = Path(added["app_path"]) / "Contents" / "MacOS" / "launcher"
+                self.assertTrue(launcher.exists())
+                self.assertIn("--user-data-dir=", launcher.read_text(encoding="utf-8"))
+
+                sw = server.switch_gemini_account("2-work", st, workspace=str(ws), app_info=info)
+                self.assertTrue(sw["ok"])
+                popen_mock.assert_called_once_with(["/usr/bin/open", "-n", added["app_path"], "--args", str(ws)])
+
+    def test_collect_usage_analytics_dedup_cache_drop_and_active_context(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            multi = home / ".antigravity_multi_instances"
+            state_dir = root / "state"
+            cache_file = state_dir / "analytics_cache.json"
+
+            # 账号 1 的真实 transcript：包含正常缓存命中、短间隔异常掉缓存、CHECKPOINT 压缩后重建缓存（不应误报）
+            acc1_brain = multi / "1-alpha" / ".gemini" / "antigravity" / "brain" / "conv-aaa111" / ".system_generated" / "logs"
+            acc1_brain.mkdir(parents=True)
+            now = time.time()
+            ts1 = server.datetime.fromtimestamp(now - 180).strftime("%Y-%m-%dT%H:%M:%SZ")
+            ts2 = server.datetime.fromtimestamp(now - 120).strftime("%Y-%m-%dT%H:%M:%SZ")
+            ts3 = server.datetime.fromtimestamp(now - 90).strftime("%Y-%m-%dT%H:%M:%SZ")
+            ts4 = server.datetime.fromtimestamp(now - 60).strftime("%Y-%m-%dT%H:%M:%SZ")
+            lines = [
+                json.dumps({"type": "USER_INPUT", "created_at": ts1, "content": "hi"}),
+                json.dumps({"type": "PLANNER_RESPONSE", "created_at": ts1, "input_tokens": 50000, "cache_read_tokens": 45000, "output_tokens": 1000}),
+                # 60s 内缓存命中率从 90% 骤降至 10% -> 应检出 1 次异常掉缓存
+                json.dumps({"type": "PLANNER_RESPONSE", "created_at": ts2, "input_tokens": 52000, "cache_read_tokens": 5200, "output_tokens": 500}),
+                # 发生 CHECKPOINT 压缩后，下一轮低缓存不应误报为异常掉缓存
+                json.dumps({"type": "CHECKPOINT", "created_at": ts3, "content": "compacted"}),
+                json.dumps({"type": "PLANNER_RESPONSE", "created_at": ts4, "input_tokens": 30000, "cache_read_tokens": 0, "output_tokens": 800}),
+                json.dumps({"type": "ERROR_MESSAGE", "created_at": ts4, "content": "err"}),
+            ]
+            tfile = acc1_brain / "transcript.jsonl"
+            tfile.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            # 为 main 创建指向同一 brain 目录的软链，验证全池汇总去重
+            main_ag = home / ".gemini" / "antigravity"
+            main_ag.mkdir(parents=True)
+            os.symlink(str(multi / "1-alpha" / ".gemini" / "antigravity" / "brain"), str(main_ag / "brain"))
+
+            # 创建只读 conversation_summaries.db 验证标题读取
+            db_path = multi / "1-alpha" / ".gemini" / "antigravity" / "conversation_summaries.db"
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT)")
+            conn.execute(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?)",
+                ("conv-aaa111", "测试看板会话", '["file:///Users/tom/Desktop/workspace"]'),
+            )
+            conn.commit()
+            conn.close()
+
+            with mock.patch.object(server, "HOME", home), \
+                 mock.patch.object(server, "MULTI_DIR", multi), \
+                 mock.patch.object(server, "STATE_DIR", state_dir), \
+                 mock.patch.object(server, "ANALYTICS_CACHE_FILE", cache_file):
+                res1 = server.collect_usage_analytics(days=30, running_id="1-alpha")
+                # 验证去重生效（不会算两遍）
+                self.assertEqual(res1["shared_deduped_count"], 1)
+                self.assertEqual(res1["summary"]["requests"], 3)
+                self.assertEqual(res1["summary"]["turns"], 1)
+                self.assertEqual(res1["summary"]["input_tokens"], 132000)
+                self.assertEqual(res1["summary"]["cache_read_tokens"], 50200)
+                self.assertEqual(res1["summary"]["output_tokens"], 2300)
+                self.assertEqual(res1["summary"]["compactions"], 1)
+                self.assertEqual(res1["summary"]["errors"], 1)
+                self.assertEqual(res1["summary"]["cache_drops"], 1)
+                self.assertEqual(len(res1["heatmap"]), 112)
+                self.assertEqual(res1["recent_sessions"][0]["title"], "测试看板会话")
+                self.assertEqual(res1["recent_sessions"][0]["workspace"], "workspace")
+                # 验证 P1 当前活跃上下文健康度
+                ctx = res1["active_context"]
+                self.assertIsNotNone(ctx)
+                self.assertEqual(ctx["account_id"], "1-alpha")
+                self.assertEqual(ctx["context_tokens"], 30000)
+                self.assertEqual(ctx["alert_level"], "high")  # 发生了 cache_drops -> 标红预警
+                # 验证缓存文件落盘且二次调用结果一致
+                self.assertTrue(cache_file.is_file())
+                res2 = server.collect_usage_analytics(days=30, running_id="1-alpha")
+                self.assertEqual(res1["summary"], res2["summary"])
+
+    def test_search_all_conversations_cross_account_dedup_and_snippet(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            multi = home / ".antigravity_multi_instances"
+
+            def make_db(ag_dir: Path, rows: list):
+                ag_dir.mkdir(parents=True, exist_ok=True)
+                conn = sqlite3.connect(str(ag_dir / "conversation_summaries.db"))
+                conn.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, last_modified_time TEXT, preview TEXT)")
+                conn.execute("CREATE TABLE conversations_fts (conversation_id TEXT, title TEXT, workspace TEXT, user_body TEXT, agent_body TEXT)")
+                for cid, title, ws, mod, u_body, a_body in rows:
+                    conn.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)", (cid, title, ws, mod, u_body[:50]))
+                    conn.execute("INSERT INTO conversations_fts VALUES (?, ?, ?, ?, ?)", (cid, title, ws, u_body, a_body))
+                conn.commit()
+                conn.close()
+
+            # 账号 1 与账号 2 均包含 conv-shared，但只有账号 2 本地存在非软链 transcript.jsonl
+            make_db(
+                multi / "1-first" / ".gemini" / "antigravity",
+                [("conv-shared", "跨号测试会话", '["file:///Users/tom/Desktop/workspace"]', "2026-11-28 10:00:00+00:00", "排查 Clash 节点超时问题", "建议检查 mihomo socket")],
+            )
+            acc2_ag = multi / "2-owner" / ".gemini" / "antigravity"
+            make_db(
+                acc2_ag,
+                [
+                    ("conv-shared", "跨号测试会话", '["file:///Users/tom/Desktop/workspace"]', "2026-11-28 10:00:00+00:00", "排查 Clash 节点超时问题", "建议检查 mihomo socket"),
+                    ("conv-only2", "另一个会话", '["file:///Users/tom/Desktop/workspace"]', "2026-11-29 12:00:00+00:00", "普通提问", "这里包含 Clash 和 节点 两个关键词"),
+                ],
+            )
+            t_shared = acc2_ag / "brain" / "conv-shared" / ".system_generated" / "logs" / "transcript.jsonl"
+            t_shared.parent.mkdir(parents=True)
+            t_shared.write_text('{"type":"USER_INPUT"}\n', encoding="utf-8")
+
+            with mock.patch.object(server, "HOME", home), \
+                 mock.patch.object(server, "MULTI_DIR", multi):
+                res = server.search_all_conversations("Clash 节点")
+                self.assertEqual(res["scanned_accounts"], 2)
+                self.assertEqual(res["total_hits"], 2)
+                # 按时间倒序，conv-only2 在前，conv-shared 在后且归属给拥有本地 transcript 的 2-owner
+                self.assertEqual(res["results"][0]["conv_id"], "conv-only2")
+                self.assertEqual(res["results"][0]["match_role"], "AI")
+                self.assertEqual(res["results"][1]["conv_id"], "conv-shared")
+                self.assertEqual(res["results"][1]["account_id"], "2-owner")
+                self.assertEqual(res["results"][1]["match_role"], "用户")
+                self.assertTrue(res["results"][1]["transcript_path"].endswith("transcript.jsonl"))
+                self.assertIn("Clash", res["results"][1]["snippet"])
+
+                # 按账号筛选
+                res_acc1 = server.search_all_conversations("Clash", account_filter="1-first")
+                self.assertEqual(res_acc1["total_hits"], 1)
+                self.assertEqual(res_acc1["results"][0]["account_id"], "1-first")
+
+    def test_gemini_handoff_and_shared_assets_bridge(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            (home / "Desktop" / "workspace").mkdir(parents=True)
+            (home / ".gemini" / "skills").mkdir(parents=True)
+            (home / ".gemini" / "GEMINI.md").write_text("# global rules\n", encoding="utf-8")
+            (home / ".gemini" / "tasks" / "c_demo123" / "workspace").mkdir(parents=True)
+            (home / ".gemini" / "tasks" / "c_demo123" / "workspace" / "draft.md").write_text("hi", encoding="utf-8")
+
+            gm_app = home / "Library" / "Application Support" / "com.google.GeminiMacOS"
+            (gm_app / "Data" / "user1").mkdir(parents=True)
+            (gm_app / "Data" / "user2").mkdir(parents=True)
+            (gm_app / "Data" / "custom-local-mcp-servers.store").write_text("mcp-db", encoding="utf-8")
+            (gm_app / "account_config").write_bytes(b'"\x05user22\t\n\x05user1\x10\x02')
+
+            g_multi = home / ".gemini_app_multi_instances"
+            (g_multi / "2-backup").mkdir(parents=True)
+            ws = home / "Desktop" / "workspace"
+            (ws / "HANDOFF.md").write_text("已完成模块 A，接下来做模块 B", encoding="utf-8")
+
+            with mock.patch.object(server, "HOME", home), \
+                 mock.patch.object(server, "GEMINI_MULTI_DIR", g_multi), \
+                 mock.patch("subprocess.run"):
+                native = server.inspect_gemini_native_state()
+                self.assertEqual(native["native_slots"], ["user1", "user2"])
+                self.assertEqual(native["active_slot"], "user2")
+                self.assertEqual(len(native["recent_tasks"]), 1)
+                self.assertEqual(native["recent_tasks"][0]["id"], "c_demo123")
+
+                sync_res = server.sync_gemini_shared_assets("2-backup")
+                self.assertTrue(sync_res["ok"])
+                self.assertTrue((g_multi / "2-backup" / "Desktop").is_symlink())
+                self.assertTrue((g_multi / "2-backup" / ".gemini" / "skills").is_symlink())
+                self.assertTrue((g_multi / "2-backup" / ".gemini" / "GEMINI.md").is_symlink())
+                self.assertTrue((g_multi / "2-backup" / "Library" / "Application Support" / "com.google.GeminiMacOS" / "Data" / "custom-local-mcp-servers.store").is_file())
+
+                ho = server.generate_gemini_handoff(str(ws), note="请继续整理金花街道宣传稿")
+                self.assertTrue(ho["ok"])
+                self.assertTrue((ws / "HANDOFF_GEMINI.md").is_file())
+                self.assertIn(str(ws), ho["clipboard"])
+                self.assertIn("HANDOFF_GEMINI.md", ho["clipboard"])
+                self.assertIn("金花街道宣传稿", ho["preview"])
+                self.assertIn("已完成模块 A", ho["preview"])
+
 
 if __name__ == "__main__":
     unittest.main()

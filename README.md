@@ -3,12 +3,16 @@
 > 专为 **macOS + Antigravity** 打造的原生多账号隔离池管理与**跨家庭组智能工作接力**工具。
 > 零第三方依赖（模块化 SwiftUI 原生桌面端 + Python 3 标准库后端），低内存、无浏览器外壳、严守本地只读安全边界。
 
-![Version](https://img.shields.io/badge/version-v5.0.0-111827?style=flat-square)
+![Version](https://img.shields.io/badge/version-v5.11.0-111827?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-0071E3?style=flat-square)
 ![Stack](https://img.shields.io/badge/stack-SwiftUI%20%2B%20Python%203-10B981?style=flat-square)
 
-## 核心能力（v5.0）
+## 核心能力（v5.11）
 
+- **全池本地只读用量看板 & 上下文健康度监控（零风控）**：
+  - 只读解析全账号池 `transcript.jsonl` 与 `conversation_summaries.db`（带增量缓存与软链自动去重），展示真实 Token 吞吐、缓存命中率、短间隔异常掉缓存预警、等效 API 参考价（USD/CNY）、近 16 周活跃热力图、各账号排行及当前活跃会话的 Context 占用进度条。
+- **跨账号全池历史对话全文检索（原生 FTS5）**：
+  - 支持空格分隔多词 AND 检索全部隔离账号历史对话与标题，自动去重并精准归属原账号，一键「复制上下文」「生成交接单」或「切到此号」。
 - **跨家庭组智能接力引擎**：
   - 自动识别 `A–F` 家庭组与独享状态；点击「一键跨组接力」自动遵循 **避开当前家庭组 → 独享组优先 → 5h/7d 最空闲优先**，自动跳过待二次验证/异常标记账号。
 - **顶部菜单栏 `⚡` 原生快捷控制台**：

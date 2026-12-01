@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "5.8.0"
+let APP_VERSION = "5.12.0"
 
 enum ToastKind {
     case info, success, warning, error
@@ -184,10 +184,184 @@ struct DoctorPayload: Decodable {
     let checks: [DoctorCheck]
 }
 
+struct GeminiAppMeta: Decodable {
+    let installed: Bool
+    let app_path: String
+    let executable: String
+    let bundle_id: String
+    let name: String
+    let version: String
+    let runtime: String
+    let supports_user_data_dir: Bool
+
+    var runtimeBadge: String {
+        switch runtime {
+        case "electron": return "Electron · --user-data-dir 隔离"
+        case "chromium": return "Chromium · --user-data-dir 隔离"
+        case "native": return "原生 macOS · HOME 沙箱隔离"
+        default: return "未检测到 Gemini.app"
+        }
+    }
+}
+
+struct GeminiAccountInfo: Decodable, Identifiable {
+    let id: String
+    let label: String
+    let note: String
+    let app_path: String
+    let app_exists: Bool
+    let logged_in: Bool
+    let running: Bool
+    let pid: Int
+    let runtime: String
+    let workspace: String
+}
+
+struct GeminiTaskItem: Decodable, Identifiable {
+    let id: String
+    let path: String
+    let updated_at: String
+    let files: [String]
+}
+
+struct GeminiStatusPayload: Decodable {
+    let app: GeminiAppMeta
+    let running_id: String
+    let workspace: String
+    let accounts: [GeminiAccountInfo]
+    let native_slots: [String]?
+    let active_slot: String?
+    let recent_tasks: [GeminiTaskItem]?
+    let handoff_updated: String?
+}
+
+struct AnalyticsSummary: Decodable {
+    let requests: Int
+    let turns: Int
+    let sessions: Int
+    let input_tokens: Int
+    let fresh_input_tokens: Int
+    let cache_read_tokens: Int
+    let output_tokens: Int
+    let total_tokens: Int
+    let cache_hit_rate: Double
+    let compactions: Int
+    let errors: Int
+    let cache_drops: Int
+    let cost_usd: Double
+    let cost_cny: Double
+}
+
+struct AccountUsageStat: Decodable, Identifiable {
+    var id: String { account_id }
+    let account_id: String
+    let requests: Int
+    let turns: Int
+    let sessions: Int
+    let input_tokens: Int
+    let fresh_input_tokens: Int
+    let cache_read_tokens: Int
+    let output_tokens: Int
+    let total_tokens: Int
+    let cache_hit_rate: Double
+    let compactions: Int
+    let errors: Int
+    let cache_drops: Int
+    let cost_usd: Double
+    let cost_cny: Double
+    let last_active: String
+}
+
+struct HeatmapDay: Decodable, Identifiable {
+    var id: String { date }
+    let date: String
+    let weekday: Int
+    let requests: Int
+    let total_tokens: Int
+    let cost_usd: Double
+    let level: Int
+}
+
+struct SessionUsageItem: Decodable, Identifiable {
+    var id: String { "\(account_id)::\(conv_id)" }
+    let conv_id: String
+    let account_id: String
+    let title: String
+    let workspace: String
+    let requests: Int
+    let turns: Int
+    let input_tokens: Int
+    let cache_read_tokens: Int
+    let output_tokens: Int
+    let total_tokens: Int
+    let cache_hit_rate: Double
+    let context_tokens: Int
+    let compactions: Int
+    let cache_drops: Int
+    let errors: Int
+    let cost_usd: Double
+    let updated_at: String
+}
+
+struct ActiveContextInfo: Decodable {
+    let account_id: String
+    let conv_id: String
+    let title: String
+    let workspace: String
+    let context_tokens: Int
+    let max_context_tokens: Int
+    let usage_pct: Double
+    let cache_hit_rate: Double
+    let compactions: Int
+    let cache_drops: Int
+    let updated_at: String
+    let alert_level: String
+}
+
+struct AnalyticsPayload: Decodable {
+    let days: Int
+    let account_filter: String
+    let generated_at: String
+    let elapsed_ms: Int
+    let shared_deduped_count: Int
+    let usd_to_cny: Double
+    let summary: AnalyticsSummary
+    let by_account: [AccountUsageStat]
+    let heatmap: [HeatmapDay]
+    let recent_sessions: [SessionUsageItem]
+    let active_context: ActiveContextInfo?
+}
+
+struct SearchResultItem: Decodable, Identifiable {
+    var id: String { "\(account_id)::\(conv_id)" }
+    let conv_id: String
+    let account_id: String
+    let title: String
+    let workspace: String
+    let match_role: String
+    let snippet: String
+    let match_chunks: Int
+    let transcript_path: String
+    let updated_at: String
+}
+
+struct SearchPayload: Decodable {
+    let query: String
+    let account_filter: String
+    let elapsed_ms: Int
+    let scanned_accounts: Int
+    let total_hits: Int
+    let results: [SearchResultItem]
+}
+
 enum SidebarTab: String, CaseIterable, Identifiable {
     case dashboard = "总览"
     case accounts = "账号池"
+    case analytics = "用量看板"
+    case search = "全池检索"
     case handoff = "交接中心"
+    case gemini = "总览与接力"
+    case geminiAccounts = "账号池 "
     case doctor = "运行体检"
     case settings = "通用设置"
     case about = "关于"
@@ -197,7 +371,11 @@ enum SidebarTab: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard: return "square.grid.2x2.fill"
         case .accounts: return "person.2.fill"
+        case .analytics: return "chart.bar.xaxis"
+        case .search: return "magnifyingglass"
         case .handoff: return "doc.text.fill"
+        case .gemini: return "sparkles"
+        case .geminiAccounts: return "person.2.fill"
         case .doctor: return "stethoscope"
         case .settings: return "slider.horizontal.3"
         case .about: return "info.circle.fill"

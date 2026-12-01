@@ -3,7 +3,16 @@ import SwiftUI
 
 final class SwitchStore: ObservableObject {
     @Published var status: StatusPayload?
+    @Published var geminiStatus: GeminiStatusPayload?
     @Published var doctor: DoctorPayload?
+    @Published var analytics: AnalyticsPayload?
+    @Published var isLoadingAnalytics: Bool = false
+    @Published var analyticsDays: Int = 30
+    @Published var analyticsAccount: String = ""
+    @Published var analyticsCurrencyCNY: Bool = true
+    @Published var searchPayload: SearchPayload?
+    @Published var isSearching: Bool = false
+    @Published var searchAccount: String = ""
     @Published var toast: String = ""
     @Published var toastKind: ToastKind = .info
     @Published var isBusy: Bool = false
@@ -39,9 +48,12 @@ final class SwitchStore: ObservableObject {
 
     init() {
         refresh()
+        refreshGemini(showFeedback: false)
         probeNetwork(showFeedback: false)
+        refreshAnalytics(showFeedback: false)
         pollTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             self?.refresh(showFeedback: false)
+            self?.refreshGemini(showFeedback: false)
         }
     }
 
@@ -467,5 +479,135 @@ final class SwitchStore: ObservableObject {
             return ids.compactMap { map[$0] }
         }
         return s.accounts.filter { $0.logged_in && !$0.running && $0.health != "cooldown" && $0.app_exists && !$0.isFlagged }
+    }
+
+    // MARK: - Gemini App 独立多账号管理
+    func refreshGemini(showFeedback: Bool = false) {
+        cliQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-gemini-status"])
+            guard res.exitCode == 0,
+                  let data = res.data,
+                  let decoded = try? JSONDecoder().decode(GeminiStatusPayload.self, from: data) else {
+                if showFeedback {
+                    DispatchQueue.main.async { self.showToast("Gemini App 状态刷新失败", kind: .error) }
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                self.geminiStatus = decoded
+                if showFeedback {
+                    let cur = decoded.running_id.isEmpty ? "未运行" : decoded.running_id
+                    self.showToast("Gemini App 已刷新 · 当前：\(cur)", kind: .success)
+                }
+            }
+        }
+    }
+
+    func addGeminiAccount(id: String, note: String, launchNow: Bool) {
+        DispatchQueue.main.async { self.isBusy = true }
+        runMutation(["--cli-gemini-add", id, note], successToast: "已创建 Gemini App 隔离账号 \(id)") { [weak self] _ in
+            self?.refreshGemini(showFeedback: false)
+            if launchNow { self?.switchGeminiTo(id) }
+        }
+    }
+
+    func switchGeminiTo(_ targetId: String) {
+        guard !isBusy else { return }
+        DispatchQueue.main.async {
+            self.isBusy = true
+            self.showToast("正在切换 Gemini App 至 \(targetId)...")
+        }
+        runMutation(["--cli-gemini-switch", targetId], successToast: "已切换 Gemini App 至 \(targetId) · 交接单已更新并复制续接词") { [weak self] _ in
+            self?.refreshGemini(showFeedback: false)
+        }
+    }
+
+    func generateGeminiHandoff(note: String = "") {
+        guard !isBusy else { return }
+        DispatchQueue.main.async { self.isBusy = true }
+        runMutation(["--cli-gemini-handoff", note], successToast: "已写入 HANDOFF_GEMINI.md 并复制带工作区路径的续接词（直接 Cmd+V）") { [weak self] _ in
+            self?.refreshGemini(showFeedback: false)
+        }
+    }
+
+    func syncGeminiAssets() {
+        guard !isBusy else { return }
+        DispatchQueue.main.async { self.isBusy = true }
+        runMutation(["--cli-gemini-sync"], successToast: "已将 Desktop 工作区、Skills 与 MCP 配置同步至 Gemini 隔离实例") { [weak self] _ in
+            self?.refreshGemini(showFeedback: false)
+        }
+    }
+
+    // MARK: - 全池本地只读用量看板与上下文健康度
+    func refreshAnalytics(days: Int? = nil, account: String? = nil, showFeedback: Bool = false) {
+        let targetDays = days ?? analyticsDays
+        let targetAccount = account ?? analyticsAccount
+        DispatchQueue.main.async {
+            self.analyticsDays = targetDays
+            self.analyticsAccount = targetAccount
+            self.isLoadingAnalytics = true
+        }
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            var args = ["--cli-analytics", "--days", String(targetDays)]
+            if !targetAccount.isEmpty {
+                args.append(contentsOf: ["--account", targetAccount])
+            }
+            let res = self.runCLISync(args)
+            guard res.exitCode == 0,
+                  let data = res.data,
+                  let decoded = try? JSONDecoder().decode(AnalyticsPayload.self, from: data) else {
+                DispatchQueue.main.async {
+                    self.isLoadingAnalytics = false
+                    if showFeedback { self.showToast("用量看板刷新失败", kind: .error) }
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                self.analytics = decoded
+                self.isLoadingAnalytics = false
+                if showFeedback {
+                    self.showToast("用量看板已刷新（耗时 \(decoded.elapsed_ms)ms）", kind: .success)
+                }
+            }
+        }
+    }
+
+    // MARK: - P2 跨账号全池历史对话全文检索
+    func runCrossAccountSearch(query: String, account: String? = nil) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetAccount = account ?? searchAccount
+        DispatchQueue.main.async {
+            self.searchAccount = targetAccount
+            if trimmed.isEmpty {
+                self.searchPayload = nil
+                self.isSearching = false
+                return
+            }
+            self.isSearching = true
+        }
+        guard !trimmed.isEmpty else { return }
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            var args = ["--cli-search", trimmed, "--limit", "40"]
+            if !targetAccount.isEmpty {
+                args.append(contentsOf: ["--account", targetAccount])
+            }
+            let res = self.runCLISync(args)
+            guard res.exitCode == 0,
+                  let data = res.data,
+                  let decoded = try? JSONDecoder().decode(SearchPayload.self, from: data) else {
+                DispatchQueue.main.async {
+                    self.isSearching = false
+                    self.showToast("全池检索失败，请稍后重试", kind: .error)
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                self.searchPayload = decoded
+                self.isSearching = false
+            }
+        }
     }
 }
