@@ -1617,11 +1617,15 @@ def unify_shared_assets() -> dict:
     if legacy_skills.exists() or legacy_skills.is_symlink():
         _link_to_canon(legacy_skills, canon_skills, "legacy_antigravity_skills")
 
-    # 2. 遍历全部隔离实例，合流并软链 skills / plugins / rules + 公共 npm 缓存
+    # 2. 遍历全部隔离实例，合流并软链 GEMINI.md / skills / plugins / rules + 公共 npm 缓存
     inst_dirs = [d for d in MULTI_DIR.iterdir() if d.is_dir()] if MULTI_DIR.exists() else []
+    canon_gemini_md = HOME / ".gemini" / "GEMINI.md"
     npm_cache = HOME / ".npm"
     for inst in inst_dirs:
+        if canon_gemini_md.exists():
+            _link_to_canon(inst / ".gemini" / "GEMINI.md", canon_gemini_md, f"{inst.name}_gemini_md")
         _link_to_canon(inst / ".gemini" / "config" / "skills", canon_skills, f"{inst.name}_skills")
+        _link_to_canon(inst / ".gemini" / "antigravity" / "skills", canon_skills, f"{inst.name}_ag_skills")
         _link_to_canon(inst / ".gemini" / "config" / "plugins", canon_plugins, f"{inst.name}_plugins")
         _link_to_canon(inst / ".gemini" / "config" / "rules", canon_rules, f"{inst.name}_rules")
         inst_npm = inst / ".npm"
