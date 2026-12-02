@@ -224,17 +224,53 @@ struct CockpitStyleAccountCard: View {
                 }
                 Spacer(minLength: 4)
                 if acc.logged_in {
-                    let tierColor: Color = acc.hasGemini4 ? DS.brandPurple : (acc.modelTierCode == "g38" ? DS.brandOrange : .secondary)
-                    HStack(spacing: 4) {
-                        Circle().fill(tierColor).frame(width: 5, height: 5)
-                        Text(acc.displayModelBadge)
-                            .font(.system(size: 9.5, weight: acc.hasGemini4 ? .semibold : .medium))
+                    if let cq = acc.cockpit_quota {
+                        let g4Pct = cq.g4_neon_pct ?? cq.g4_carbon_pct
+                        let g4Color: Color = {
+                            guard let p = g4Pct else { return DS.brandOrange }
+                            if p <= 15 { return DS.brandRed }
+                            if p <= 35 { return DS.brandOrange }
+                            return DS.brandPurple
+                        }()
+                        HStack(spacing: 4) {
+                            HStack(spacing: 3.5) {
+                                Circle().fill(g4Color).frame(width: 5, height: 5)
+                                Text(acc.displayModelBadge)
+                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            }
+                            .foregroundColor(g4Color)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(g4Color.opacity(0.12)))
+                            .fixedSize(horizontal: true, vertical: false)
+
+                            if let cp = cq.claude_pct {
+                                HStack(spacing: 3) {
+                                    Circle().fill(DS.brandBlue).frame(width: 4.5, height: 4.5)
+                                    Text("C \(cp)%")
+                                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                }
+                                .foregroundColor(DS.brandBlue)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(DS.brandBlue.opacity(0.10)))
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
+                        }
+                        .help("同步自 Cockpit Tools 本地缓存（更新于 \(cq.updated_at)）")
+                    } else {
+                        let tierColor: Color = acc.hasGemini4 ? DS.brandPurple : (acc.modelTierCode == "g38" ? DS.brandOrange : .secondary)
+                        HStack(spacing: 4) {
+                            Circle().fill(tierColor).frame(width: 5, height: 5)
+                            Text(acc.displayModelBadge)
+                                .font(.system(size: 9.5, weight: acc.hasGemini4 ? .semibold : .medium))
+                        }
+                        .foregroundColor(tierColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(tierColor.opacity(acc.hasGemini4 ? 0.12 : 0.07)))
+                        .fixedSize(horizontal: true, vertical: false)
                     }
-                    .foregroundColor(tierColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(Capsule().fill(tierColor.opacity(acc.hasGemini4 ? 0.12 : 0.07)))
-                    .fixedSize(horizontal: true, vertical: false)
                 }
             }
 

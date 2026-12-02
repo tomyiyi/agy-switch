@@ -629,6 +629,45 @@ class TestAgySwitchEngine(unittest.TestCase):
                 self.assertEqual(bd["vial_max_tokens"], 512_000)
                 self.assertGreater(bd["cache_ttl_sec"], 200)
 
+    def test_cockpit_quota_cache_sync_and_low_g4_deprioritization(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            cdir = home / ".cockpit_tools" / "cache" / "quota_api_v1_desktop" / "authorized"
+            cdir.mkdir(parents=True)
+            (cdir / "a.json").write_text(json.dumps({
+                "email": "full@gmail.com",
+                "updatedAt": 1796201293484,
+                "payload": {"models": {
+                    "gemini-4-neon-high": {"quotaInfo": {"remainingFraction": 1.0}},
+                    "claude-opus-5-5-high": {"quotaInfo": {"remainingFraction": 1.0}},
+                }},
+            }), encoding="utf-8")
+            (cdir / "b.json").write_text(json.dumps({
+                "email": "low@gmail.com",
+                "updatedAt": 1796201293484,
+                "payload": {"models": {
+                    "gemini-4-neon-high": {"quotaInfo": {"remainingFraction": 0.05}},
+                }},
+            }), encoding="utf-8")
+            with mock.patch.object(server, "HOME", home):
+                cmap = server._load_cockpit_quota_cache()
+                self.assertEqual(cmap["full@gmail.com"]["g4_neon_pct"], 100)
+                self.assertEqual(cmap["full@gmail.com"]["claude_pct"], 100)
+                self.assertEqual(cmap["low@gmail.com"]["g4_neon_pct"], 5)
+
+            accounts = [
+                {"id": "cur", "email": "cur@gmail.com", "family_group": "A", "solo_group": False, "logged_in": True,
+                 "health": "ready", "app_exists": True, "running": True, "flagged": False, "turns_5h": 10, "turns_7d": 10, "latest_mtime": 1.0},
+                {"id": "low", "email": "low@gmail.com", "family_group": "B", "solo_group": True, "logged_in": True,
+                 "health": "ready", "app_exists": True, "running": False, "flagged": False, "turns_5h": 0, "turns_7d": 0, "latest_mtime": 0.0,
+                 "cockpit_quota": {"g4_neon_pct": 5}},
+                {"id": "full", "email": "full@gmail.com", "family_group": "C", "solo_group": False, "logged_in": True,
+                 "health": "ready", "app_exists": True, "running": False, "flagged": False, "turns_5h": 2, "turns_7d": 5, "latest_mtime": 2.0,
+                 "cockpit_quota": {"g4_neon_pct": 100}},
+            ]
+            ranked = server.pick_best_candidates(accounts, "cur")
+            self.assertEqual(ranked[0]["id"], "full")
+
 
 if __name__ == "__main__":
     unittest.main()

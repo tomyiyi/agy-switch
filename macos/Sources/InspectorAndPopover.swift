@@ -25,6 +25,20 @@ struct AccountInspectorView: View {
         ("g38", "G3.8"),
     ]
 
+    private func cockpitBadge(_ name: String, pct: Int, tint: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(tint).frame(width: 6, height: 6)
+            Text(name).font(.system(size: 10.5)).foregroundColor(.secondary)
+            Spacer()
+            Text("\(pct)%")
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundColor(pct <= 15 ? DS.brandRed : .primary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.insetBg))
+    }
+
     private func syncFromAccount(_ a: AccountInfo) {
         let fam = FamilyVisual.from(a)
         editGroup = fam.letter
@@ -120,6 +134,36 @@ struct AccountInspectorView: View {
                                 .foregroundColor(.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+
+                // Cockpit Tools 本地配额同步快照（只读，零侵入）
+                if let cq = acc.cockpit_quota {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Text("Cockpit 配额快照")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Text(cq.updated_at)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(.secondary)
+                        }
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                            if let p = cq.g4_neon_pct {
+                                cockpitBadge("G4 Neon", pct: p, tint: p <= 15 ? DS.brandRed : DS.brandPurple)
+                            }
+                            if let p = cq.g4_carbon_pct {
+                                cockpitBadge("G4 Carbon", pct: p, tint: p <= 15 ? DS.brandRed : DS.brandPurple)
+                            }
+                            if let p = cq.claude_pct {
+                                cockpitBadge("Claude", pct: p, tint: DS.brandBlue)
+                            }
+                            if let p = cq.g4_flash_pct {
+                                cockpitBadge("G4 Flash", pct: p, tint: DS.brandOrange)
+                            }
+                        }
                     }
                 }
 

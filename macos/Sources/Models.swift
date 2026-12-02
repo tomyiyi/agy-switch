@@ -1,10 +1,18 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "6.0.0"
+let APP_VERSION = "6.1.0"
 
 enum ToastKind {
     case info, success, warning, error
+}
+
+struct CockpitQuotaInfo: Decodable {
+    let updated_at: String
+    let g4_neon_pct: Int?
+    let g4_carbon_pct: Int?
+    let g4_flash_pct: Int?
+    let claude_pct: Int?
 }
 
 struct AccountInfo: Decodable, Identifiable {
@@ -43,6 +51,7 @@ struct AccountInfo: Decodable, Identifiable {
     let has_gemini4: Bool?
     let model_tier_source: String?
     let detected_models: [String]?
+    let cockpit_quota: CockpitQuotaInfo?
 
     var groupLetter: String { (family_group ?? "").uppercased() }
     var isGroupManager: Bool { is_manager ?? false }

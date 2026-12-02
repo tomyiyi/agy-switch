@@ -28,7 +28,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "6.0.0"
+APP_VERSION = "6.1.0"
 
 _raw_home = str(Path.home())
 HOME = (
@@ -1291,6 +1291,62 @@ def _infer_active_group(accounts: list, active_acc: Optional[dict]) -> str:
     return ""
 
 
+def _load_cockpit_quota_cache() -> Dict[str, dict]:
+    """纯本地只读同步 Cockpit Tools 已刷新的配额展示缓存（零网络请求、零密钥读取）。"""
+    cache_dir = HOME / ".cockpit_tools" / "cache" / "quota_api_v1_desktop" / "authorized"
+    result: Dict[str, dict] = {}
+    if not cache_dir.is_dir():
+        return result
+    for fp in cache_dir.glob("*.json"):
+        try:
+            obj = json.loads(fp.read_text(encoding="utf-8", errors="ignore"))
+            email = str(obj.get("email") or "").strip().lower()
+            if not email:
+                continue
+            ts_ms = float(obj.get("updatedAt") or 0)
+            updated_at = datetime.fromtimestamp(ts_ms / 1000.0).strftime("%m-%d %H:%M") if ts_ms > 0 else ""
+            models = (obj.get("payload") or {}).get("models") or {}
+            g4_neon = None
+            g4_carbon = None
+            g4_flash = None
+            claude_pct = None
+            if isinstance(models, dict):
+                for mid, m in models.items():
+                    if not isinstance(m, dict):
+                        continue
+                    ml = str(mid).lower()
+                    if "disabled" in ml:
+                        continue
+                    qi = m.get("quotaInfo") or {}
+                    rem = qi.get("remainingFraction")
+                    if rem is None:
+                        continue
+                    pct = max(0, min(100, int(round(float(rem) * 100))))
+                    if "neon" in ml:
+                        g4_neon = pct
+                    elif "carbon" in ml:
+                        g4_carbon = pct
+                    elif "hydrogen" in ml:
+                        g4_flash = pct
+                    elif "claude" in ml:
+                        claude_pct = pct
+            prev = result.get(email)
+            if prev is None or ts_ms >= prev.get("_ts", 0):
+                result[email] = {
+                    "_ts": ts_ms,
+                    "updated_at": updated_at,
+                    "g4_neon_pct": g4_neon,
+                    "g4_carbon_pct": g4_carbon,
+                    "g4_flash_pct": g4_flash,
+                    "claude_pct": claude_pct,
+                }
+        except Exception:
+            continue
+    for v in result.values():
+        v.pop("_ts", None)
+    return result
+
+
 def pick_best_candidates(accounts: list, running_id: str) -> list:
     """
     跨家庭组智能选号排序引擎：
@@ -1314,7 +1370,14 @@ def pick_best_candidates(accounts: list, running_id: str) -> list:
     def sort_key(a: dict):
         same_grp = 1 if (active_grp and a["family_group"] == active_grp) else 0
         not_solo = 0 if a["solo_group"] else 1
-        return (same_grp, not_solo, a["turns_5h"], a["turns_7d"], a["latest_mtime"])
+        cq = a.get("cockpit_quota") if isinstance(a.get("cockpit_quota"), dict) else None
+        g4_pct = cq.get("g4_neon_pct") if cq else None
+        if g4_pct is None and cq:
+            g4_pct = cq.get("g4_carbon_pct")
+        # 若同步了 Cockpit 缓存：残血 G4 (<=15%) 自动靠后，满血 G4 靠前；未同步时保持原有纯本地轮数排序
+        low_g4 = 1 if (g4_pct is not None and g4_pct <= 15) else 0
+        g4_rank = -(g4_pct if g4_pct is not None else 50)
+        return (same_grp, low_g4, not_solo, g4_rank, a["turns_5h"], a["turns_7d"], a["latest_mtime"])
 
     eligible.sort(key=sort_key)
     for idx, a in enumerate(eligible):
@@ -1395,6 +1458,9 @@ def list_accounts(state: dict):
         if grp:
             group_counts[grp] = group_counts.get(grp, 0) + 1
 
+    cockpit_map = _load_cockpit_quota_cache()
+    manual_tiers = state.get("model_tiers") or {}
+
     for acc_id, label, app_path, metrics, real_email in candidates:
         cd_until = float(cooldowns.get(acc_id, 0) or 0)
         in_cooldown = cd_until > now
@@ -1443,8 +1509,24 @@ def list_accounts(state: dict):
             health = "ready"
 
         pace_5h, pace_5h_label = compute_quota_pace(remain_5h_pct, metrics["reset_5h_min"], 300) if logged_in else ("idle", "未登录")
-        manual_tiers = state.get("model_tiers") or {}
         model_info = _detect_account_model_tier(acc_id, manual_tier=str(manual_tiers.get(acc_id, "")), note=notes.get(acc_id, ""))
+        cq = cockpit_map.get(real_email.strip().lower()) if real_email else None
+        if cq and model_info["model_tier_source"] != "manual":
+            if cq.get("g4_neon_pct") is not None:
+                model_info["model_tier"] = "g4_neon"
+                model_info["model_badge"] = f"G4 Neon {cq['g4_neon_pct']}%"
+                model_info["has_gemini4"] = True
+                model_info["model_tier_source"] = "cockpit"
+            elif cq.get("g4_carbon_pct") is not None:
+                model_info["model_tier"] = "g4_carbon"
+                model_info["model_badge"] = f"G4 Carbon {cq['g4_carbon_pct']}%"
+                model_info["has_gemini4"] = True
+                model_info["model_tier_source"] = "cockpit"
+            elif cq.get("g4_flash_pct") is not None:
+                model_info["model_tier"] = "g38"
+                model_info["model_badge"] = f"仅 Flash {cq['g4_flash_pct']}%"
+                model_info["has_gemini4"] = False
+                model_info["model_tier_source"] = "cockpit"
 
         accounts.append({
             "id": acc_id,
@@ -1469,6 +1551,7 @@ def list_accounts(state: dict):
             "has_gemini4": model_info["has_gemini4"],
             "model_tier_source": model_info["model_tier_source"],
             "detected_models": model_info["detected_models"],
+            "cockpit_quota": cq,
             "app_path": app_path,
             "app_exists": os.path.exists(app_path),
             "running": running_id == acc_id,
