@@ -786,6 +786,7 @@ def collect_usage_analytics(
             "cache_drops": entry.get("cache_drops", 0),
             "updated_at": datetime.fromtimestamp(entry["last_ts"]).strftime("%m-%d %H:%M") if entry["last_ts"] else "",
             "alert_level": alert,
+            **_measure_context_breakdown(a_id, cid, ctx_tok, float(entry.get("last_ts") or 0.0)),
         }
 
     total_cost_usd = _estimate_cost_usd(total_in, total_cache, total_out)
@@ -816,6 +817,237 @@ def collect_usage_analytics(
         "heatmap": heatmap,
         "recent_sessions": recent_sessions,
         "active_context": active_context,
+    }
+
+
+def _account_gemini_dir(acc_id: str) -> Path:
+    if acc_id == "main":
+        return HOME / ".gemini"
+    return MULTI_DIR / acc_id / ".gemini"
+
+
+def compute_quota_pace(remain_pct: int, reset_min: int, window_min: int = 300) -> Tuple[str, str]:
+    """纯本地配速预测（移植 Prism 线性配速算法）：判断当前窗口是否会提前耗尽。"""
+    rem = max(0, min(100, int(remain_pct)))
+    used = 100 - rem
+    if used <= 0:
+        return "idle", "满血空闲"
+    if rem <= 15:
+        return "exhaust", "即将耗尽"
+    left = max(0, min(window_min, int(reset_min)))
+    if left <= 0:
+        return ("ok", "配速宽裕") if rem > 35 else ("tight", "配速偏紧")
+    elapsed = max(15, window_min - left)
+    burn_per_min = used / float(elapsed)
+    projected_end = rem - burn_per_min * left
+    if projected_end <= 5.0:
+        return "exhaust", "预计提前耗尽"
+    if projected_end <= 25.0 or rem <= 35:
+        return "tight", "配速偏紧"
+    return "ok", "配速宽裕"
+
+
+_MODEL_TIER_META = {
+    "g4_neon": ("G4 Neon", True),
+    "g4_carbon": ("G4 Carbon", True),
+    "g4": ("Gemini 4", True),
+    "g38": ("G3.8", False),
+    "unknown": ("未探测", False),
+}
+
+_MODEL_FOOTPRINT_RE = re.compile(
+    r"(gemini[-_ ]?(?:4(?:\.\d)?(?:[-_ ]?(?:neon|carbon|pro|flash|argon|hydrogen))?|3(?:\.\d)?(?:[-_ ]?(?:pro|flash|ultra))?)|claude[-_ ]?(?:opus|sonnet|haiku)[-_0-9.]*)",
+    re.IGNORECASE,
+)
+
+
+def _detect_account_model_tier(acc_id: str, manual_tier: str = "", note: str = "") -> dict:
+    """纯本地静态探测账号模型等级（优先手动锁定/备注标签，其次读取本账号本地配置与最近日志）。"""
+    mt = (manual_tier or "").strip().lower()
+    if mt in _MODEL_TIER_META and mt != "unknown":
+        badge, has_g4 = _MODEL_TIER_META[mt]
+        return {
+            "model_tier": mt,
+            "model_badge": badge,
+            "has_gemini4": has_g4,
+            "model_tier_source": "manual",
+            "detected_models": [badge],
+        }
+
+    note_l = (note or "").lower()
+    if "g4 neon" in note_l or "gemini 4 neon" in note_l:
+        return {"model_tier": "g4_neon", "model_badge": "G4 Neon", "has_gemini4": True, "model_tier_source": "note", "detected_models": ["Gemini 4 Neon"]}
+    if "g4 carbon" in note_l or "gemini 4 carbon" in note_l:
+        return {"model_tier": "g4_carbon", "model_badge": "G4 Carbon", "has_gemini4": True, "model_tier_source": "note", "detected_models": ["Gemini 4 Carbon"]}
+    if "[g4]" in note_l or "gemini 4" in note_l or "gemini4" in note_l:
+        return {"model_tier": "g4", "model_badge": "Gemini 4", "has_gemini4": True, "model_tier_source": "note", "detected_models": ["Gemini 4"]}
+    if "[g3.8]" in note_l or "gemini 3.8" in note_l or "g3.8" in note_l:
+        return {"model_tier": "g38", "model_badge": "G3.8", "has_gemini4": False, "model_tier_source": "note", "detected_models": ["Gemini 3.8"]}
+
+    gdir = _account_gemini_dir(acc_id)
+    found: set = set()
+    for cfg in (gdir / "config.json", gdir / "antigravity" / "settings.json"):
+        if cfg.is_file():
+            try:
+                txt = cfg.read_text(encoding="utf-8", errors="ignore")[:24000]
+                for m in _MODEL_FOOTPRINT_RE.findall(txt):
+                    found.add(re.sub(r"[-_]+", " ", m).strip().lower())
+            except Exception:
+                pass
+
+    brain = gdir / "antigravity" / "brain"
+    if brain.is_dir() and not brain.is_symlink():
+        try:
+            logs = sorted(
+                brain.glob("*/.system_generated/logs/transcript.jsonl"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )[:4]
+            for lp in logs:
+                try:
+                    with open(lp, "r", encoding="utf-8", errors="ignore") as f:
+                        head = f.read(32768)
+                    for m in _MODEL_FOOTPRINT_RE.findall(head):
+                        found.add(re.sub(r"[-_]+", " ", m).strip().lower())
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    if any("gemini 4" in x and "neon" in x for x in found):
+        tier = "g4_neon"
+    elif any("gemini 4" in x and "carbon" in x for x in found):
+        tier = "g4_carbon"
+    elif any("gemini 4" in x for x in found):
+        tier = "g4"
+    elif any("gemini 3" in x for x in found):
+        tier = "g38"
+    else:
+        tier = "unknown"
+
+    badge, has_g4 = _MODEL_TIER_META[tier]
+    pretty = sorted({x.title() for x in found})[:6]
+    return {
+        "model_tier": tier,
+        "model_badge": badge,
+        "has_gemini4": has_g4,
+        "model_tier_source": "auto" if tier != "unknown" else "none",
+        "detected_models": pretty,
+    }
+
+
+def _measure_context_breakdown(acc_id: str, conv_id: str, context_tokens: int, last_ts: float) -> dict:
+    """纯本地测算当前活跃会话的四段上下文成分（规则 / Skills / 对话 / 工具）与 5 分钟缓存倒计时。"""
+    gdir = _account_gemini_dir(acc_id)
+    rules_bytes = 0
+    ws_agents = Path(DEFAULT_WORKSPACE) / "AGENTS.md"
+    for rp in (gdir / "GEMINI.md", ws_agents):
+        try:
+            if rp.is_file():
+                rules_bytes += rp.stat().st_size
+        except Exception:
+            pass
+
+    enabled_plugins: set = set()
+    cfg_path = gdir / "config.json"
+    if cfg_path.is_file():
+        try:
+            cfg_data = json.loads(cfg_path.read_text(encoding="utf-8", errors="ignore"))
+            for pname, pval in (cfg_data.get("plugins") or {}).items():
+                if isinstance(pval, dict) and pval.get("enabled"):
+                    enabled_plugins.add(pname)
+        except Exception:
+            pass
+
+    plugins_dir = gdir / "config" / "plugins"
+    if plugins_dir.is_dir():
+        for pname in enabled_plugins:
+            rdir = plugins_dir / pname / "rules"
+            if rdir.is_dir():
+                for md in rdir.glob("*.md"):
+                    try:
+                        rules_bytes += md.stat().st_size
+                    except Exception:
+                        pass
+
+    rules_tokens = max(0, int(round(rules_bytes / 3.0)))
+
+    skills_chars = 0
+    skills_count = 0
+    for sroot in (gdir / "config" / "skills", Path(DEFAULT_WORKSPACE) / ".agents" / "skills"):
+        if not sroot.is_dir():
+            continue
+        try:
+            for item in sroot.iterdir():
+                sm = item / "SKILL.md"
+                if not sm.is_file():
+                    continue
+                skills_count += 1
+                try:
+                    head = sm.read_text(encoding="utf-8", errors="ignore")[:3000]
+                    m = re.search(r"description:\s*(.+?)(?:\n[a-zA-Z_-]+:|\n---)", head, re.S)
+                    desc = m.group(1).strip() if m else ""
+                    skills_chars += len(desc) + len(item.name) + 80
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    skills_tokens = max(0, int(round(skills_chars / 3.0)))
+
+    chat_chars = 0
+    tool_chars = 0
+    if conv_id:
+        tpath = gdir / "antigravity" / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+        if tpath.is_file():
+            try:
+                if tpath.stat().st_size <= 8 * 1024 * 1024:
+                    with open(tpath, "r", encoding="utf-8", errors="ignore") as f:
+                        for line in f:
+                            try:
+                                obj = json.loads(line)
+                            except Exception:
+                                continue
+                            stype = str(obj.get("type") or "")
+                            content = obj.get("content") or ""
+                            thinking = obj.get("thinking") or ""
+                            tcalls = obj.get("tool_calls") or []
+                            if stype in ("USER_INPUT", "PLANNER_RESPONSE"):
+                                chat_chars += len(str(content)) + len(str(thinking))
+                                if tcalls:
+                                    tool_chars += len(json.dumps(tcalls, ensure_ascii=False))
+                            else:
+                                tool_chars += len(str(content))
+            except Exception:
+                pass
+
+    base_fixed = rules_tokens + skills_tokens
+    dyn_budget = max(0, int(context_tokens) - base_fixed)
+    if dyn_budget == 0 and (chat_chars + tool_chars) > 0:
+        chat_tokens = int(round(chat_chars / 3.0))
+        tool_tokens = int(round(tool_chars / 3.0))
+    elif (chat_chars + tool_chars) > 0:
+        ratio = chat_chars / float(chat_chars + tool_chars)
+        chat_tokens = int(round(dyn_budget * ratio))
+        tool_tokens = max(0, dyn_budget - chat_tokens)
+    else:
+        chat_tokens = dyn_budget
+        tool_tokens = 0
+
+    vial_total = max(int(context_tokens), rules_tokens + skills_tokens + chat_tokens + tool_tokens)
+    vial_max = 512_000
+    vial_pct = round(min(100.0, (vial_total / float(vial_max)) * 100.0), 1)
+    cache_ttl_sec = max(0, int(300 - (time.time() - last_ts))) if last_ts > 0 else 0
+
+    return {
+        "rules_tokens": rules_tokens,
+        "skills_tokens": skills_tokens,
+        "skills_count": skills_count,
+        "chat_tokens": chat_tokens,
+        "tool_tokens": tool_tokens,
+        "vial_total_tokens": vial_total,
+        "vial_max_tokens": vial_max,
+        "vial_pct": vial_pct,
+        "cache_ttl_sec": cache_ttl_sec,
     }
 
 
@@ -1210,6 +1442,10 @@ def list_accounts(state: dict):
         else:
             health = "ready"
 
+        pace_5h, pace_5h_label = compute_quota_pace(remain_5h_pct, metrics["reset_5h_min"], 300) if logged_in else ("idle", "未登录")
+        manual_tiers = state.get("model_tiers") or {}
+        model_info = _detect_account_model_tier(acc_id, manual_tier=str(manual_tiers.get(acc_id, "")), note=notes.get(acc_id, ""))
+
         accounts.append({
             "id": acc_id,
             "label": label,
@@ -1226,6 +1462,13 @@ def list_accounts(state: dict):
             "calibrated": is_calibrated,
             "remain_5h_pct": remain_5h_pct,
             "remain_7d_pct": remain_7d_pct,
+            "pace_5h": pace_5h,
+            "pace_5h_label": pace_5h_label,
+            "model_tier": model_info["model_tier"],
+            "model_badge": model_info["model_badge"],
+            "has_gemini4": model_info["has_gemini4"],
+            "model_tier_source": model_info["model_tier_source"],
+            "detected_models": model_info["detected_models"],
             "app_path": app_path,
             "app_exists": os.path.exists(app_path),
             "running": running_id == acc_id,
@@ -2786,6 +3029,7 @@ def main():
     parser.add_argument("--cli-add", nargs=2, metavar=("ACC_ID", "NOTE"), help="新增隔离账号实例与启动器")
     parser.add_argument("--cli-delete", metavar="ACC_ID", help="安全删除隔离账号（移入废纸篓）")
     parser.add_argument("--cli-note", nargs=2, metavar=("ACC_ID", "NOTE"), help="更新账号备注")
+    parser.add_argument("--cli-set-tier", nargs=2, metavar=("ACC_ID", "TIER"), help="手动设置账号模型版本标签 (auto|g4_neon|g4_carbon|g4|g38)")
     parser.add_argument("--cli-calibrate", nargs=3, metavar=("ACC_ID", "PCT_5H", "PCT_7D"), help="校准账号真实剩余百分比")
     parser.add_argument("--cli-autostart", choices=["status", "on", "off"], help="查询或开关 macOS 开机自启")
     parser.add_argument("--cli-autopaste", choices=["status", "on", "off"], help="查询或开关切号后自动粘贴接力词")
@@ -3181,6 +3425,21 @@ def main():
                     state.setdefault("notes", {}).pop(acc_id, None)
                 save_state(state)
                 print(json.dumps({"ok": True}, ensure_ascii=False))
+                return
+
+            if args.cli_set_tier:
+                acc_id, tier = args.cli_set_tier
+                if acc_id != "main":
+                    acc_id = validate_isolated_acc_id(acc_id)
+                tier_norm = (tier or "").strip().lower()
+                if tier_norm in ("", "auto", "unknown"):
+                    state.setdefault("model_tiers", {}).pop(acc_id, None)
+                elif tier_norm in _MODEL_TIER_META:
+                    state.setdefault("model_tiers", {})[acc_id] = tier_norm
+                else:
+                    raise ValueError(f"不支持的模型版本标签: {tier}")
+                save_state(state)
+                print(json.dumps({"ok": True, "account_id": acc_id, "tier": tier_norm or "auto"}, ensure_ascii=False))
                 return
 
             if args.cli_workspaces:

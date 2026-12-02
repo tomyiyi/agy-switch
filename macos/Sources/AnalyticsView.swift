@@ -25,26 +25,41 @@ enum UsageFormat {
     }
 }
 
-// MARK: - P1 可复用组件：当前活跃会话上下文健康度监控条
+// MARK: - P1 可复用组件：512K 四段上下文成分水晶条（规则 / Skills / 对话 / 工具 + 缓存保鲜倒计时）
 struct ActiveContextBanner: View {
     let ctx: ActiveContextInfo
     var onRefresh: (() -> Void)? = nil
 
     private var accentColor: Color {
-        switch ctx.alert_level {
-        case "high": return DS.brandRed
-        case "warn": return DS.brandOrange
-        default: return DS.brandGreen
-        }
+        if ctx.vialPct >= 75.0 || ctx.alert_level == "high" { return DS.brandRed }
+        if ctx.vialPct >= 45.0 || ctx.alert_level == "warn" { return DS.brandOrange }
+        return DS.brandGreen
+    }
+
+    private var cacheTTLText: String {
+        let sec = ctx.cacheTTLSec
+        if sec <= 0 { return "缓存已冷" }
+        let m = sec / 60
+        let s = sec % 60
+        return m > 0 ? "缓存保鲜 \(m)m\(String(format: "%02d", s))s" : "缓存保鲜 \(s)s"
+    }
+
+    private func segPct(_ tok: Int, total: Int) -> Int {
+        guard total > 0 else { return 0 }
+        return Int(round(Double(tok) / Double(total) * 100.0))
     }
 
     var body: some View {
+        let sumSeg = max(1, ctx.rulesTok + ctx.skillsTok + ctx.chatTok + ctx.toolTok)
+        let vialMax = max(1, ctx.vialMax)
+        let totalFillRatio = min(1.0, max(0.02, Double(ctx.vialTotal) / Double(vialMax)))
+
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: ctx.alert_level == "high" ? "exclamationmark.triangle.fill" : "waveform.path.ecg")
+            HStack(spacing: 7) {
+                Image(systemName: ctx.alert_level == "high" ? "exclamationmark.triangle.fill" : "drop.fill")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(accentColor)
-                Text("当前活跃上下文")
+                Text("512K 上下文成分")
                     .font(.system(size: 12, weight: .bold))
                 Text(ctx.account_id)
                     .font(.system(size: 10.5, weight: .semibold))
@@ -74,7 +89,14 @@ struct ActiveContextBanner: View {
                         .padding(.vertical, 2)
                         .background(Capsule().fill(DS.brandOrange.opacity(0.14)))
                 }
-                Text("缓存命中 \(UsageFormat.percent(ctx.cache_hit_rate))")
+                Text(cacheTTLText)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundColor(ctx.cacheTTLSec > 0 ? DS.brandGreen : .secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(ctx.cacheTTLSec > 0 ? DS.brandGreen.opacity(0.12) : Color.primary.opacity(0.06)))
+                    .help("Gemini 4 隐式 Prompt Cache 约 5 分钟过期；倒计时归零后再次提问会重新冷启动计费")
+                Text("命中 \(UsageFormat.percent(ctx.cache_hit_rate))")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundColor(ctx.cache_hit_rate >= 0.6 ? DS.brandGreen : .secondary)
                 if let onRefresh = onRefresh {
@@ -84,26 +106,49 @@ struct ActiveContextBanner: View {
                             .foregroundColor(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("刷新上下文健康度")
+                    .help("刷新上下文成分")
                 }
             }
 
+            // 四段成分液位条（紫=规则 / 青=Skills / 蓝=对话 / 橙=工具）
             HStack(spacing: 10) {
                 GeometryReader { geo in
+                    let fillW = max(8, geo.size.width * CGFloat(totalFillRatio))
+                    let wRules = fillW * CGFloat(Double(ctx.rulesTok) / Double(sumSeg))
+                    let wSkills = fillW * CGFloat(Double(ctx.skillsTok) / Double(sumSeg))
+                    let wChat = fillW * CGFloat(Double(ctx.chatTok) / Double(sumSeg))
+                    let wTool = max(0, fillW - wRules - wSkills - wChat)
+
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.primary.opacity(0.08))
-                        Capsule()
-                            .fill(accentColor)
-                            .frame(width: max(4, geo.size.width * CGFloat(min(1.0, max(0.0, ctx.usage_pct / 100.0)))))
+                        HStack(spacing: 0.5) {
+                            if wRules > 0.5 { Rectangle().fill(Color.purple).frame(width: wRules) }
+                            if wSkills > 0.5 { Rectangle().fill(Color.teal).frame(width: wSkills) }
+                            if wChat > 0.5 { Rectangle().fill(DS.brandBlue).frame(width: wChat) }
+                            if wTool > 0.5 { Rectangle().fill(DS.brandOrange).frame(width: wTool) }
+                        }
+                        .clipShape(Capsule())
                     }
                 }
-                .frame(height: 6)
+                .frame(height: 7)
 
-                Text("\(UsageFormat.tokens(ctx.context_tokens)) / \(UsageFormat.tokens(ctx.max_context_tokens)) (\(String(format: "%.1f%%", ctx.usage_pct)))")
+                Text("\(UsageFormat.tokens(ctx.vialTotal)) / \(UsageFormat.tokens(vialMax)) (\(String(format: "%.1f%%", ctx.vialPct)))")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundColor(.primary)
                 Text("· \(ctx.updated_at)")
                     .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+            }
+
+            // 四段图例明细
+            HStack(spacing: 12) {
+                breakdownPill(color: .purple, label: "规则", tok: ctx.rulesTok, pct: segPct(ctx.rulesTok, total: sumSeg))
+                breakdownPill(color: .teal, label: "Skills(\(ctx.skillsCnt))", tok: ctx.skillsTok, pct: segPct(ctx.skillsTok, total: sumSeg))
+                breakdownPill(color: DS.brandBlue, label: "对话", tok: ctx.chatTok, pct: segPct(ctx.chatTok, total: sumSeg))
+                breakdownPill(color: DS.brandOrange, label: "工具", tok: ctx.toolTok, pct: segPct(ctx.toolTok, total: sumSeg))
+                Spacer()
+                Text("固定税 \(UsageFormat.tokens(ctx.rulesTok + ctx.skillsTok))")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundColor(.secondary)
             }
         }
@@ -117,6 +162,18 @@ struct ActiveContextBanner: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(ctx.alert_level == "high" ? DS.brandRed.opacity(0.35) : DS.border, lineWidth: 1)
         )
+    }
+
+    private func breakdownPill(color: Color, label: String, tok: Int, pct: Int) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text("\(label) \(UsageFormat.tokens(tok))")
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .foregroundColor(.primary.opacity(0.85))
+            Text("(\(pct)%)")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundColor(.secondary)
+        }
     }
 }
 

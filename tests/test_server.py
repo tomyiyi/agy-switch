@@ -569,6 +569,66 @@ class TestAgySwitchEngine(unittest.TestCase):
                 self.assertIn("金花街道宣传稿", ho["preview"])
                 self.assertIn("已完成模块 A", ho["preview"])
 
+    def test_quota_pace_forecast_levels(self):
+        self.assertEqual(server.compute_quota_pace(100, 300)[0], "idle")
+        self.assertEqual(server.compute_quota_pace(10, 120)[0], "exhaust")
+        self.assertEqual(server.compute_quota_pace(50, 260)[0], "exhaust")
+        self.assertEqual(server.compute_quota_pace(45, 100)[0], "tight")
+        self.assertEqual(server.compute_quota_pace(85, 100)[0], "ok")
+
+    def test_detect_account_model_tier_priority_and_auto(self):
+        res_manual = server._detect_account_model_tier("demo", manual_tier="g4_carbon", note="[G3.8]")
+        self.assertEqual(res_manual["model_tier"], "g4_carbon")
+        self.assertTrue(res_manual["has_gemini4"])
+        self.assertEqual(res_manual["model_tier_source"], "manual")
+
+        res_note = server._detect_account_model_tier("demo", manual_tier="", note="[G3.8] 老号")
+        self.assertEqual(res_note["model_tier"], "g38")
+        self.assertFalse(res_note["has_gemini4"])
+        self.assertEqual(res_note["model_tier_source"], "note")
+
+        with tempfile.TemporaryDirectory() as td:
+            multi = Path(td)
+            log_dir = multi / "99-test" / ".gemini" / "antigravity" / "brain" / "c1" / ".system_generated" / "logs"
+            log_dir.mkdir(parents=True)
+            (log_dir / "transcript.jsonl").write_text('{"model":"gemini-4-neon"}\n', encoding="utf-8")
+            with mock.patch.object(server, "MULTI_DIR", multi):
+                res_auto = server._detect_account_model_tier("99-test")
+                self.assertEqual(res_auto["model_tier"], "g4_neon")
+                self.assertTrue(res_auto["has_gemini4"])
+                self.assertEqual(res_auto["model_tier_source"], "auto")
+
+    def test_measure_context_breakdown_four_segments(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            multi = root / "multi"
+            ws = root / "ws"
+            gdir = multi / "88-ctx" / ".gemini"
+            (gdir / "config" / "skills" / "demo-skill").mkdir(parents=True)
+            (gdir / "GEMINI.md").write_text("x" * 300, encoding="utf-8")
+            (gdir / "config" / "skills" / "demo-skill" / "SKILL.md").write_text(
+                "---\nname: demo-skill\ndescription: A test skill description for breakdown\n---\n",
+                encoding="utf-8",
+            )
+            log_dir = gdir / "antigravity" / "brain" / "conv1" / ".system_generated" / "logs"
+            log_dir.mkdir(parents=True)
+            (log_dir / "transcript.jsonl").write_text(
+                '{"type":"USER_INPUT","content":"hello world"}\n'
+                '{"type":"GENERIC","content":"' + ("T" * 900) + '"}\n',
+                encoding="utf-8",
+            )
+            ws.mkdir(parents=True)
+            (ws / "AGENTS.md").write_text("y" * 300, encoding="utf-8")
+            with mock.patch.object(server, "MULTI_DIR", multi), \
+                 mock.patch.object(server, "DEFAULT_WORKSPACE", str(ws)):
+                bd = server._measure_context_breakdown("88-ctx", "conv1", 5000, time.time() - 30)
+                self.assertGreater(bd["rules_tokens"], 0)
+                self.assertGreater(bd["skills_tokens"], 0)
+                self.assertEqual(bd["skills_count"], 1)
+                self.assertGreater(bd["tool_tokens"], bd["chat_tokens"])
+                self.assertEqual(bd["vial_max_tokens"], 512_000)
+                self.assertGreater(bd["cache_ttl_sec"], 200)
+
 
 if __name__ == "__main__":
     unittest.main()

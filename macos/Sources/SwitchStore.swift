@@ -455,6 +455,18 @@ final class SwitchStore: ObservableObject {
         runMutation(["--cli-note", accId, note], successToast: "已更新 \(accId) 分组与备注")
     }
 
+    func setModelTier(_ accId: String, tier: String) {
+        let labels = [
+            "auto": "自动探测",
+            "g4_neon": "Gemini 4 Neon",
+            "g4_carbon": "Gemini 4 Carbon",
+            "g4": "Gemini 4",
+            "g38": "Gemini 3.8",
+        ]
+        let name = labels[tier] ?? tier
+        runMutation(["--cli-set-tier", accId, tier], successToast: "已将 \(accId) 标记为 \(name)")
+    }
+
     func restoreHandoff(_ filename: String) {
         runMutation(["--cli-restore-handoff", filename], successToast: "已恢复 \(filename) 为当前交接单，接力词已复制")
     }

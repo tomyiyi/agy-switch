@@ -317,7 +317,8 @@ struct DashboardView: View {
                                 }
                             },
                             onSwitch: { store.switchTo(acc.id) },
-                            onToggleCooldown: { store.setCooldown(acc.id, hours: 5) }
+                            onToggleCooldown: { store.setCooldown(acc.id, hours: 5) },
+                            onSetModelTier: { tier in store.setModelTier(acc.id, tier: tier) }
                         )
                     }
                 }
@@ -371,6 +372,7 @@ struct DashboardView: View {
 struct AccountsView: View {
     @ObservedObject var store: SwitchStore
     @State private var filter: String = "all"
+    @State private var onlyGemini4: Bool = false
     @State private var layoutMode: String = UserDefaults.standard.string(forKey: "agy_layout") ?? "grid"
     @State private var groupByFamily: Bool = UserDefaults.standard.object(forKey: "agy_group_family") == nil ? true : UserDefaults.standard.bool(forKey: "agy_group_family")
     @State private var collapsedGroups: Set<String> = []
@@ -436,7 +438,8 @@ struct AccountsView: View {
                         acc: acc,
                         isBusy: store.isBusy,
                         onSwitch: { store.switchTo(acc.id) },
-                        onEditNote: { editingNoteAcc = acc }
+                        onEditNote: { editingNoteAcc = acc },
+                        onSetModelTier: { tier in store.setModelTier(acc.id, tier: tier) }
                     )
                 }
             }
@@ -454,7 +457,8 @@ struct AccountsView: View {
                         onDelete: {
                             deletingAcc = acc
                             showDeleteConfirm = true
-                        }
+                        },
+                        onSetModelTier: { tier in store.setModelTier(acc.id, tier: tier) }
                     )
                 }
             }
@@ -471,13 +475,15 @@ struct AccountsView: View {
                 || (filter == "ready" && acc.logged_in && acc.health != "cooldown" && !acc.isFlagged)
                 || (filter == "cooldown" && acc.health == "cooldown")
                 || (filter == "pending" && (!acc.logged_in || acc.isFlagged))
+            let matchG4 = !onlyGemini4 || acc.hasGemini4
             let q = searchText.trimmingCharacters(in: .whitespaces)
             let matchSearch = q.isEmpty
                 || acc.label.localizedCaseInsensitiveContains(q)
                 || acc.displayEmail.localizedCaseInsensitiveContains(q)
                 || acc.groupLetter.localizedCaseInsensitiveContains(q)
                 || acc.note.localizedCaseInsensitiveContains(q)
-            return matchFilter && matchSearch
+                || acc.displayModelBadge.localizedCaseInsensitiveContains(q)
+            return matchFilter && matchG4 && matchSearch
         }
         let sections = buildSections(filtered)
 
@@ -526,7 +532,27 @@ struct AccountsView: View {
                     Text("冷却 (\(all.filter { $0.health == "cooldown" }.count))").tag("cooldown")
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 295)
+                .frame(width: 280)
+
+                let g4Count = all.filter { $0.hasGemini4 }.count
+                Button(action: { onlyGemini4.toggle() }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text("仅看 G4 (\(g4Count))")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundColor(onlyGemini4 ? .white : .purple)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(onlyGemini4 ? Color.purple : Color.purple.opacity(0.11))
+                            .overlay(Capsule().stroke(Color.purple.opacity(0.32), lineWidth: 1))
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("只显示已升级 Gemini 4 的账号（可在卡片右键手动标记 G4 / G3.8）")
 
                 Spacer()
 

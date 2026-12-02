@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "5.12.0"
+let APP_VERSION = "5.13.0"
 
 enum ToastKind {
     case info, success, warning, error
@@ -36,6 +36,13 @@ struct AccountInfo: Decodable, Identifiable {
     let latest_active: String
     let cooldown_remaining_min: Int
     let duplicate_of: String?
+    let pace_5h: String?
+    let pace_5h_label: String?
+    let model_tier: String?
+    let model_badge: String?
+    let has_gemini4: Bool?
+    let model_tier_source: String?
+    let detected_models: [String]?
 
     var groupLetter: String { (family_group ?? "").uppercased() }
     var isGroupManager: Bool { is_manager ?? false }
@@ -46,6 +53,12 @@ struct AccountInfo: Decodable, Identifiable {
     var recommendTag: String { recommend_reason ?? "" }
     var displayEmail: String { (email ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var duplicateTarget: String { (duplicate_of ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    var hasGemini4: Bool { has_gemini4 ?? false }
+    var modelTierCode: String { model_tier ?? "unknown" }
+    var displayModelBadge: String { model_badge ?? "未探测" }
+    var paceCode: String { pace_5h ?? "idle" }
+    var paceLabel: String { pace_5h_label ?? "" }
+    var detectedModelsList: [String] { detected_models ?? [] }
     var shortTitle: String {
         if id == "main" && !displayEmail.isEmpty {
             let prefix = displayEmail.split(separator: "@").first.map(String.init) ?? ""
@@ -316,6 +329,25 @@ struct ActiveContextInfo: Decodable {
     let cache_drops: Int
     let updated_at: String
     let alert_level: String
+    let rules_tokens: Int?
+    let skills_tokens: Int?
+    let skills_count: Int?
+    let chat_tokens: Int?
+    let tool_tokens: Int?
+    let vial_total_tokens: Int?
+    let vial_max_tokens: Int?
+    let vial_pct: Double?
+    let cache_ttl_sec: Int?
+
+    var rulesTok: Int { rules_tokens ?? 0 }
+    var skillsTok: Int { skills_tokens ?? 0 }
+    var skillsCnt: Int { skills_count ?? 0 }
+    var chatTok: Int { chat_tokens ?? 0 }
+    var toolTok: Int { tool_tokens ?? 0 }
+    var vialTotal: Int { vial_total_tokens ?? context_tokens }
+    var vialMax: Int { vial_max_tokens ?? 512_000 }
+    var vialPct: Double { vial_pct ?? usage_pct }
+    var cacheTTLSec: Int { cache_ttl_sec ?? 0 }
 }
 
 struct AnalyticsPayload: Decodable {

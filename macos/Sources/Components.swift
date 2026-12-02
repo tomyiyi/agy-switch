@@ -144,6 +144,7 @@ struct CockpitStyleAccountCard: View {
     let onToggleCooldown: () -> Void
     var onEditNote: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
+    var onSetModelTier: ((String) -> Void)? = nil
 
     @State private var isHovered: Bool = false
 
@@ -223,18 +224,34 @@ struct CockpitStyleAccountCard: View {
                     }
                 }
 
-                // 真实绑定 Google 邮箱或撞车提示
-                if !acc.displayEmail.isEmpty {
-                    Text(acc.displayEmail)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                } else if !acc.logged_in && !acc.duplicateTarget.isEmpty {
-                    Label("与 \(acc.duplicateTarget) 邮箱重复，无需再登", systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundColor(DS.brandOrange)
-                        .lineLimit(1)
+                // 真实绑定 Google 邮箱 + Gemini 4 / G3.8 模型版本徽章
+                HStack(spacing: 6) {
+                    if !acc.displayEmail.isEmpty {
+                        Text(acc.displayEmail)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else if !acc.logged_in && !acc.duplicateTarget.isEmpty {
+                        Label("与 \(acc.duplicateTarget) 邮箱重复，无需再登", systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(DS.brandOrange)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if acc.logged_in {
+                        let tierColor: Color = acc.hasGemini4 ? .purple : (acc.modelTierCode == "g38" ? DS.brandOrange : .secondary)
+                        HStack(spacing: 4) {
+                            Circle().fill(tierColor).frame(width: 5.5, height: 5.5)
+                            Text(acc.displayModelBadge)
+                                .font(.system(size: 9.5, weight: acc.hasGemini4 ? .bold : .semibold))
+                        }
+                        .foregroundColor(tierColor)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(tierColor.opacity(acc.hasGemini4 ? 0.14 : 0.09)))
+                        .help(acc.detectedModelsList.isEmpty ? "本地暂未探测到模型足迹，可右键手动标记 G4 / G3.8" : "本地探测模型：\(acc.detectedModelsList.joined(separator: " · "))（右键可手动覆盖）")
+                    }
                 }
 
                 // 家庭组胶囊行：克制的语义描边风格，避免高饱和色块堆叠
@@ -292,13 +309,15 @@ struct CockpitStyleAccountCard: View {
                     Spacer(minLength: 0)
                 }
 
-                // 中部：双列 100% 真实本地对话轮数
+                // 中部：双列 100% 真实本地对话轮数 + 5h 配速预警
                 HStack(spacing: 8) {
+                    let paceSuffix = (acc.logged_in && (acc.paceCode == "tight" || acc.paceCode == "exhaust")) ? " · \(acc.paceLabel)" : ""
+                    let accent5h: Color = !acc.logged_in ? .secondary : (acc.paceCode == "exhaust" ? DS.brandRed : (acc.paceCode == "tight" ? DS.brandOrange : (acc.turns_5h == 0 ? DS.brandGreen : .primary)))
                     RealUsageMetric(
                         title: "近 5 小时",
                         valueText: acc.logged_in ? "\(acc.turns_5h) 轮" : "—",
-                        subtext: sub5h,
-                        accent: !acc.logged_in ? .secondary : (acc.turns_5h == 0 ? DS.brandGreen : .primary)
+                        subtext: sub5h + paceSuffix,
+                        accent: accent5h
                     )
                     RealUsageMetric(
                         title: "近 7 天累计",
@@ -411,6 +430,16 @@ struct CockpitStyleAccountCard: View {
             if acc.logged_in {
                 Button(acc.health == "cooldown" ? "解除冷却" : "标记冷却 5 小时", action: onToggleCooldown)
             }
+            if let setTier = onSetModelTier {
+                Menu("标记模型版本（当前：\(acc.displayModelBadge)）") {
+                    Button("自动探测") { setTier("auto") }
+                    Divider()
+                    Button("Gemini 4 Neon") { setTier("g4_neon") }
+                    Button("Gemini 4 Carbon") { setTier("g4_carbon") }
+                    Button("Gemini 4") { setTier("g4") }
+                    Button("Gemini 3.8（未升级）") { setTier("g38") }
+                }
+            }
             Button("复制账号名") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(acc.label, forType: .string)
@@ -425,6 +454,7 @@ struct CompactMiniAccountCard: View {
     let isBusy: Bool
     let onSwitch: () -> Void
     var onEditNote: (() -> Void)? = nil
+    var onSetModelTier: ((String) -> Void)? = nil
 
     var body: some View {
         let fam = FamilyVisual.from(acc)
@@ -441,6 +471,21 @@ struct CompactMiniAccountCard: View {
                     .font(.system(size: fam.isManager ? 12.5 : 12, weight: fam.isManager ? .bold : .semibold))
                     .lineLimit(1)
                 Spacer()
+                if acc.logged_in && acc.hasGemini4 {
+                    Text(acc.displayModelBadge)
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(.purple)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.purple.opacity(0.13)))
+                } else if acc.logged_in && acc.modelTierCode == "g38" {
+                    Text("G3.8")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundColor(DS.brandOrange)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(DS.brandOrange.opacity(0.12)))
+                }
                 if !fam.shortBadge.isEmpty {
                     Text(fam.isManager ? "\(fam.shortBadge)·主" : fam.shortBadge)
                         .font(.system(size: 9.5, weight: .semibold))
@@ -481,6 +526,16 @@ struct CompactMiniAccountCard: View {
         )
         .contextMenu {
             if let edit = onEditNote { Button("编辑家庭组与备注...", action: edit) }
+            if let setTier = onSetModelTier {
+                Menu("标记模型版本（\(acc.displayModelBadge)）") {
+                    Button("自动探测") { setTier("auto") }
+                    Divider()
+                    Button("Gemini 4 Neon") { setTier("g4_neon") }
+                    Button("Gemini 4 Carbon") { setTier("g4_carbon") }
+                    Button("Gemini 4") { setTier("g4") }
+                    Button("Gemini 3.8（未升级）") { setTier("g38") }
+                }
+            }
         }
     }
 }
