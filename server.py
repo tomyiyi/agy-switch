@@ -1468,19 +1468,15 @@ def list_accounts(state: dict):
 
         if acc_id == "main":
             tok = HOME / ".gemini" / "jetski-standalone-oauth-token"
-            pb_state = HOME / ".gemini" / "antigravity" / "antigravity_state.pbtxt"
             logged_in = (
                 (tok.exists() and tok.stat().st_size > 0)
-                or (pb_state.exists() and pb_state.stat().st_size > 0)
                 or bool(real_email)
                 or (HOME / ".gemini" / "antigravity").exists()
             )
         else:
             tok = MULTI_DIR / acc_id / ".gemini" / "jetski-standalone-oauth-token"
-            pb_state = MULTI_DIR / acc_id / ".gemini" / "antigravity" / "antigravity_state.pbtxt"
             logged_in = (
                 (tok.exists() and tok.stat().st_size > 0)
-                or (pb_state.exists() and pb_state.stat().st_size > 0)
                 or bool(real_email)
                 or (running_id == acc_id)
             )
