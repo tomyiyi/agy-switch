@@ -163,7 +163,7 @@ struct CockpitStyleAccountCard: View {
         let sub7d = !acc.logged_in ? "无本地记录" : "活跃 \(acc.latest_active)"
 
         VStack(alignment: .leading, spacing: 0) {
-            // 主账号专属顶部细识别色带（跨组首选改用主卡绿边，避免双色抢镜）
+            // 主账号专属顶部细识别色带（子账号透明等高占位，确保同行卡片 100% 底部对齐）
             if fam.isManager {
                 LinearGradient(
                     colors: [fam.tint.opacity(0.85), fam.tint.opacity(0.35)],
@@ -171,9 +171,11 @@ struct CockpitStyleAccountCard: View {
                     endPoint: .trailing
                 )
                 .frame(height: 2.5)
+            } else {
+                Color.clear.frame(height: 2.5)
             }
 
-            VStack(alignment: .leading, spacing: fam.isManager ? 10 : 8.5) {
+            VStack(alignment: .leading, spacing: 9) {
                 // 顶行：聚焦账号名，去掉常态“已登录”冗余胶囊杜绝标题截断
                 HStack(alignment: .center, spacing: 7) {
                     if fam.isManager {
@@ -368,8 +370,9 @@ struct CockpitStyleAccountCard: View {
                     .disabled(acc.running || !acc.app_exists || isBusy)
                 }
             }
-            .padding(fam.isManager ? 14 : 12)
+            .padding(13)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: 13))
         .background(
             RoundedRectangle(cornerRadius: 13)

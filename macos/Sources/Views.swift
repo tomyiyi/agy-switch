@@ -303,7 +303,7 @@ struct DashboardView: View {
                     Spacer()
                 }
 
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 255, maximum: 350), spacing: 12)], spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 295, maximum: 420), spacing: 12)], spacing: 12) {
                     ForEach(Array(recommended.enumerated()), id: \.element.id) { idx, acc in
                         CockpitStyleAccountCard(
                             acc: acc,
@@ -343,16 +343,14 @@ struct DashboardView: View {
                         }
                     }
 
-                    HStack(spacing: 12) {
+                    HStack(alignment: .top, spacing: 8) {
                         Label("无缝续接 3 步：", systemImage: "lightbulb.fill")
                             .foregroundColor(DS.brandBlue)
                             .font(.system(size: 11.5, weight: .semibold))
-                        Text("① 点「一键跨组接力」自动生成 HANDOFF_AUTO.md 并安全退旧号")
-                        Text("→")
-                        Text("② 新号窗口自动拉起并同步历史")
-                        Text("→")
-                        Text("③ 新对话直接 Cmd+V 发送接力词")
-                        Spacer()
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text("① 点「一键跨组接力」自动生成 HANDOFF_AUTO.md 并安全退旧号  →  ② 新号窗口自动拉起并同步历史  →  ③ 新对话直接 Cmd+V 发送接力词")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
                     }
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
@@ -487,99 +485,115 @@ struct AccountsView: View {
         }
         let sections = buildSections(filtered)
 
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 9) {
-                TextField("搜索账号名或家庭组...", text: $searchText)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 170)
+        VStack(alignment: .leading, spacing: 12) {
+            // 响应式双行工具栏：全屏舒展、并屏窄窗绝不挤压成竖条或裁字
+            VStack(alignment: .leading, spacing: 9) {
+                // 第 1 行：搜索框 + 全局操作
+                HStack(spacing: 8) {
+                    TextField("搜索账号名、邮箱、家庭组或 G4...", text: $searchText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(minWidth: 160, maxWidth: 280)
 
-                Button(action: {
-                    groupByFamily.toggle()
-                    UserDefaults.standard.set(groupByFamily, forKey: "agy_group_family")
-                }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: groupByFamily ? "rectangle.3.group.fill" : "square.grid.2x2")
-                            .font(.system(size: 11))
-                        Text(groupByFamily ? "按家庭组" : "平铺")
-                            .font(.system(size: 11.5, weight: .semibold))
+                    Spacer(minLength: 8)
+
+                    if all.contains(where: { $0.health == "cooldown" }) {
+                        Button("解除冷却") { store.clearAllCooldowns() }
+                            .buttonStyle(SubtlePillButtonStyle())
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    .foregroundColor(groupByFamily ? DS.brandBlue : .primary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5.5)
-                    .background(
-                        Capsule()
-                            .fill(groupByFamily ? DS.brandBlue.opacity(0.12) : DS.cardBg)
-                            .overlay(Capsule().stroke(groupByFamily ? DS.brandBlue.opacity(0.35) : DS.border, lineWidth: 1))
-                    )
-                }
-                .buttonStyle(.plain)
 
-                Picker("", selection: $layoutMode) {
-                    Image(systemName: "square.grid.2x2").tag("grid")
-                    Image(systemName: "square.grid.3x3").tag("compact")
-                    Image(systemName: "list.bullet").tag("list")
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 98)
-                .onChange(of: layoutMode) { _, newVal in
-                    UserDefaults.standard.set(newVal, forKey: "agy_layout")
-                }
-
-                Picker("", selection: $filter) {
-                    Text("全部 (\(all.count))").tag("all")
-                    Text("可用 (\(all.filter { $0.logged_in && $0.health != "cooldown" && !$0.isFlagged }.count))").tag("ready")
-                    Text("待处理 (\(all.filter { !$0.logged_in || $0.isFlagged }.count))").tag("pending")
-                    Text("冷却 (\(all.filter { $0.health == "cooldown" }.count))").tag("cooldown")
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 280)
-
-                let g4Count = all.filter { $0.hasGemini4 }.count
-                Button(action: { onlyGemini4.toggle() }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 10.5, weight: .bold))
-                        Text("仅看 G4 (\(g4Count))")
-                            .font(.system(size: 11, weight: .semibold))
+                    Button(action: { store.refresh(showFeedback: true) }) {
+                        Label("刷新", systemImage: "arrow.clockwise")
                     }
-                    .foregroundColor(onlyGemini4 ? .white : .purple)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(
-                        Capsule()
-                            .fill(onlyGemini4 ? Color.purple : Color.purple.opacity(0.11))
-                            .overlay(Capsule().stroke(Color.purple.opacity(0.32), lineWidth: 1))
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("只显示已升级 Gemini 4 的账号（可在卡片右键手动标记 G4 / G3.8）")
+                    .buttonStyle(SubtlePillButtonStyle())
+                    .fixedSize(horizontal: true, vertical: false)
 
-                Spacer()
-
-                if all.contains(where: { $0.health == "cooldown" }) {
-                    Button("解除冷却") { store.clearAllCooldowns() }
-                        .buttonStyle(SubtlePillButtonStyle())
+                    Button(action: {
+                        newAccId = ""
+                        newAccGroup = ""
+                        newAccIsManager = false
+                        newAccNote = ""
+                        launchAfterAdd = false
+                        showAddSheet = true
+                    }) {
+                        Label("添加账号", systemImage: "plus")
+                    }
+                    .buttonStyle(PrimaryPillButtonStyle(compact: true))
+                    .fixedSize(horizontal: true, vertical: false)
                 }
 
-                Button(action: { store.refresh(showFeedback: true) }) {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(SubtlePillButtonStyle())
+                // 第 2 行：状态筛选 + G4 专属过滤 + 分组/布局视图控制
+                HStack(spacing: 8) {
+                    Picker("", selection: $filter) {
+                        Text("全部 (\(all.count))").tag("all")
+                        Text("可用 (\(all.filter { $0.logged_in && $0.health != "cooldown" && !$0.isFlagged }.count))").tag("ready")
+                        Text("待处理 (\(all.filter { !$0.logged_in || $0.isFlagged }.count))").tag("pending")
+                        Text("冷却 (\(all.filter { $0.health == "cooldown" }.count))").tag("cooldown")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 268)
+                    .fixedSize(horizontal: true, vertical: false)
 
-                Button(action: {
-                    newAccId = ""
-                    newAccGroup = ""
-                    newAccIsManager = false
-                    newAccNote = ""
-                    launchAfterAdd = false
-                    showAddSheet = true
-                }) {
-                    Label("添加账号", systemImage: "plus")
+                    let g4Count = all.filter { $0.hasGemini4 }.count
+                    Button(action: { onlyGemini4.toggle() }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10.5, weight: .bold))
+                            Text("仅看 G4 (\(g4Count))")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundColor(onlyGemini4 ? .white : .purple)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule()
+                                .fill(onlyGemini4 ? Color.purple : Color.purple.opacity(0.11))
+                                .overlay(Capsule().stroke(Color.purple.opacity(0.32), lineWidth: 1))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("只显示已升级 Gemini 4 的账号（可在卡片右键手动标记 G4 / G3.8）")
+
+                    Spacer(minLength: 6)
+
+                    Button(action: {
+                        groupByFamily.toggle()
+                        UserDefaults.standard.set(groupByFamily, forKey: "agy_group_family")
+                    }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: groupByFamily ? "rectangle.3.group.fill" : "square.grid.2x2")
+                                .font(.system(size: 11))
+                            Text(groupByFamily ? "按家庭组" : "平铺")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .foregroundColor(groupByFamily ? DS.brandBlue : .primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule()
+                                .fill(groupByFamily ? DS.brandBlue.opacity(0.12) : DS.cardBg)
+                                .overlay(Capsule().stroke(groupByFamily ? DS.brandBlue.opacity(0.35) : DS.border, lineWidth: 1))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    Picker("", selection: $layoutMode) {
+                        Image(systemName: "square.grid.2x2").tag("grid")
+                        Image(systemName: "square.grid.3x3").tag("compact")
+                        Image(systemName: "list.bullet").tag("list")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 96)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .onChange(of: layoutMode) { _, newVal in
+                        UserDefaults.standard.set(newVal, forKey: "agy_layout")
+                    }
                 }
-                .buttonStyle(PrimaryPillButtonStyle(compact: true))
             }
             .padding(.horizontal, 20)
-            .padding(.top, 16)
+            .padding(.top, 14)
 
             ScrollView {
                 if groupByFamily {

@@ -28,6 +28,7 @@ final class SwitchStore: ObservableObject {
 
     private let cliQueue = DispatchQueue(label: "io.agyswitch.cli.serial", qos: .userInitiated)
     private let netQueue = DispatchQueue(label: "io.agyswitch.net.probe", qos: .utility)
+    private let analyticsQueue = DispatchQueue(label: "io.agyswitch.analytics", qos: .userInitiated)
     private var lastAlertedAccount: String = ""
     private var lastAlertTime: Date = .distantPast
     private var pollTimer: Timer?
@@ -560,7 +561,7 @@ final class SwitchStore: ObservableObject {
             self.analyticsAccount = targetAccount
             self.isLoadingAnalytics = true
         }
-        netQueue.async { [weak self] in
+        analyticsQueue.async { [weak self] in
             guard let self = self else { return }
             var args = ["--cli-analytics", "--days", String(targetDays)]
             if !targetAccount.isEmpty {
