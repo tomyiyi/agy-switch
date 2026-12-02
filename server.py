@@ -1468,10 +1468,22 @@ def list_accounts(state: dict):
 
         if acc_id == "main":
             tok = HOME / ".gemini" / "jetski-standalone-oauth-token"
-            logged_in = (tok.exists() and tok.stat().st_size > 0) or (HOME / ".gemini" / "antigravity").exists()
+            pb_state = HOME / ".gemini" / "antigravity" / "antigravity_state.pbtxt"
+            logged_in = (
+                (tok.exists() and tok.stat().st_size > 0)
+                or (pb_state.exists() and pb_state.stat().st_size > 0)
+                or bool(real_email)
+                or (HOME / ".gemini" / "antigravity").exists()
+            )
         else:
             tok = MULTI_DIR / acc_id / ".gemini" / "jetski-standalone-oauth-token"
-            logged_in = tok.exists() and tok.stat().st_size > 0
+            pb_state = MULTI_DIR / acc_id / ".gemini" / "antigravity" / "antigravity_state.pbtxt"
+            logged_in = (
+                (tok.exists() and tok.stat().st_size > 0)
+                or (pb_state.exists() and pb_state.stat().st_size > 0)
+                or bool(real_email)
+                or (running_id == acc_id)
+            )
 
         cal = calibrations.get(acc_id)
         is_calibrated = False
@@ -1621,25 +1633,23 @@ def detect_3tb_brain_dir(timeout_sec: float = 0.8) -> Optional[Path]:
     if not candidates:
         return None
 
-    def _probe() -> Optional[Path]:
+    result_box: List[Optional[Path]] = [None]
+
+    def _probe() -> None:
         for cand in candidates:
             target = cand / "02-知识库" / "tom-brain-2026"
             try:
                 if target.exists():
-                    return target
+                    result_box[0] = target
+                    return
             except Exception:
                 continue
-        return None
 
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    fut = ex.submit(_probe)
-    try:
-        res = fut.result(timeout=timeout_sec)
-        ex.shutdown(wait=False)
-        return res
-    except Exception:
-        ex.shutdown(wait=False)
-        return None
+    # 使用 daemon 线程替代 ThreadPoolExecutor，防止 stale SMB 阻塞 Python 进程 atexit 退出长达 10s+
+    th = threading.Thread(target=_probe, daemon=True)
+    th.start()
+    th.join(timeout=timeout_sec)
+    return result_box[0]
 
 
 def sync_handoff_to_3tb(content: str, filename: str = "HANDOFF_AUTO.md") -> Optional[str]:
@@ -3093,6 +3103,29 @@ def run_doctor(state: dict) -> dict:
     }
 
 
+def _should_auto_cooldown(src_acc: Optional[dict], state: dict) -> bool:
+    """切号时是否给旧号自动挂 5h 冷却：仅在旧号真被用到见底时才冷却，避免来回试切/升级重登误伤满血号。"""
+    if not src_acc:
+        return False
+    cq = src_acc.get("cockpit_quota") if isinstance(src_acc.get("cockpit_quota"), dict) else None
+    if cq:
+        g4 = cq.get("g4_neon_pct")
+        if g4 is None:
+            g4 = cq.get("g4_carbon_pct")
+        if g4 is not None:
+            return g4 <= 20
+    # 无 Cockpit 快照时：刚切入 15 分钟内又切走（试切/重登），或 5h 内几乎没聊，不冷却
+    hist = state.get("switch_history") or []
+    if hist and hist[0].get("to_id") == src_acc.get("id"):
+        try:
+            last = datetime.strptime(f"{datetime.now().year}-{hist[0].get('time', '')}", "%Y-%m-%d %H:%M")
+            if (datetime.now() - last).total_seconds() < 15 * 60:
+                return False
+        except Exception:
+            pass
+    return int(src_acc.get("turns_5h") or 0) >= 20
+
+
 def _read_state_snapshot() -> dict:
     with state_lock(shared=True):
         return load_state()
@@ -3441,7 +3474,7 @@ def main():
 
             with state_lock(shared=False):
                 state = load_state()
-                if running_id and running_id != target["id"]:
+                if running_id and running_id != target["id"] and _should_auto_cooldown(src_acc, state):
                     state.setdefault("cooldowns", {})[running_id] = time.time() + 5 * 3600
                 state["last_switch"] = f"{now_fmt} · {running_id or '无'} → {target['id']}"
                 hist = list(state.get("switch_history") or [])
