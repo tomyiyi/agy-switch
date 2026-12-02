@@ -26,9 +26,9 @@ import urllib.request
 import urllib.error
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "5.12.0"
+APP_VERSION = "5.13.0"
 
 _raw_home = str(Path.home())
 HOME = (
