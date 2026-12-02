@@ -2380,7 +2380,7 @@ def perform_switch(
         ws_tip = f"（已回到 {Path(workspace).name}）" if (workspace and os.path.isdir(workspace)) else ""
         notify_macos(f"已切换到 {target_label}{ws_tip}，接力词已复制，Cmd+V 即可继续")
 
-    # 自动粘贴辅助：默认关闭；仅当用户显式开启、非「去登录」且最前窗口确为 Antigravity 时触发，绝不误贴到其他应用
+    # 自动开新对话并粘贴接力词：仅当用户显式开启、非「去登录」且最前窗口确为 Antigravity 时触发，避免跨号续跑旧长对话 0 缓存重算
     if auto_paste and not is_login:
         try:
             auto_paste_script = (
@@ -2388,6 +2388,8 @@ def perform_switch(
                 'tell application "System Events"\n'
                 '    set frontApp to name of first application process whose frontmost is true\n'
                 '    if frontApp is "Antigravity" then\n'
+                '        keystroke "n" using {command down}\n'
+                '        delay 0.35\n'
                 '        keystroke "v" using {command down}\n'
                 '    end if\n'
                 'end tell'
