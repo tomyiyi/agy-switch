@@ -162,262 +162,208 @@ struct CockpitStyleAccountCard: View {
             : (acc.reset_5h_min > 0 ? "\(acc.reset_5h_min / 60)h\(acc.reset_5h_min % 60)m 后重置" : "空闲满血")
         let sub7d = !acc.logged_in ? "无本地记录" : "活跃 \(acc.latest_active)"
 
-        VStack(alignment: .leading, spacing: 0) {
-            // 主账号专属顶部细识别色带（子账号透明等高占位，确保同行卡片 100% 底部对齐）
-            if fam.isManager {
-                LinearGradient(
-                    colors: [fam.tint.opacity(0.85), fam.tint.opacity(0.35)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(height: 2.5)
-            } else {
-                Color.clear.frame(height: 2.5)
-            }
-
-            VStack(alignment: .leading, spacing: 9) {
-                // 顶行：聚焦账号名，去掉常态“已登录”冗余胶囊杜绝标题截断
-                HStack(alignment: .center, spacing: 7) {
-                    if fam.isManager {
-                        ZStack {
-                            Circle()
-                                .fill(fam.tint.opacity(0.14))
-                                .frame(width: 21, height: 21)
-                            Image(systemName: "crown.fill")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(fam.tint)
-                        }
-                    } else {
-                        Circle().fill(badgeColor).frame(width: 7, height: 7)
-                    }
-
-                    Text(acc.label)
-                        .font(.system(size: fam.isManager ? 14.5 : 13.5, weight: fam.isManager ? .bold : .semibold))
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    Spacer(minLength: 4)
-
-                    if isTopRecommended {
-                        Label("跨组首选", systemImage: "sparkles")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundColor(DS.brandGreen)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(Capsule().fill(DS.brandGreen.opacity(0.14)))
-                    } else if isSameGroupAsActive {
-                        Text("同组")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundColor(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.primary.opacity(0.06)))
-                            .help("与当前运行账号同属 \(fam.groupKey)，建议跨组切号")
-                    }
-
-                    if let bText = badgeText {
-                        Text(bText)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(badgeColor)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(badgeColor.opacity(0.13)))
-                    }
+        VStack(alignment: .leading, spacing: 10) {
+            // 顶行：克制状态点 + 账号名 + 唯一焦点徽章
+            HStack(alignment: .center, spacing: 7) {
+                if fam.isManager {
+                    Image(systemName: "crown.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(acc.running ? DS.brandBlue : .secondary)
+                } else {
+                    Circle().fill(badgeColor).frame(width: 6.5, height: 6.5)
                 }
 
-                // 真实绑定 Google 邮箱 + Gemini 4 / G3.8 模型版本徽章
-                HStack(spacing: 6) {
-                    if !acc.displayEmail.isEmpty {
-                        Text(acc.displayEmail)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    } else if !acc.logged_in && !acc.duplicateTarget.isEmpty {
-                        Label("与 \(acc.duplicateTarget) 邮箱重复，无需再登", systemImage: "exclamationmark.triangle.fill")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundColor(DS.brandOrange)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    if acc.logged_in {
-                        let tierColor: Color = acc.hasGemini4 ? .purple : (acc.modelTierCode == "g38" ? DS.brandOrange : .secondary)
-                        HStack(spacing: 4) {
-                            Circle().fill(tierColor).frame(width: 5.5, height: 5.5)
-                            Text(acc.displayModelBadge)
-                                .font(.system(size: 9.5, weight: acc.hasGemini4 ? .bold : .semibold))
-                        }
-                        .foregroundColor(tierColor)
+                Text(acc.label)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Spacer(minLength: 4)
+
+                if isTopRecommended {
+                    Label("跨组首选", systemImage: "sparkles")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundColor(DS.brandGreen)
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill(tierColor.opacity(acc.hasGemini4 ? 0.14 : 0.09)))
-                        .help(acc.detectedModelsList.isEmpty ? "本地暂未探测到模型足迹，可右键手动标记 G4 / G3.8" : "本地探测模型：\(acc.detectedModelsList.joined(separator: " · "))（右键可手动覆盖）")
-                    }
-                }
-
-                // 家庭组胶囊行：克制的语义描边风格，避免高饱和色块堆叠
-                HStack(spacing: 6) {
-                    Button(action: { onEditNote?() }) {
-                        HStack(spacing: 5) {
-                            if !fam.shortBadge.isEmpty {
-                                HStack(spacing: 3) {
-                                    if fam.isManager {
-                                        Image(systemName: "star.fill").font(.system(size: 7.5))
-                                    }
-                                    Text(fam.isManager ? "\(fam.shortBadge)·主" : "\(fam.shortBadge)·成员")
-                                        .font(.system(size: 10, weight: fam.isManager ? .bold : .medium))
-                                }
-                                .foregroundColor(fam.tint)
-                                .padding(.horizontal, 6.5)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule()
-                                        .fill(fam.tint.opacity(fam.isManager ? 0.13 : 0.07))
-                                        .overlay(Capsule().stroke(fam.tint.opacity(fam.isManager ? 0.35 : 0.2), lineWidth: 0.7))
-                                )
-
-                                if fam.isSolo {
-                                    Text("独享")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundColor(DS.brandGreen)
-                                        .padding(.horizontal, 5.5)
-                                        .padding(.vertical, 1.5)
-                                        .background(Capsule().fill(DS.brandGreen.opacity(0.11)))
-                                }
-
-                                if !fam.cleanNote.isEmpty {
-                                    Text(fam.cleanNote)
-                                        .font(.system(size: 10.5))
-                                        .foregroundColor(fam.isFlagged ? DS.brandOrange : .secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                        .help(fam.cleanNote)
-                                }
-                            } else {
-                                Image(systemName: "tag")
-                                    .font(.system(size: 9.5))
-                                    .foregroundColor(.secondary.opacity(0.7))
-                                Text(fam.cleanNote.isEmpty ? "设置家庭组 / 备注" : fam.cleanNote)
-                                    .font(.system(size: 11))
-                                    .foregroundColor(fam.cleanNote.isEmpty ? .secondary.opacity(0.7) : .secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(onEditNote == nil)
-
-                    Spacer(minLength: 0)
-                }
-
-                // 中部：双列 100% 真实本地对话轮数 + 5h 配速预警
-                HStack(spacing: 8) {
-                    let paceSuffix = (acc.logged_in && (acc.paceCode == "tight" || acc.paceCode == "exhaust")) ? " · \(acc.paceLabel)" : ""
-                    let accent5h: Color = !acc.logged_in ? .secondary : (acc.paceCode == "exhaust" ? DS.brandRed : (acc.paceCode == "tight" ? DS.brandOrange : (acc.turns_5h == 0 ? DS.brandGreen : .primary)))
-                    RealUsageMetric(
-                        title: "近 5 小时",
-                        valueText: acc.logged_in ? "\(acc.turns_5h) 轮" : "—",
-                        subtext: sub5h + paceSuffix,
-                        accent: accent5h
-                    )
-                    RealUsageMetric(
-                        title: "近 7 天累计",
-                        valueText: acc.logged_in ? "\(acc.turns_7d) 轮" : "—",
-                        subtext: sub7d,
-                        accent: !acc.logged_in ? .secondary : DS.brandBlue
-                    )
-                }
-
-                // 底行：操作图标 + 切换按钮
-                HStack(spacing: 9) {
-                    if let edit = onEditNote {
-                        Button(action: edit) {
-                            Image(systemName: "slider.horizontal.below.rectangle")
-                                .font(.system(size: 11.5))
-                                .foregroundColor(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("设置家庭组角色与备注")
-                    }
-
-                    if acc.logged_in {
-                        Button(action: onToggleCooldown) {
-                            Image(systemName: acc.health == "cooldown" ? "bolt.heart" : "snowflake")
-                                .font(.system(size: 12))
-                                .foregroundColor(acc.health == "cooldown" ? DS.brandGreen : .secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help(acc.health == "cooldown" ? "解除冷却恢复可用" : "标记冷却 5 小时")
-                    }
-
-                    if acc.id != "main", let del = onDelete {
-                        Button(action: del) {
-                            Image(systemName: "trash")
-                                .font(.system(size: 11.5))
-                                .foregroundColor(.secondary.opacity(0.8))
-                        }
-                        .buttonStyle(.plain)
-                        .help("安全移入废纸篓")
-                    }
-
-                    Spacer()
-
-                    Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : "切换")) {
-                        onSwitch()
-                    }
-                    .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: isTopRecommended ? DS.brandGreen : DS.brandBlue))
-                    .disabled(acc.running || !acc.app_exists || isBusy)
+                        .background(Capsule().fill(DS.brandGreen.opacity(0.13)))
+                        .fixedSize(horizontal: true, vertical: false)
+                } else if let bText = badgeText {
+                    Text(bText)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(badgeColor)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(badgeColor.opacity(0.12)))
+                        .fixedSize(horizontal: true, vertical: false)
+                } else if isSameGroupAsActive {
+                    Text("同组")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(0.05)))
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            .padding(13)
+
+            // 次行：等宽邮箱 + Gemini 4 紫点微标
+            HStack(spacing: 6) {
+                if !acc.displayEmail.isEmpty {
+                    Text(acc.displayEmail)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else if !acc.logged_in && !acc.duplicateTarget.isEmpty {
+                    Label("与 \(acc.duplicateTarget) 重复", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(DS.brandOrange)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if acc.logged_in {
+                    let tierColor: Color = acc.hasGemini4 ? DS.brandPurple : (acc.modelTierCode == "g38" ? DS.brandOrange : .secondary)
+                    HStack(spacing: 4) {
+                        Circle().fill(tierColor).frame(width: 5, height: 5)
+                        Text(acc.displayModelBadge)
+                            .font(.system(size: 9.5, weight: acc.hasGemini4 ? .semibold : .medium))
+                    }
+                    .foregroundColor(tierColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(tierColor.opacity(acc.hasGemini4 ? 0.12 : 0.07)))
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+
+            // 降噪元数据行：全中性低饱和，不抢主视觉
+            HStack(spacing: 5) {
+                if !fam.shortBadge.isEmpty {
+                    Text(fam.isManager ? "\(fam.shortBadge)·主" : fam.shortBadge)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.055)))
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                if fam.isSolo {
+                    Text("独享")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.055)))
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                if !fam.cleanNote.isEmpty {
+                    Text(fam.cleanNote)
+                        .font(.system(size: 10.5))
+                        .foregroundColor(fam.isFlagged ? DS.brandOrange : .secondary.opacity(0.85))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 0)
+            }
+
+            Divider().opacity(0.55)
+
+            // 去套娃数据行：锐利等宽数字 + 细竖线分割（省 30% 垂直空间）
+            HStack(alignment: .center, spacing: 10) {
+                let paceSuffix = (acc.logged_in && (acc.paceCode == "tight" || acc.paceCode == "exhaust")) ? " · \(acc.paceLabel)" : ""
+                let accent5h: Color = !acc.logged_in ? .secondary : (acc.paceCode == "exhaust" ? DS.brandRed : (acc.paceCode == "tight" ? DS.brandOrange : .primary))
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(acc.logged_in ? "\(acc.turns_5h)" : "—")
+                            .font(.system(size: 16, weight: .bold, design: .monospaced))
+                            .foregroundColor(accent5h)
+                        Text("轮 / 5h")
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary)
+                    }
+                    Text(sub5h + paceSuffix)
+                        .font(.system(size: 9.5))
+                        .foregroundColor(acc.paceCode == "exhaust" ? DS.brandRed : (acc.paceCode == "tight" ? DS.brandOrange : .secondary))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Rectangle()
+                    .fill(DS.border)
+                    .frame(width: 1, height: 24)
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(acc.logged_in ? "\(acc.turns_7d)" : "—")
+                            .font(.system(size: 16, weight: .bold, design: .monospaced))
+                            .foregroundColor(.primary.opacity(0.88))
+                        Text("轮 / 7d")
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary)
+                    }
+                    Text(sub7d)
+                        .font(.system(size: 9.5))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            // 底行：轻量工具图标 + 单一主操作
+            HStack(spacing: 10) {
+                if acc.logged_in {
+                    Button(action: onToggleCooldown) {
+                        Image(systemName: acc.health == "cooldown" ? "bolt.heart" : "snowflake")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(acc.health == "cooldown" ? DS.brandGreen : .secondary.opacity(0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .help(acc.health == "cooldown" ? "解除冷却" : "标记冷却 5 小时")
+                }
+
+                if let edit = onEditNote {
+                    Button(action: edit) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary.opacity(0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .help("编辑分组、备注或模型")
+                }
+
+                Spacer()
+
+                Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : "切换")) {
+                    onSwitch()
+                }
+                .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: isTopRecommended ? DS.brandGreen : DS.brandBlue))
+                .fixedSize(horizontal: true, vertical: false)
+                .disabled(acc.running || !acc.app_exists || isBusy)
+            }
         }
+        .padding(13)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .clipShape(RoundedRectangle(cornerRadius: 13))
         .background(
-            RoundedRectangle(cornerRadius: 13)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(DS.cardBg)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 13)
-                        .fill(
-                            LinearGradient(
-                                colors: [fam.isManager ? fam.tint.opacity(0.07) : Color.clear, Color.clear],
-                                startPoint: .top,
-                                endPoint: .center
-                            )
-                        )
-                )
-                .shadow(
-                    color: Color.black.opacity(isHovered ? 0.09 : (fam.isManager ? 0.06 : 0.035)),
-                    radius: isHovered ? 10 : (fam.isManager ? 8 : 5),
-                    y: 2
-                )
+                .shadow(color: Color.black.opacity(isHovered ? 0.06 : 0.025), radius: isHovered ? 8 : 3, y: 1.5)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 13)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .stroke(
                     isSelected
                         ? DS.brandBlue
                         : (acc.running
-                            ? DS.brandBlue.opacity(0.78)
+                            ? DS.brandBlue.opacity(0.75)
                             : (isTopRecommended
                                 ? DS.brandGreen.opacity(0.55)
-                                : (fam.isManager ? fam.tint.opacity(isHovered ? 0.65 : 0.42) : (isHovered ? DS.brandBlue.opacity(0.35) : DS.border)))),
-                    lineWidth: isSelected ? 2.4 : ((acc.running || fam.isManager || isTopRecommended) ? 1.5 : 1)
+                                : (isHovered ? Color.primary.opacity(0.18) : DS.border))),
+                    lineWidth: (isSelected || acc.running) ? 1.6 : 1
                 )
         )
-        .overlay(alignment: .topTrailing) {
-            if isSelected {
-                Label("已选中", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(Capsule().fill(DS.brandBlue))
-                    .offset(x: -10, y: -9)
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 13))
+        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .onTapGesture {
             onSelect?()
         }

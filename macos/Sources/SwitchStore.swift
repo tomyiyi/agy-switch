@@ -24,6 +24,8 @@ final class SwitchStore: ObservableObject {
     @Published var isProbingNetwork: Bool = false
     @Published var isSwitchingClash: Bool = false
     @Published var blockedSwitchAlert: BlockedSwitchAlert?
+    @Published var lastDecodeError: String = ""
+    @Published var inspectedAccountId: String? = nil
     @Published var lowQuotaThreshold: Int = UserDefaults.standard.object(forKey: "agy_low_threshold") == nil ? 15 : UserDefaults.standard.integer(forKey: "agy_low_threshold")
 
     private let cliQueue = DispatchQueue(label: "io.agyswitch.cli.serial", qos: .userInitiated)
@@ -213,12 +215,23 @@ final class SwitchStore: ObservableObject {
         cliQueue.async { [weak self] in
             guard let self = self else { return }
             let res = self.runCLISync(["--cli-status"])
-            guard res.exitCode == 0,
-                  let data = res.data,
-                  let decoded = try? JSONDecoder().decode(StatusPayload.self, from: data) else {
+            guard res.exitCode == 0, let data = res.data else {
                 DispatchQueue.main.async {
                     self.isRefreshing = false
-                    if showFeedback { self.showToast("刷新失败，请检查本地运行环境") }
+                    self.lastDecodeError = "后端引擎退出异常 (exit \(res.exitCode))，请检查 /usr/bin/python3 或运行体检"
+                    if showFeedback { self.showToast("刷新失败：后端退出码 \(res.exitCode)", kind: .error) }
+                }
+                return
+            }
+            let decoded: StatusPayload
+            do {
+                decoded = try JSONDecoder().decode(StatusPayload.self, from: data)
+            } catch {
+                let snippet = String(data: data.prefix(160), encoding: .utf8) ?? ""
+                DispatchQueue.main.async {
+                    self.isRefreshing = false
+                    self.lastDecodeError = "状态解码失败：\(error.localizedDescription) \(snippet.isEmpty ? "" : "[\(snippet)]")"
+                    if showFeedback { self.showToast("状态解码失败，已显示诊断提示", kind: .error) }
                 }
                 return
             }
@@ -226,6 +239,7 @@ final class SwitchStore: ObservableObject {
             fmt.dateFormat = "HH:mm:ss"
             let nowStr = fmt.string(from: Date())
             DispatchQueue.main.async {
+                self.lastDecodeError = ""
                 self.status = decoded
                 if let ap = decoded.auto_paste {
                     self.autoPasteEnabled = ap

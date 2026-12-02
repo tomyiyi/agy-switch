@@ -1,30 +1,34 @@
 import Cocoa
 import SwiftUI
 
-// MARK: - 3 层冷灰表面色板与品牌色
+// MARK: - Linear × OrbStack 双态精密中性色板（90% 中性 + 10% 焦点）
 enum DS {
     static let canvasBg = Color(NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(calibratedRed: 0.085, green: 0.095, blue: 0.125, alpha: 1)
-            : NSColor(calibratedRed: 0.955, green: 0.965, blue: 0.982, alpha: 1)
+            ? NSColor(calibratedRed: 0.067, green: 0.071, blue: 0.082, alpha: 1) // #111215
+            : NSColor(calibratedRed: 0.961, green: 0.965, blue: 0.973, alpha: 1) // #F5F6F8
     })
     static let cardBg = Color(NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(calibratedRed: 0.13, green: 0.142, blue: 0.18, alpha: 1)
+            ? NSColor(calibratedRed: 0.094, green: 0.102, blue: 0.122, alpha: 1) // #181A1F
             : NSColor.white
     })
     static let insetBg = Color(NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.145, alpha: 1)
-            : NSColor(calibratedRed: 0.968, green: 0.975, blue: 0.988, alpha: 1)
+            ? NSColor(calibratedRed: 0.118, green: 0.125, blue: 0.149, alpha: 1) // #1E2026
+            : NSColor(calibratedRed: 0.945, green: 0.950, blue: 0.962, alpha: 1)
     })
-    static let border = Color.primary.opacity(0.08)
-    static let brandBlue = Color(red: 0.14, green: 0.45, blue: 0.98)
-    static let brandGreen = Color(red: 0.08, green: 0.70, blue: 0.45)
-    static let brandOrange = Color(red: 0.94, green: 0.54, blue: 0.10)
-    static let brandRed = Color(red: 0.90, green: 0.26, blue: 0.26)
-    static let brandPurple = Color(red: 0.49, green: 0.35, blue: 0.90)
-    static let brandTeal = Color(red: 0.06, green: 0.63, blue: 0.72)
+    static let border = Color(NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor.white.withAlphaComponent(0.085)
+            : NSColor.black.withAlphaComponent(0.075)
+    })
+    static let brandBlue = Color(red: 0.184, green: 0.435, blue: 0.929)   // #2F6FED
+    static let brandGreen = Color(red: 0.086, green: 0.639, blue: 0.290)  // #16A34A
+    static let brandOrange = Color(red: 0.961, green: 0.620, blue: 0.043) // #F59E0B
+    static let brandRed = Color(red: 0.937, green: 0.267, blue: 0.267)    // #EF4444
+    static let brandPurple = Color(red: 0.545, green: 0.361, blue: 0.965) // #8B5CF6
+    static let brandTeal = Color(red: 0.055, green: 0.647, blue: 0.690)
     static let brandPink = Color(red: 0.86, green: 0.30, blue: 0.56)
 }
 

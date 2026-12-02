@@ -103,8 +103,15 @@ final class HUDWindow: NSPanel {
 struct MainRootView: View {
     @ObservedObject var store: SwitchStore
     @State private var tab: SidebarTab = .dashboard
+    @State private var showToolbarNetworkPopover: Bool = false
+    @State private var themeMode: String = ThemeManager.currentMode
 
     private var isGeminiTab: Bool { tab == .gemini || tab == .geminiAccounts }
+
+    private var inspectedAccount: AccountInfo? {
+        guard let id = store.inspectedAccountId else { return nil }
+        return store.status?.accounts.first(where: { $0.id == id })
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -340,6 +347,32 @@ struct MainRootView: View {
                     .buttonStyle(.plain)
                     .padding(.horizontal, 10)
 
+                    // 亮 / 暗 / 跟随系统 快捷外观切换条（Raycast / Linear 风格）
+                    HStack(spacing: 4) {
+                        ForEach([("system", "circle.lefthalf.filled", "跟随系统"), ("light", "sun.max.fill", "亮色"), ("dark", "moon.stars.fill", "深色")], id: \.0) { mode, icon, tip in
+                            let sel = themeMode == mode
+                            Button {
+                                themeMode = mode
+                                ThemeManager.apply(mode)
+                            } label: {
+                                Image(systemName: icon)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(sel ? .primary : .secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 4.5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(sel ? DS.cardBg : Color.clear)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .help(tip)
+                        }
+                    }
+                    .padding(2.5)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
+                    .padding(.horizontal, 10)
+
                     HStack {
                         Spacer()
                         Text("AGY Switch v\(APP_VERSION)")
@@ -398,8 +431,86 @@ struct MainRootView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .toolbar {
+                ToolbarItemGroup(placement: .automatic) {
+                    let accounts = store.status?.accounts ?? []
+                    let readyCnt = accounts.filter { !$0.running && $0.logged_in && $0.health != "cooldown" && !$0.isFlagged }.count
+                    HStack(spacing: 5) {
+                        Circle().fill(DS.brandGreen).frame(width: 6, height: 6)
+                        Text("可接力 \(readyCnt)/\(accounts.count)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.primary.opacity(0.05)))
+
+                    if let net = store.networkStatus ?? store.status?.network {
+                        Button(action: { showToolbarNetworkPopover.toggle() }) {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(net.clean_for_antigravity ? DS.brandGreen : DS.brandRed)
+                                    .frame(width: 6, height: 6)
+                                Text(store.isProbingNetwork || store.isSwitchingClash ? "测活..." : net.badgeTitle)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(net.clean_for_antigravity ? .primary : DS.brandRed)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .help(net.helpDetail)
+                        .popover(isPresented: $showToolbarNetworkPopover, arrowEdge: .bottom) {
+                            NetworkSentinelPopover(store: store)
+                        }
+                    } else {
+                        Button(action: { store.probeNetwork(showFeedback: true) }) {
+                            Label("节点", systemImage: "globe")
+                                .font(.system(size: 11))
+                        }
+                    }
+
+                    let tbOnline = store.status?.tb3_online ?? false
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(tbOnline ? DS.brandGreen : Color.secondary.opacity(0.4))
+                            .frame(width: 5.5, height: 5.5)
+                        Text("3TB")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(.secondary)
+                    }
+                    .help(tbOnline ? "3TB 知识库母本在线" : "3TB 离线")
+
+                    Button(action: {
+                        store.refresh(showFeedback: true)
+                        store.refreshAnalytics(showFeedback: false)
+                    }) {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .help("刷新账号池与 512K 上下文")
+
+                    Button(action: {
+                        if store.inspectedAccountId != nil {
+                            store.inspectedAccountId = nil
+                        } else if let cur = store.status?.accounts.first(where: { $0.running }) ?? store.status?.accounts.first {
+                            store.inspectedAccountId = cur.id
+                        }
+                    }) {
+                        Image(systemName: "sidebar.right")
+                    }
+                    .help("显示/隐藏右侧账号详情栏")
+                }
+            }
+            .inspector(isPresented: Binding(
+                get: { inspectedAccount != nil },
+                set: { if !$0 { store.inspectedAccountId = nil } }
+            )) {
+                if let acc = inspectedAccount {
+                    AccountInspectorView(store: store, acc: acc) {
+                        store.inspectedAccountId = nil
+                    }
+                }
+            }
         }
-        .frame(minWidth: 980, minHeight: 630)
+        .frame(minWidth: 780, minHeight: 580)
         .alert(item: $store.blockedSwitchAlert) { alertItem in
             Alert(
                 title: Text("代理节点异常，已拦截启动"),
@@ -420,17 +531,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let hudController = HUDController()
     private var statusItem: NSStatusItem!
     private let statusMenu = NSMenu()
+    private let statusPopover = NSPopover()
     private let store = SwitchStore()
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ThemeManager.applySavedTheme()
 
-        // 1. 初始化顶部状态栏图标，并通过 Combine 实时订阅状态变化（零延迟）
+        // 1. 初始化顶部状态栏图标：左键弹出 Raycast 风格微面板，右键保留完整菜单
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.title = "⚡"
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(handleStatusItemClick(_:))
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         statusMenu.delegate = self
-        statusItem.menu = statusMenu
+
+        statusPopover.behavior = .transient
+        statusPopover.contentViewController = NSHostingController(
+            rootView: MenuBarPopoverView(
+                store: store,
+                onOpenMain: { [weak self] in self?.showMainWindow() },
+                onClosePopover: { [weak self] in self?.statusPopover.performClose(nil) }
+            )
+        )
 
         store.$status
             .receive(on: DispatchQueue.main)
@@ -503,6 +626,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.store.switchTo(isTopAuto ? "" : items[idx].id)
         }
         self.hudWindow = panel
+    }
+
+    @objc private func handleStatusItemClick(_ sender: Any?) {
+        guard let event = NSApp.currentEvent, let btn = statusItem.button else { return }
+        if event.type == .rightMouseUp {
+            statusPopover.performClose(nil)
+            statusItem.menu = statusMenu
+            btn.performClick(nil)
+            statusItem.menu = nil
+        } else {
+            if statusPopover.isShown {
+                statusPopover.performClose(sender)
+            } else {
+                store.refreshAnalytics(showFeedback: false)
+                statusPopover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
     }
 
     @objc private func toggleHUD() {

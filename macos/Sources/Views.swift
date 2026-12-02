@@ -21,105 +21,24 @@ struct DashboardView: View {
         let selectedTarget = recommended.first(where: { $0.id == selectedRecId }) ?? topTarget
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                // 紧凑状态舱 + Clash 节点直控哨兵 + 3TB 状态 + 工作区快切
-                HStack(spacing: 11) {
-                    Label("可接力 \(relayReadyCount) / \(accounts.count)", systemImage: "checkmark.circle.fill")
-                        .foregroundColor(DS.brandGreen)
-                    Divider().frame(height: 12)
-                    Label("近 7 天 \(total7dTurns) 轮", systemImage: "chart.bar")
-                        .foregroundColor(.secondary)
-
-                    Spacer()
-
-                    // 反重力代理节点哨兵胶囊（点击弹出 Clash 节点直控面板）
-                    if let net = store.networkStatus ?? store.status?.network {
-                        Button(action: { showNetworkPopover.toggle() }) {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(net.clean_for_antigravity ? DS.brandGreen : DS.brandRed)
-                                    .frame(width: 6.5, height: 6.5)
-                                Text(store.isProbingNetwork || store.isSwitchingClash ? "测活中..." : net.badgeTitle)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(net.clean_for_antigravity ? DS.brandGreen : DS.brandRed)
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundColor((net.clean_for_antigravity ? DS.brandGreen : DS.brandRed).opacity(0.75))
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3.5)
-                            .background(Capsule().fill(net.clean_for_antigravity ? DS.brandGreen.opacity(0.1) : DS.brandRed.opacity(0.12)))
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .help(net.helpDetail)
-                        .popover(isPresented: $showNetworkPopover, arrowEdge: .bottom) {
-                            NetworkSentinelPopover(store: store)
-                        }
-                    } else {
-                        Button(action: { store.probeNetwork(showFeedback: true) }) {
-                            Text(store.isProbingNetwork ? "节点测活中..." : "🌐 检测节点")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(.secondary)
-                        }
-                        .buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: 14) {
+                // 后端/解码异常诊断横幅（彻底杜绝静默白屏）
+                if !store.lastDecodeError.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "xmark.octagon.fill")
+                            .foregroundColor(DS.brandRed)
+                        Text(store.lastDecodeError)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(2)
+                        Spacer()
+                        Button("重试") { store.refresh(showFeedback: true) }
+                            .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: DS.brandRed))
                     }
-
-                    // 3TB 中心仓在线感知胶囊
-                    let tbOnline = store.status?.tb3_online ?? false
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(tbOnline ? DS.brandGreen : Color.secondary.opacity(0.45))
-                            .frame(width: 6, height: 6)
-                        Text(tbOnline ? "3TB 在线" : "3TB 离线")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(tbOnline ? DS.brandGreen : .secondary)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.primary.opacity(0.04)))
-                    .help(tbOnline ? "3TB 知识库母本已挂载，交接单自动原子镜像" : "3TB 未挂载，仅本地保存交接单")
-
-                    Divider().frame(height: 12)
-
-                    let wsList = store.status?.workspaces ?? []
-                    let curWs = store.status?.workspace ?? ""
-                    if wsList.count > 1 {
-                        Menu {
-                            ForEach(wsList, id: \.self) { p in
-                                Button(action: { store.manageWorkspace("use", path: p) }) {
-                                    HStack {
-                                        Text(p)
-                                        if p == curWs { Image(systemName: "checkmark") }
-                                    }
-                                }
-                            }
-                            Divider()
-                            Button("在访达中打开当前目录") {
-                                if !curWs.isEmpty { NSWorkspace.shared.open(URL(fileURLWithPath: curWs)) }
-                            }
-                        } label: {
-                            Label(URL(fileURLWithPath: curWs).lastPathComponent, systemImage: "folder.badge.gearshape")
-                                .font(.system(size: 11.5, weight: .medium))
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                    } else if !curWs.isEmpty {
-                        Button(action: { NSWorkspace.shared.open(URL(fileURLWithPath: curWs)) }) {
-                            Label(URL(fileURLWithPath: curWs).lastPathComponent, systemImage: "folder")
-                                .font(.system(size: 11.5))
-                                .foregroundColor(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("打开工作区：\(curWs)")
-                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(DS.brandRed.opacity(0.11)))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.brandRed.opacity(0.35), lineWidth: 1))
                 }
-                .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 10).fill(DS.cardBg).shadow(color: .black.opacity(0.03), radius: 4, y: 1))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.border, lineWidth: 1))
 
                 // 低余量预警横幅（仅在用户主动校准了真实余量且低于自定义阈值时触发）
                 if let a = activeAcc, a.calibrated, (a.remain_5h_pct <= store.lowQuotaThreshold || a.remain_7d_pct <= store.lowQuotaThreshold) {
@@ -310,10 +229,11 @@ struct DashboardView: View {
                             isBusy: store.isBusy,
                             activeGroupKey: activeGroupKey,
                             isTopRecommended: idx == 0,
-                            isSelected: selectedRecId == acc.id,
+                            isSelected: selectedRecId == acc.id || store.inspectedAccountId == acc.id,
                             onSelect: {
                                 withAnimation(.easeOut(duration: 0.15)) {
                                     selectedRecId = (selectedRecId == acc.id) ? nil : acc.id
+                                    store.inspectedAccountId = acc.id
                                 }
                             },
                             onSwitch: { store.switchTo(acc.id) },
@@ -449,9 +369,15 @@ struct AccountsView: View {
                         isBusy: store.isBusy,
                         activeGroupKey: activeGroupKey,
                         isTopRecommended: acc.id == topRecId,
+                        isSelected: store.inspectedAccountId == acc.id,
+                        onSelect: {
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                store.inspectedAccountId = (store.inspectedAccountId == acc.id) ? nil : acc.id
+                            }
+                        },
                         onSwitch: { store.switchTo(acc.id) },
                         onToggleCooldown: { store.setCooldown(acc.id, hours: acc.health == "cooldown" ? 0 : 5) },
-                        onEditNote: { editingNoteAcc = acc },
+                        onEditNote: { store.inspectedAccountId = acc.id },
                         onDelete: {
                             deletingAcc = acc
                             showDeleteConfirm = true
