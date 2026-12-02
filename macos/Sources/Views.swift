@@ -15,13 +15,13 @@ struct DashboardView: View {
         let activeAcc = accounts.first(where: { $0.running })
         let activeGroupKey = activeAcc.map { FamilyVisual.from($0).groupKey }
         let relayReadyCount = accounts.filter { !$0.running && $0.logged_in && $0.health != "cooldown" && !$0.isFlagged }.count
-        let total7dTurns = accounts.reduce(0) { $0 + $1.turns_7d }
+        let g4ReadyCount = accounts.filter { $0.hasGemini4 && $0.logged_in }.count
         let recommended = Array(store.recommendedAccounts.prefix(6))
         let topTarget = recommended.first
         let selectedTarget = recommended.first(where: { $0.id == selectedRecId }) ?? topTarget
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 16) {
                 // 后端/解码异常诊断横幅（彻底杜绝静默白屏）
                 if !store.lastDecodeError.isEmpty {
                     HStack(spacing: 10) {
@@ -40,7 +40,7 @@ struct DashboardView: View {
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.brandRed.opacity(0.35), lineWidth: 1))
                 }
 
-                // 低余量预警横幅（仅在用户主动校准了真实余量且低于自定义阈值时触发）
+                // 低余量预警横幅
                 if let a = activeAcc, a.calibrated, (a.remain_5h_pct <= store.lowQuotaThreshold || a.remain_7d_pct <= store.lowQuotaThreshold) {
                     HStack(spacing: 10) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -58,133 +58,326 @@ struct DashboardView: View {
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.brandOrange.opacity(0.4), lineWidth: 1))
                 }
 
-                // P1 当前活跃会话上下文健康度监控条（本地只读，零风控）
-                if let ctx = store.analytics?.active_context {
-                    ActiveContextBanner(ctx: ctx) {
-                        store.refreshAnalytics(showFeedback: true)
-                    }
-                }
+                // MARK: Bento 旗舰双舱（宽屏 6:4 并排 · 并屏自动上下叠放）
+                let heroCard = VStack(alignment: .leading, spacing: 14) {
+                    // 顶行状态标签
+                    HStack(spacing: 7) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(activeAcc != nil ? Color(red: 0.25, green: 0.90, blue: 0.63) : Color.gray)
+                                .frame(width: 7, height: 7)
+                            Text(activeAcc != nil ? "当前驾驶中" : "未运行")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.85))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
 
-                // Hero 当前运行账号主舱
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .center, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 8) {
-                                Circle().fill(activeAcc != nil ? DS.brandBlue : .gray).frame(width: 9, height: 9)
-                                Text(activeAcc?.shortTitle ?? "当前无运行实例")
-                                    .font(.system(size: 19, weight: .bold))
-                                    .lineLimit(1)
+                        if let a = activeAcc, a.hasGemini4 {
+                            HStack(spacing: 4) {
+                                Circle().fill(Color(red: 0.72, green: 0.56, blue: 1.0)).frame(width: 5.5, height: 5.5)
+                                Text(a.displayModelBadge)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(Color(red: 0.85, green: 0.76, blue: 1.0))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color(red: 0.55, green: 0.36, blue: 0.96).opacity(0.28)))
+                        }
 
-                                if let a = activeAcc {
-                                    let fam = FamilyVisual.from(a)
-                                    if !fam.shortBadge.isEmpty {
-                                        Text("\(fam.shortBadge) · \(fam.isManager ? "主账号" : "成员")")
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundColor(fam.isManager ? .white : fam.tint)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(fam.isManager ? fam.tint : fam.tint.opacity(0.14)))
-                                    }
-                                    if a.pid > 0 {
-                                        Text("PID \(a.pid)")
-                                            .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                            .foregroundColor(DS.brandBlue)
-                                            .padding(.horizontal, 8).padding(.vertical, 2)
-                                            .background(Capsule().fill(DS.brandBlue.opacity(0.12)))
-                                    }
-                                    if a.reset_5h_min > 0 {
-                                        Text("\(a.reset_5h_min / 60)h\(a.reset_5h_min % 60)m 后滚动重置")
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundColor(DS.brandOrange)
-                                            .padding(.horizontal, 8).padding(.vertical, 2)
-                                            .background(Capsule().fill(DS.brandOrange.opacity(0.12)))
-                                    }
-                                }
-                            }
-                            HStack(spacing: 10) {
-                                if let email = activeAcc?.displayEmail, !email.isEmpty {
-                                    Label(email, systemImage: "envelope.fill")
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundColor(DS.brandBlue)
-                                        .lineLimit(1)
-                                }
-                                Text("当前接力工作区：\(store.status?.workspace ?? "-")")
-                                    .font(.system(size: 12))
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
+                        if let a = activeAcc, a.pid > 0 {
+                            Text("PID \(a.pid)")
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundColor(.white.opacity(0.55))
                         }
 
                         Spacer()
 
-                        HStack(spacing: 8) {
-                            if let a = activeAcc {
-                                Button("记录余量") {
-                                    cal5h = Double(a.remain_5h_pct)
-                                    cal7d = Double(a.remain_7d_pct)
-                                    showCalibrate = true
-                                }
-                                .buttonStyle(SubtlePillButtonStyle())
-                                .help("对照客户端右下角真实余量手动记录，用于低余量弹窗提醒")
-                            }
-
-                            Button(action: { store.refresh(showFeedback: true) }) {
-                                if store.isRefreshing {
-                                    HStack(spacing: 5) {
-                                        ProgressView().controlSize(.small)
-                                        Text("刷新中")
-                                    }
-                                } else {
-                                    Label("刷新", systemImage: "arrow.clockwise")
-                                }
-                            }
-                            .buttonStyle(SubtlePillButtonStyle())
-                            .disabled(store.isRefreshing)
-
-                            Button(action: {
-                                if let selId = selectedRecId, recommended.contains(where: { $0.id == selId }) {
-                                    store.switchTo(selId)
-                                } else {
-                                    store.switchTo("")
-                                }
-                            }) {
-                                Label(
-                                    selectedTarget != nil
-                                        ? ((selectedRecId != nil && selectedTarget!.id == selectedRecId) ? "切换到 → \(selectedTarget!.label)" : "一键跨组接力 → \(selectedTarget!.label)")
-                                        : "一键跨组接力",
-                                    systemImage: "bolt.fill"
-                                )
-                            }
-                            .buttonStyle(PrimaryPillButtonStyle(compact: false))
-                            .disabled(store.isBusy || recommended.isEmpty)
+                        if let a = activeAcc, a.reset_5h_min > 0 {
+                            Text("\(a.reset_5h_min / 60)h\(a.reset_5h_min % 60)m 重置")
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .foregroundColor(Color(red: 1.0, green: 0.76, blue: 0.35))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.orange.opacity(0.18)))
                         }
                     }
 
-                    if let a = activeAcc {
-                        HStack(spacing: 12) {
-                            RealUsageMetric(
-                                title: "近 5 小时本地对话",
-                                valueText: "\(a.turns_5h) 轮",
-                                subtext: a.reset_5h_min > 0 ? "\(a.reset_5h_min / 60)h\(a.reset_5h_min % 60)m 后滚动重置" : "空闲状态",
-                                accent: a.turns_5h == 0 ? DS.brandGreen : .primary
-                            )
-                            RealUsageMetric(
-                                title: "近 7 天累计对话",
-                                valueText: "\(a.turns_7d) 轮",
-                                subtext: a.displayCleanNote.isEmpty ? "精确额度见客户端右下角 Usage" : a.displayCleanNote,
-                                accent: DS.brandBlue
+                    // 账号主标题与邮箱
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(activeAcc?.shortTitle ?? "Antigravity 未启动")
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        HStack(spacing: 10) {
+                            if let email = activeAcc?.displayEmail, !email.isEmpty {
+                                Text(email)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.68))
+                                    .lineLimit(1)
+                            }
+                            if let a = activeAcc {
+                                let fam = FamilyVisual.from(a)
+                                if !fam.shortBadge.isEmpty {
+                                    Text("\(fam.shortBadge)\(fam.isManager ? "·主" : "")\(fam.isSolo ? " · 独享" : "")")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundColor(.white.opacity(0.6))
+                                }
+                            }
+                        }
+                    }
+
+                    // 三列锐利大数字指标（无套娃）
+                    HStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("近 5 小时")
+                                .font(.system(size: 10))
+                                .foregroundColor(.white.opacity(0.5))
+                            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                Text("\(activeAcc?.turns_5h ?? 0)")
+                                    .font(.system(size: 22, weight: .bold, design: .monospaced))
+                                    .foregroundColor(.white)
+                                Text("轮")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.white.opacity(0.55))
+                            }
+                        }
+                        Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: 30)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("近 7 天累计")
+                                .font(.system(size: 10))
+                                .foregroundColor(.white.opacity(0.5))
+                            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                Text("\(activeAcc?.turns_7d ?? 0)")
+                                    .font(.system(size: 22, weight: .bold, design: .monospaced))
+                                    .foregroundColor(.white)
+                                Text("轮")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.white.opacity(0.55))
+                            }
+                        }
+                        Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: 30)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("可接力 / G4 池")
+                                .font(.system(size: 10))
+                                .foregroundColor(.white.opacity(0.5))
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text("\(relayReadyCount)")
+                                    .font(.system(size: 22, weight: .bold, design: .monospaced))
+                                    .foregroundColor(Color(red: 0.25, green: 0.90, blue: 0.63))
+                                Text("/ \(g4ReadyCount) G4")
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(Color(red: 0.78, green: 0.66, blue: 1.0))
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    // 底部发光主按钮 + 玻璃辅助操作
+                    HStack(spacing: 9) {
+                        Button(action: {
+                            if let selId = selectedRecId, recommended.contains(where: { $0.id == selId }) {
+                                store.switchTo(selId)
+                            } else {
+                                store.switchTo("")
+                            }
+                        }) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "bolt.fill")
+                                    .font(.system(size: 12, weight: .bold))
+                                Text(selectedTarget != nil
+                                    ? ((selectedRecId != nil && selectedTarget!.id == selectedRecId) ? "切换到 → \(selectedTarget!.label)" : "一键跨组接力 → \(selectedTarget!.label)")
+                                    : "一键跨组接力")
+                                    .font(.system(size: 12.5, weight: .bold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(Color(red: 0.07, green: 0.09, blue: 0.14))
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 8.5)
+                            .background(
+                                Capsule()
+                                    .fill(Color.white)
+                                    .shadow(color: Color.white.opacity(0.22), radius: 8, y: 2)
                             )
                         }
+                        .buttonStyle(.plain)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .disabled(store.isBusy || recommended.isEmpty)
+
+                        if let a = activeAcc {
+                            Button(action: { store.inspectedAccountId = a.id }) {
+                                Label("详情与校准", systemImage: "slider.horizontal.3")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.88))
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 8)
+                                    .background(Capsule().fill(Color.white.opacity(0.11)))
+                            }
+                            .buttonStyle(.plain)
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+
+                        Spacer(minLength: 0)
                     }
                 }
                 .padding(18)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(
-                    RoundedRectangle(cornerRadius: 15)
-                        .fill(DS.cardBg)
-                        .shadow(color: DS.brandBlue.opacity(0.08), radius: 12, y: 3)
+                    ZStack {
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.082, green: 0.098, blue: 0.145),
+                                Color(red: 0.106, green: 0.133, blue: 0.215),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        RadialGradient(
+                            colors: [DS.brandBlue.opacity(0.32), Color.clear],
+                            center: .topTrailing,
+                            startRadius: 10,
+                            endRadius: 240
+                        )
+                        RadialGradient(
+                            colors: [DS.brandPurple.opacity(0.22), Color.clear],
+                            center: .bottomLeading,
+                            startRadius: 10,
+                            endRadius: 200
+                        )
+                    }
                 )
-                .overlay(RoundedRectangle(cornerRadius: 15).stroke(DS.brandBlue.opacity(0.35), lineWidth: 1.2))
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.16), radius: 14, y: 5)
+
+                // 右侧：512K 上下文光学水晶瓶 Bento 卡
+                let vialCard = VStack(alignment: .leading, spacing: 11) {
+                    if let ctx = store.analytics?.active_context {
+                        let sumSeg = max(1, ctx.rulesTok + ctx.skillsTok + ctx.chatTok + ctx.toolTok)
+                        let fillRatio = min(1.0, max(0.03, Double(ctx.vialTotal) / Double(max(1, ctx.vialMax))))
+                        let ttlStr: String = {
+                            let s = ctx.cacheTTLSec
+                            if s <= 0 { return "缓存已冷" }
+                            return s >= 60 ? "保鲜 \(s/60)m\(String(format: "%02d", s%60))s" : "保鲜 \(s)s"
+                        }()
+
+                        HStack(spacing: 6) {
+                            Image(systemName: "drop.fill")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(DS.brandPurple)
+                            Text("512K 上下文水晶瓶")
+                                .font(.system(size: 12.5, weight: .bold))
+                            Spacer()
+                            Text(ttlStr)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundColor(ctx.cacheTTLSec > 0 ? DS.brandGreen : .secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(Capsule().fill(ctx.cacheTTLSec > 0 ? DS.brandGreen.opacity(0.12) : Color.primary.opacity(0.06)))
+                            Button(action: { store.refreshAnalytics(showFeedback: true) }) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(String(format: "%.1f%%", ctx.vialPct))
+                                .font(.system(size: 26, weight: .bold, design: .monospaced))
+                                .foregroundColor(ctx.vialPct >= 75 ? DS.brandRed : (ctx.vialPct >= 45 ? DS.brandOrange : .primary))
+                            Text("\(UsageFormat.tokens(ctx.vialTotal)) / 512k")
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Text("命中 \(UsageFormat.percent(ctx.cache_hit_rate))")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(ctx.cache_hit_rate >= 0.6 ? DS.brandGreen : .secondary)
+                        }
+
+                        // 11pt 高质感四色光学液位条
+                        GeometryReader { geo in
+                            let fillW = max(10, geo.size.width * CGFloat(fillRatio))
+                            let wR = fillW * CGFloat(Double(ctx.rulesTok) / Double(sumSeg))
+                            let wS = fillW * CGFloat(Double(ctx.skillsTok) / Double(sumSeg))
+                            let wC = fillW * CGFloat(Double(ctx.chatTok) / Double(sumSeg))
+                            let wT = max(0, fillW - wR - wS - wC)
+                            ZStack(alignment: .leading) {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.primary.opacity(0.07))
+                                HStack(spacing: 1) {
+                                    if wR > 0.5 { Rectangle().fill(DS.brandPurple).frame(width: wR) }
+                                    if wS > 0.5 { Rectangle().fill(DS.brandTeal).frame(width: wS) }
+                                    if wC > 0.5 { Rectangle().fill(DS.brandBlue).frame(width: wC) }
+                                    if wT > 0.5 { Rectangle().fill(DS.brandOrange).frame(width: wT) }
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                        }
+                        .frame(height: 11)
+
+                        // 2×2 四段精准成分方阵
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                            HStack(spacing: 5) {
+                                Circle().fill(DS.brandPurple).frame(width: 6, height: 6)
+                                Text("规则").font(.system(size: 10.5)).foregroundColor(.secondary)
+                                Spacer()
+                                Text(UsageFormat.tokens(ctx.rulesTok)).font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            }
+                            HStack(spacing: 5) {
+                                Circle().fill(DS.brandTeal).frame(width: 6, height: 6)
+                                Text("Skills(\(ctx.skillsCnt))").font(.system(size: 10.5)).foregroundColor(.secondary)
+                                Spacer()
+                                Text(UsageFormat.tokens(ctx.skillsTok)).font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            }
+                            HStack(spacing: 5) {
+                                Circle().fill(DS.brandBlue).frame(width: 6, height: 6)
+                                Text("对话").font(.system(size: 10.5)).foregroundColor(.secondary)
+                                Spacer()
+                                Text(UsageFormat.tokens(ctx.chatTok)).font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            }
+                            HStack(spacing: 5) {
+                                Circle().fill(DS.brandOrange).frame(width: 6, height: 6)
+                                Text("工具").font(.system(size: 10.5)).foregroundColor(.secondary)
+                                Spacer()
+                                Text(UsageFormat.tokens(ctx.toolTok)).font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            }
+                        }
+
+                        Text("固定税 \(UsageFormat.tokens(ctx.rulesTok + ctx.skillsTok)) · \(ctx.title)")
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text("正在测算 512K 上下文成分...")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(DS.cardBg))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(DS.border, lineWidth: 1))
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 14) {
+                        heroCard.frame(minWidth: 440)
+                        vialCard.frame(width: 315)
+                    }
+                    VStack(spacing: 12) {
+                        heroCard
+                        vialCard
+                    }
+                }
                 .sheet(isPresented: $showCalibrate) {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("记录真实余量快照：\(activeAcc?.label ?? "")").font(.headline)

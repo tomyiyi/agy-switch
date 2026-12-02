@@ -572,6 +572,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             defer: false
         )
         window.title = "AGY Switch"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.toolbarStyle = .unified
         window.center()
         window.contentView = NSHostingView(rootView: rootView)
         window.isReleasedWhenClosed = false
