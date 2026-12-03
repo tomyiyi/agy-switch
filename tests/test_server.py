@@ -699,6 +699,15 @@ class TestAgySwitchEngine(unittest.TestCase):
                 self.assertTrue(len(cmap["reset@gmail.com"]["g4_reset_at"]) == 5)
                 self.assertGreater(cmap["reset@gmail.com"]["g4_reset_in_min"], 60)
 
+    def test_archive_old_sessions_offline_guard_and_zh_regex(self):
+        with mock.patch.object(server, "detect_3tb_brain_dir", return_value=None):
+            res = server.archive_old_sessions_to_3tb(30)
+            self.assertFalse(res["ok"])
+            self.assertIn("3TB", res["error"])
+        js = server._build_zh_i18n_js(True)
+        self.assertIn("分钟前", js)
+        self.assertIn("Orchestrator Settings", js)
+
 
 if __name__ == "__main__":
     unittest.main()

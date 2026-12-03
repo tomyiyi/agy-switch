@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "6.3.0"
+let APP_VERSION = "6.4.0"
 
 enum ToastKind {
     case info, success, warning, error
@@ -191,10 +191,24 @@ struct StatusPayload: Decodable {
     let switch_history: [SwitchRecord]?
     let auto_paste: Bool?
     let zh_ui_enabled: Bool?
+    let group_nodes: [String: String]?
     let tb3_online: Bool?
     let tb3_mount: String?
     let network: NetworkStatusInfo?
     let clash: ClashStatusInfo?
+}
+
+struct UpstreamRepoInfo: Decodable, Identifiable {
+    var id: String { repo }
+    let repo: String
+    let name: String
+    let latest_tag: String
+    let url: String
+}
+
+struct UpstreamPayload: Decodable {
+    let checked_at: String
+    let repos: [UpstreamRepoInfo]
 }
 
 struct DoctorCheck: Decodable, Identifiable {

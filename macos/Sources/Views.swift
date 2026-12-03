@@ -1000,12 +1000,56 @@ struct DoctorView: View {
                 .disabled(store.isBusy)
                 .help("将主号与全部隔离号的 Skills、官方插件与 Rules 合流到单一主目录并全池软链共享")
 
+                Button(action: { store.archiveOldSessions(days: 30) }) {
+                    Label("归档 30 天旧会话到 3TB", systemImage: "archivebox")
+                }
+                .buttonStyle(SubtlePillButtonStyle())
+                .disabled(store.isBusy)
+
+                Button(action: { store.checkUpstreamReleases() }) {
+                    Label(store.isCheckingUpstream ? "探测中..." : "查上游新版", systemImage: "antenna.radiowaves.left.and.right")
+                }
+                .buttonStyle(SubtlePillButtonStyle())
+                .disabled(store.isCheckingUpstream)
+
                 Button("重新体检") { store.runDoctor() }
                     .buttonStyle(PrimaryPillButtonStyle(compact: true))
             }
 
             ScrollView {
                 LazyVStack(spacing: 10) {
+                    if !store.upstreamRepos.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("反重力生态上游版本雷达（点击打开 Release 页）")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(.secondary)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), spacing: 8)], spacing: 8) {
+                                ForEach(store.upstreamRepos) { r in
+                                    Button {
+                                        if let u = URL(string: r.url) { NSWorkspace.shared.open(u) }
+                                    } label: {
+                                        HStack {
+                                            Text(r.name)
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .foregroundColor(.primary)
+                                            Spacer()
+                                            Text(r.latest_tag)
+                                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                                .foregroundColor(DS.brandBlue)
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(RoundedRectangle(cornerRadius: 8).fill(DS.insetBg))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(DS.cardBg))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(DS.border, lineWidth: 1))
+                    }
+
                     ForEach(checks) { item in
                         let icon = item.status == "ok" ? "checkmark.circle.fill" : (item.status == "warn" ? "exclamationmark.triangle.fill" : "xmark.octagon.fill")
                         let color: Color = item.status == "ok" ? DS.brandGreen : (item.status == "warn" ? DS.brandOrange : DS.brandRed)
@@ -1129,6 +1173,22 @@ struct SettingsView: View {
                     Spacer()
                     Button("立即生效") { store.applyZhUINow() }
                         .buttonStyle(SubtlePillButtonStyle())
+                }
+            }
+
+            Section("家庭组专属 Clash 代理节点（切号自动切换防关联）") {
+                let nodes = store.clashStatus?.candidates.map(\.name) ?? []
+                let groupNodes = store.status?.group_nodes ?? [:]
+                ForEach(["A", "B", "C", "D", "E", "F"], id: \.self) { grp in
+                    Picker("家庭组 \(grp)", selection: Binding(
+                        get: { groupNodes[grp] ?? "" },
+                        set: { store.setGroupNode(grp, node: $0) }
+                    )) {
+                        Text("不绑定（保持当前节点）").tag("")
+                        ForEach(nodes, id: \.self) { n in
+                            Text(n).tag(n)
+                        }
+                    }
                 }
             }
 

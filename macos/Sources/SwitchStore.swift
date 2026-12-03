@@ -20,6 +20,8 @@ final class SwitchStore: ObservableObject {
     @Published var autoStartEnabled: Bool = false
     @Published var autoPasteEnabled: Bool = false
     @Published var zhUIEnabled: Bool = false
+    @Published var upstreamRepos: [UpstreamRepoInfo] = []
+    @Published var isCheckingUpstream: Bool = false
     @Published var networkStatus: NetworkStatusInfo?
     @Published var clashStatus: ClashStatusInfo?
     @Published var isProbingNetwork: Bool = false
@@ -34,6 +36,7 @@ final class SwitchStore: ObservableObject {
     private let analyticsQueue = DispatchQueue(label: "io.agyswitch.analytics", qos: .userInitiated)
     private var lastAlertedAccount: String = ""
     private var lastAlertTime: Date = .distantPast
+    private var prevLowG4Accounts: Set<String> = []
     private var pollTimer: Timer?
 
     private var pythonPath: String {
@@ -99,6 +102,22 @@ final class SwitchStore: ObservableObject {
             message: "当前账号 \(active.label) 校准余量仅剩 \(pct)%（≤\(threshold)%），建议一键跨家庭组接力！",
             title: "AGY Switch · 低余量预警"
         )
+    }
+
+    private func checkFullRecoveryNotification(_ decoded: StatusPayload) {
+        for acc in decoded.accounts where acc.logged_in {
+            guard let cq = acc.cockpit_quota,
+                  let pct = cq.g4_neon_pct ?? cq.g4_carbon_pct else { continue }
+            if pct <= 25 {
+                prevLowG4Accounts.insert(acc.id)
+            } else if pct >= 90 && prevLowG4Accounts.contains(acc.id) {
+                prevLowG4Accounts.remove(acc.id)
+                sendSafeNotification(
+                    message: "\(acc.label) 已满血恢复（\(acc.displayModelBadge)），可随时接力！",
+                    title: "AGY Switch · 满血恢复"
+                )
+            }
+        }
     }
 
     private func runCLISync(_ args: [String]) -> (data: Data?, exitCode: Int32) {
@@ -256,6 +275,7 @@ final class SwitchStore: ObservableObject {
                 }
                 self.isRefreshing = false
                 self.checkLowQuotaNotification(decoded)
+                self.checkFullRecoveryNotification(decoded)
                 if showFeedback {
                     self.showToast("已刷新（\(nowStr)）· 当前：\(decoded.running_id.isEmpty ? "未运行" : decoded.running_id)", kind: .success)
                 }
@@ -362,6 +382,38 @@ final class SwitchStore: ObservableObject {
             successToast: enabled ? "已开启免改包简体中文（下次切号/重开 Antigravity 自动生效）" : "已关闭免改包简体中文"
         ) { [weak self] _ in
             self?.zhUIEnabled = enabled
+        }
+    }
+
+    func setGroupNode(_ group: String, node: String) {
+        let msg = node.isEmpty ? "已解绑 \(group) 组专属节点" : "已为 \(group) 组绑定节点「\(node)」"
+        runMutation(["--cli-group-node", group, node], successToast: msg)
+    }
+
+    func archiveOldSessions(days: Int = 30) {
+        runMutation(["--cli-archive-old", "\(days)"], successToast: "已完成 \(days) 天前旧会话归档") { [weak self] obj in
+            let cnt = obj["moved_count"] as? Int ?? 0
+            let mb = obj["freed_mb"] as? Double ?? 0.0
+            self?.showToast("已归档 \(cnt) 个旧会话到 3TB（释放 \(String(format: "%.1f", mb)) MB）", kind: .success)
+        }
+    }
+
+    func checkUpstreamReleases() {
+        DispatchQueue.main.async { self.isCheckingUpstream = true }
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-check-upstream"])
+            DispatchQueue.main.async {
+                self.isCheckingUpstream = false
+                if res.exitCode == 0,
+                   let data = res.data,
+                   let decoded = try? JSONDecoder().decode(UpstreamPayload.self, from: data) {
+                    self.upstreamRepos = decoded.repos
+                    self.showToast("已更新上游生态版本雷达（\(decoded.checked_at)）", kind: .success)
+                } else {
+                    self.showToast("检查上游版本失败，请检查网络", kind: .warning)
+                }
+            }
         }
     }
 

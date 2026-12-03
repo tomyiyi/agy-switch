@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "6.3.0"
+APP_VERSION = "6.4.0"
 ZH_UI_CDP_PORT = 9229
 
 _raw_home = str(Path.home())
@@ -1767,6 +1767,58 @@ _ZH_I18N_EXACT = {
     "Knowledge": "知识库",
     "Export": "导出",
     "Import": "导入",
+    "Thinking": "思考过程",
+    "Thought for": "已思考",
+    "Review": "审阅",
+    "Approve": "批准",
+    "Reject": "拒绝",
+    "Accept": "接受",
+    "Discard": "丢弃",
+    "Proceed": "继续执行",
+    "Plan": "计划",
+    "Execute": "执行",
+    "Walkthrough": "说明",
+    "Task List": "任务列表",
+    "Diff": "差异",
+    "Changes": "变更",
+    "Agent": "智能体",
+    "Subagents": "子代理",
+    "Background Tasks": "后台任务",
+    "Open in Editor": "在编辑器打开",
+    "Copy Path": "复制路径",
+    "New Window": "新建窗口",
+    "Recent": "最近",
+    "Pinned": "置顶",
+    "Archived": "已归档",
+    "Archive": "归档",
+    "Unarchive": "取消归档",
+    "Star": "标星",
+    "Search conversations...": "搜索对话...",
+    "No conversations yet": "暂无对话",
+    "Model Selection": "模型选择",
+    "Reasoning Effort": "推理深度",
+    "Use AI Credits": "启用 AI 积分",
+    "Show more": "展开更多",
+    "Show less": "收起",
+    "Collapse": "折叠",
+    "Expand": "展开",
+    "Download": "下载",
+    "Upload": "上传",
+    "Attach": "附加",
+    "Mention": "引用",
+    "Commands": "指令",
+    "Preview": "预览",
+    "Logs": "日志",
+    "Output": "输出",
+    "Errors": "错误",
+    "Warnings": "警告",
+    "All": "全部",
+    "Active": "活跃",
+    "Completed": "已完成",
+    "Failed": "失败",
+    "Running": "运行中",
+    "Pending": "等待中",
+    "Sign in with Google": "使用 Google 登录",
 }
 
 
@@ -1806,8 +1858,19 @@ def _build_zh_i18n_js(enable: bool = True) -> str:
     const tr = (s) => {{
       if (!s) return null;
       const t = s.trim();
-      if (!t || !EXACT[t]) return null;
-      return s.replace(t, EXACT[t]);
+      if (!t) return null;
+      if (EXACT[t]) return s.replace(t, EXACT[t]);
+      let m = t.match(/^(\\d+)\\s*m(?:in|ins|inute|inutes)?\\s+ago$/i);
+      if (m) return s.replace(t, m[1] + ' 分钟前');
+      m = t.match(/^(\\d+)\\s*h(?:r|rs|our|ours)?\\s+ago$/i);
+      if (m) return s.replace(t, m[1] + ' 小时前');
+      m = t.match(/^(\\d+)\\s*d(?:ay|ays)?\\s+ago$/i);
+      if (m) return s.replace(t, m[1] + ' 天前');
+      m = t.match(/^Thought for (\\d+)s$/i);
+      if (m) return s.replace(t, '已思考 ' + m[1] + ' 秒');
+      m = t.match(/^(\\d+)\\s+files?\\s+changed$/i);
+      if (m) return s.replace(t, m[1] + ' 个文件变更');
+      return null;
     }};
     const applyNode = (n) => {{
       if (!n || !n.parentElement) return;
@@ -1941,6 +2004,85 @@ def _cdp_eval_on_pages(js: str, port: int = ZH_UI_CDP_PORT, timeout: float = 2.0
                 except Exception:
                     pass
     return {"ok": injected > 0, "injected": injected, "port": port}
+
+
+def archive_old_sessions_to_3tb(days: int = 30) -> dict:
+    """将 30 天前的非软链旧会话 brain 目录安全归档到 3TB，保持 M5 本地轻量秒开。"""
+    tb3_brain = detect_3tb_brain_dir(timeout_sec=1.5)
+    if not tb3_brain:
+        return {"ok": False, "error": "3TB 存储未在线，已中止归档以保护本地数据"}
+    vol_root = tb3_brain.parent.parent
+    archive_root = vol_root / "05-历史归档" / "agy-sessions-archive"
+    cutoff = time.time() - max(1, int(days)) * 86400
+
+    targets: List[Tuple[str, Path]] = [("main", HOME / ".gemini" / "antigravity" / "brain")]
+    if MULTI_DIR.is_dir():
+        for d in sorted(MULTI_DIR.iterdir(), key=lambda p: natural_sort_key(p.name)):
+            if d.is_dir():
+                targets.append((d.name, d / ".gemini" / "antigravity" / "brain"))
+
+    moved_count = 0
+    freed_bytes = 0
+    for acc_id, brain_dir in targets:
+        if not brain_dir.is_dir() or brain_dir.is_symlink():
+            continue
+        acc_dest = archive_root / acc_id
+        for item in brain_dir.iterdir():
+            if not item.is_dir() or item.is_symlink():
+                continue
+            try:
+                mt = item.stat().st_mtime
+                if mt >= cutoff:
+                    continue
+                dest_dir = acc_dest / item.name
+                if dest_dir.exists():
+                    continue
+                sz = sum(f.stat().st_size for f in item.rglob("*") if f.is_file())
+                acc_dest.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(item), str(dest_dir))
+                moved_count += 1
+                freed_bytes += sz
+            except Exception:
+                continue
+
+    return {
+        "ok": True,
+        "moved_count": moved_count,
+        "freed_mb": round(freed_bytes / (1024 * 1024), 1),
+        "dest": str(archive_root),
+    }
+
+
+def check_upstream_releases() -> dict:
+    """零限流并发探测反重力生态上游仓库最新 Release Tag。"""
+    repos = [
+        ("RMvdesi/obsidian-prism", "Obsidian Prism"),
+        ("jlcodes99/cockpit-tools", "Cockpit Tools"),
+        ("INK-Q/agy-fast", "agy-fast"),
+        ("Domush/antigravity-plugin-context-mode", "context-mode"),
+    ]
+
+    def _probe_one(repo_info: Tuple[str, str]) -> dict:
+        slug, name = repo_info
+        url = f"https://github.com/{slug}/releases/latest"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "AGY-Switch/6.4"})
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                final_url = resp.geturl()
+            tag = final_url.rstrip("/").split("/")[-1]
+            if tag in ("releases", "latest", ""):
+                tag = "暂无 Release"
+            return {"repo": slug, "name": name, "latest_tag": tag, "url": final_url}
+        except Exception:
+            return {"repo": slug, "name": name, "latest_tag": "不可达", "url": url}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        results = list(ex.map(_probe_one, repos))
+
+    return {
+        "checked_at": datetime.now().strftime("%H:%M:%S"),
+        "repos": results,
+    }
 
 
 def sync_handoff_to_3tb(content: str, filename: str = "HANDOFF_AUTO.md") -> Optional[str]:
@@ -3459,6 +3601,8 @@ def main():
     parser.add_argument("--cli-zh-ui", choices=["status", "on", "off", "apply"], help="查询、开关或立即应用 Antigravity 免改包简体中文")
     parser.add_argument("--cli-zh-ui-delayed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--cli-group-node", nargs=2, metavar=("GROUP", "NODE"), help="为指定家庭组绑定专属 Clash 节点（NODE 为空串则解绑）")
+    parser.add_argument("--cli-archive-old", nargs="?", const=30, type=int, metavar="DAYS", help="将超过指定天数的旧会话归档到 3TB")
+    parser.add_argument("--cli-check-upstream", action="store_true", help="并发检查反重力生态上游仓库最新版本")
     parser.add_argument("--cli-handoff", action="store_true", help="生成 HANDOFF_AUTO.md 并复制接力词")
     parser.add_argument("--cli-handoff-save", nargs=2, metavar=("TRANSCRIPT", "NOTE"), help="按指定日志与特别交代生成交接单")
     parser.add_argument("--cli-config", nargs=3, metavar=("WORKSPACE", "LIMIT_5H", "LIMIT_7D"), help="更新工作区与预警阈值")
@@ -3645,6 +3789,14 @@ def main():
         if args.cli_doctor:
             state = _read_state_snapshot()
             print(json.dumps(run_doctor(state), ensure_ascii=False))
+            return
+
+        if args.cli_check_upstream:
+            print(json.dumps(check_upstream_releases(), ensure_ascii=False))
+            return
+
+        if args.cli_archive_old is not None:
+            print(json.dumps(archive_old_sessions_to_3tb(days=args.cli_archive_old), ensure_ascii=False))
             return
 
         if args.cli_sync_assets:
