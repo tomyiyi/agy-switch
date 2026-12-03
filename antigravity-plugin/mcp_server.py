@@ -88,7 +88,7 @@ def handle_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return ok({
             "protocolVersion": proto,
             "capabilities": {"tools": {}, "resources": {}},
-            "serverInfo": {"name": "agy-switch-cockpit", "version": "7.1.0"},
+            "serverInfo": {"name": "agy-switch-cockpit", "version": "7.2.0"},
         })
 
     if method == "ping":

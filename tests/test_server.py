@@ -864,6 +864,23 @@ class TestAgySwitchEngine(unittest.TestCase):
         use_out = subprocess.check_output(["/usr/bin/python3", str(bin_dir / "agy-use")], text=True, timeout=10)
         self.assertIn("可用账号池", use_out)
 
+    def test_compute_family_group_pools_deduplicates_shared_quota(self):
+        accounts = [
+            {"id": "main", "family_group": "A", "has_gemini4": True, "logged_in": True, "email_mismatch": False,
+             "health": "ready", "running": False, "cockpit_quota": {"g4_neon_pct": 54, "updated_ts": 100}},
+            {"id": "2-dj", "family_group": "A", "has_gemini4": True, "logged_in": True, "email_mismatch": False,
+             "health": "ready", "running": False, "cockpit_quota": {"g4_neon_pct": 54, "updated_ts": 100}},
+            {"id": "5-tomyi", "family_group": "E", "has_gemini4": True, "logged_in": True, "email_mismatch": False,
+             "health": "ready", "running": True, "cockpit_quota": {"g4_neon_pct": 100, "updated_ts": 100}},
+        ]
+        pools = server.compute_family_group_pools(accounts)
+        self.assertEqual(len(pools), 2)
+        self.assertEqual(pools[0]["group"], "E")
+        self.assertFalse(pools[0]["is_shared_pool"])
+        self.assertEqual(pools[1]["group"], "A")
+        self.assertTrue(pools[1]["is_shared_pool"])
+        self.assertEqual(pools[1]["member_count"], 2)
+
     def test_pick_best_candidates_prefers_g4_over_flash_only(self):
         accounts = [
             {"id": "cur", "email": "cur@gmail.com", "family_group": "F", "solo_group": True, "logged_in": True,

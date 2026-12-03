@@ -203,6 +203,7 @@ struct StatusPayload: Decodable {
     let group_nodes: [String: String]?
     let workspace_groups: [String: String]?
     let sync_agy_cli: Bool?
+    let family_pools: [FamilyPoolInfo]?
     let tb3_online: Bool?
     let tb3_mount: String?
     let network: NetworkStatusInfo?
@@ -241,6 +242,22 @@ struct CacheAuditPayload: Decodable {
     let electron_cache_mb: Double
     let cleanable_mb: Double
     let top_items: [CacheAuditItem]
+}
+
+struct FamilyPoolInfo: Decodable, Identifiable {
+    var id: String { group }
+    let group: String
+    let has_gemini4: Bool
+    let g4_pct: Int?
+    let flash_pct: Int?
+    let reset_at: String
+    let reset_in_min: Int
+    let member_count: Int
+    let members: [String]
+    let primary_account_id: String
+    let has_running: Bool
+    let is_shared_pool: Bool
+    let needs_relogin_count: Int
 }
 
 struct DoctorCheck: Decodable, Identifiable {

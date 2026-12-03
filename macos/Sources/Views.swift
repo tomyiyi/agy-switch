@@ -405,6 +405,63 @@ struct DashboardView: View {
                     .frame(width: 380)
                 }
 
+                if let pools = store.status?.family_pools, !pools.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("独立家庭组真实额度池（去重）")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            let g4Pools = pools.filter { $0.has_gemini4 }
+                            Text("共 \(g4Pools.count) 个独立 G4 池")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(.secondary)
+                        }
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 8)], spacing: 8) {
+                            ForEach(pools) { pool in
+                                let pctText = pool.g4_pct != nil ? "G4 \(pool.g4_pct!)%" : (pool.flash_pct != nil ? "Flash \(pool.flash_pct!)%" : "未探测")
+                                let shareText = pool.is_shared_pool ? "共享·\(pool.member_count)号" : "独享"
+                                Button {
+                                    if !pool.has_running && pool.needs_relogin_count < pool.member_count {
+                                        store.switchTo(pool.primary_account_id)
+                                    }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack {
+                                            Text("\(pool.group)组")
+                                                .font(.system(size: 12, weight: .bold))
+                                            Text(shareText)
+                                                .font(.system(size: 10))
+                                                .foregroundColor(.secondary)
+                                            Spacer()
+                                            Text(pctText)
+                                                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                                .foregroundColor(pool.has_gemini4 ? DS.brandBlue : .secondary)
+                                        }
+                                        HStack {
+                                            Text(pool.has_running ? "● 运行中" : pool.primary_account_id)
+                                                .font(.system(size: 10))
+                                                .foregroundColor(pool.has_running ? DS.brandGreen : .secondary)
+                                                .lineLimit(1)
+                                            Spacer()
+                                            if !pool.reset_at.isEmpty {
+                                                Text("\(pool.reset_at) 复位")
+                                                    .font(.system(size: 9.5, design: .monospaced))
+                                                    .foregroundColor(.secondary)
+                                            }
+                                        }
+                                    }
+                                    .padding(9)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(DS.cardBg))
+                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(pool.has_running ? DS.brandGreen.opacity(0.6) : DS.border, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(store.isBusy)
+                            }
+                        }
+                    }
+                }
+
                 // 跨家庭组智能推荐池
                 HStack(alignment: .firstTextBaseline) {
                     Text("跨家庭组推荐接力池")

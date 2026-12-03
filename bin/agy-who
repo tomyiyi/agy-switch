@@ -49,6 +49,15 @@ def main() -> None:
     recs = st.get("recommended_ids") or []
     if recs:
         print(f"推荐满血接力    : {', '.join(recs[:3])}")
+    pools = [p for p in (st.get("family_pools") or []) if p.get("has_gemini4")]
+    if pools:
+        parts = []
+        for p in pools:
+            pct = f"{p['g4_pct']}%" if p.get("g4_pct") is not None else "?"
+            tag = "(共享)" if p.get("is_shared_pool") else ""
+            rst = f"/{p['reset_at']}复位" if p.get("reset_at") else ""
+            parts.append(f"{p['group']}组 {pct}{tag}{rst}")
+        print(f"独立 G4 池      : {' · '.join(parts)}")
 
 
 if __name__ == "__main__":

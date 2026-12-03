@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.1.0"
+APP_VERSION = "7.2.0"
 ZH_UI_CDP_PORT = 9229
 
 _raw_home = str(Path.home())
@@ -1433,6 +1433,64 @@ def pick_best_candidates(accounts: list, running_id: str, preferred_group: str =
         else:
             a["recommend_reason"] = "空闲可用"
     return eligible
+
+
+def compute_family_group_pools(accounts: list) -> list:
+    """按独立家庭组聚合去重，计算每个真实 G4/Flash 额度池的余量、复位时间与代表账号。"""
+    grouped: Dict[str, list] = {}
+    for a in accounts:
+        grp = (a.get("family_group") or "").strip().upper() or "独立"
+        grouped.setdefault(grp, []).append(a)
+
+    pools = []
+    for grp, grp_accs in grouped.items():
+        members = [a["id"] for a in grp_accs]
+        has_running = any(a.get("running") for a in grp_accs)
+        needs_relogin_count = sum(1 for a in grp_accs if a.get("email_mismatch"))
+        has_gemini4 = any(a.get("has_gemini4") for a in grp_accs)
+
+        cq_cands = []
+        for a in grp_accs:
+            cq = a.get("cockpit_quota") if isinstance(a.get("cockpit_quota"), dict) else None
+            if cq:
+                cq_cands.append((0 if not a.get("email_mismatch") else 1, -int(cq.get("updated_ts") or 0), cq))
+        cq_cands.sort(key=lambda x: (x[0], x[1]))
+        best_cq = cq_cands[0][2] if cq_cands else None
+
+        g4_pct = None
+        flash_pct = None
+        reset_at = ""
+        reset_in_min = 0
+        if best_cq:
+            g4_pct = best_cq.get("g4_neon_pct") if best_cq.get("g4_neon_pct") is not None else best_cq.get("g4_carbon_pct")
+            flash_pct = best_cq.get("g4_flash_pct")
+            reset_at = str(best_cq.get("g4_reset_at") or "")
+            reset_in_min = int(best_cq.get("g4_reset_in_min") or 0)
+
+        primary = next((a for a in grp_accs if a.get("running")), None)
+        if not primary:
+            primary = next(
+                (a for a in grp_accs if a.get("logged_in") and not a.get("email_mismatch") and a.get("health") != "cooldown"),
+                grp_accs[0],
+            )
+
+        pools.append({
+            "group": grp,
+            "has_gemini4": has_gemini4,
+            "g4_pct": g4_pct,
+            "flash_pct": flash_pct,
+            "reset_at": reset_at,
+            "reset_in_min": reset_in_min,
+            "member_count": len(grp_accs),
+            "members": members,
+            "primary_account_id": primary["id"],
+            "has_running": has_running,
+            "is_shared_pool": len(grp_accs) > 1,
+            "needs_relogin_count": needs_relogin_count,
+        })
+
+    pools.sort(key=lambda p: (not p["has_gemini4"], -(p["g4_pct"] if p["g4_pct"] is not None else -1), p["group"]))
+    return pools
 
 
 
@@ -4308,6 +4366,7 @@ def main():
                 "workspace_groups": state.get("workspace_groups") or {},
                 "sync_agy_cli": bool(state.get("sync_agy_cli", True)),
                 "risk_posture": audit_antigravity_risk_posture(state),
+                "family_pools": compute_family_group_pools(accounts),
                 "tb3_online": bool(tb3_dir),
                 "tb3_mount": str(tb3_dir or ""),
                 "network": cached_net,
