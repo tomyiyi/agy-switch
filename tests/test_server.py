@@ -723,6 +723,74 @@ class TestAgySwitchEngine(unittest.TestCase):
         ranked = server.pick_best_candidates(accounts, "cur")
         self.assertEqual([a["id"] for a in ranked], ["7-tomyi0702"])
 
+    def test_pick_best_candidates_prefers_g4_over_flash_only(self):
+        accounts = [
+            {"id": "cur", "email": "cur@gmail.com", "family_group": "F", "solo_group": True, "logged_in": True,
+             "health": "ready", "app_exists": True, "running": True, "flagged": False, "email_mismatch": False,
+             "has_gemini4": True, "model_tier": "g4_neon", "turns_5h": 1, "turns_7d": 1, "latest_mtime": 1.0},
+            {"id": "6-tomyi0705", "email": "tomyi0705@gmail.com", "family_group": "D", "solo_group": True, "logged_in": True,
+             "health": "ready", "app_exists": True, "running": False, "flagged": False, "email_mismatch": False,
+             "has_gemini4": False, "model_tier": "g38", "turns_5h": 0, "turns_7d": 0, "latest_mtime": 0.0,
+             "cockpit_quota": {"g4_flash_pct": 100}},
+            {"id": "2-djgarbage", "email": "djgarbage@gmail.com", "family_group": "A", "solo_group": False, "logged_in": True,
+             "health": "ready", "app_exists": True, "running": False, "flagged": False, "email_mismatch": False,
+             "has_gemini4": True, "model_tier": "g4_neon", "turns_5h": 0, "turns_7d": 0, "latest_mtime": 0.0,
+             "cockpit_quota": {"g4_neon_pct": 100}},
+        ]
+        ranked = server.pick_best_candidates(accounts, "cur")
+        self.assertEqual([a["id"] for a in ranked], ["2-djgarbage", "6-tomyi0705"])
+
+    def test_auto_clear_stale_cooldown_when_cockpit_recovered(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            multi = root / ".antigravity_multi_instances"
+            acc_dir = multi / "5-tomyi0703"
+            (acc_dir / ".gemini").mkdir(parents=True)
+            (acc_dir / "data").mkdir(parents=True)
+            (acc_dir / "data" / "app_storage.json").write_text(
+                json.dumps({"agy.onboarding.lastLoginUsername": "tomyi0703@gmail.com"}),
+                encoding="utf-8",
+            )
+            cdir = root / ".cockpit_tools" / "cache" / "quota_api_v1_desktop" / "authorized"
+            cdir.mkdir(parents=True)
+            now_ts = time.time()
+            (cdir / "5.json").write_text(json.dumps({
+                "email": "tomyi0703@gmail.com",
+                "updatedAt": int(now_ts * 1000),
+                "payload": {"models": {"gemini-4-neon-high": {"quotaInfo": {"remainingFraction": 1.0}}}},
+            }), encoding="utf-8")
+            state = {"cooldowns": {"5-tomyi0703": now_ts + 3600}, "notes": {}, "calibrations": {}}
+            with mock.patch.object(server, "HOME", root), \
+                 mock.patch.object(server, "MULTI_DIR", multi), \
+                 mock.patch.object(server, "APP_DIR", root / "apps"), \
+                 mock.patch.object(server, "detect_running_instance", return_value=("", 0)):
+                accounts, _, _, _ = server.list_accounts(state)
+                acc5 = next(a for a in accounts if a["id"] == "5-tomyi0703")
+                self.assertEqual(acc5["health"], "ready")
+                self.assertEqual(acc5["cooldown_remaining_min"], 0)
+                self.assertNotIn("5-tomyi0703", state["cooldowns"])
+
+                # Older Cockpit snapshot should NOT clear cooldown
+                (cdir / "5.json").write_text(json.dumps({
+                    "email": "tomyi0703@gmail.com",
+                    "updatedAt": int((now_ts - 5 * 3600) * 1000),
+                    "payload": {"models": {"gemini-4-neon-high": {"quotaInfo": {"remainingFraction": 1.0}}}},
+                }), encoding="utf-8")
+                state2 = {"cooldowns": {"5-tomyi0703": now_ts + 3600}, "notes": {}, "calibrations": {}}
+                accounts2, _, _, _ = server.list_accounts(state2)
+                acc5_old = next(a for a in accounts2 if a["id"] == "5-tomyi0703")
+                self.assertEqual(acc5_old["health"], "cooldown")
+                self.assertIn("5-tomyi0703", state2["cooldowns"])
+
+    def test_pick_primary_clash_group_skips_direct_and_picks_proxy_selector(self):
+        proxies = {
+            "GLOBAL": {"type": "Selector", "all": ["DIRECT", "🚀 节点选择"]},
+            "🎯 Direct": {"type": "Selector", "all": ["DIRECT"]},
+            "🛑 Block": {"type": "Selector", "all": ["REJECT", "DIRECT"]},
+            "🚀 节点选择": {"type": "Selector", "all": ["美国 B17 IPv6双栈 Gemini", "美国"]},
+        }
+        self.assertEqual(server._pick_primary_clash_group(proxies), "🚀 节点选择")
+
 
 if __name__ == "__main__":
     unittest.main()

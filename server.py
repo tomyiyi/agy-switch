@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "6.4.1"
+APP_VERSION = "6.5.0"
 ZH_UI_CDP_PORT = 9229
 
 _raw_home = str(Path.home())
@@ -1354,6 +1354,7 @@ def _load_cockpit_quota_cache() -> Dict[str, dict]:
             if prev is None or ts_ms >= prev.get("_ts", 0):
                 result[email] = {
                     "_ts": ts_ms,
+                    "updated_ts": int(ts_ms / 1000) if ts_ms > 0 else 0,
                     "updated_at": updated_at,
                     "g4_neon_pct": g4_neon,
                     "g4_carbon_pct": g4_carbon,
@@ -1397,10 +1398,16 @@ def pick_best_candidates(accounts: list, running_id: str) -> list:
         g4_pct = cq.get("g4_neon_pct") if cq else None
         if g4_pct is None and cq:
             g4_pct = cq.get("g4_carbon_pct")
-        # 若同步了 Cockpit 缓存：残血 G4 (<=15%) 自动靠后，满血 G4 靠前；未同步时保持原有纯本地轮数排序
-        low_g4 = 1 if (g4_pct is not None and g4_pct <= 15) else 0
+        if g4_pct is not None and g4_pct <= 15:
+            tier_rank = 3
+        elif not a.get("has_gemini4", True) or a.get("model_tier") == "g38":
+            tier_rank = 2
+        elif a.get("model_tier") == "unknown":
+            tier_rank = 1
+        else:
+            tier_rank = 0
         g4_rank = -(g4_pct if g4_pct is not None else 50)
-        return (same_grp, low_g4, not_solo, g4_rank, a["turns_5h"], a["turns_7d"], a["latest_mtime"])
+        return (same_grp, tier_rank, not_solo, g4_rank, a["turns_5h"], a["turns_7d"], a["latest_mtime"])
 
     eligible.sort(key=sort_key)
     for idx, a in enumerate(eligible):
@@ -1488,6 +1495,15 @@ def list_accounts(state: dict):
         cd_until = float(cooldowns.get(acc_id, 0) or 0)
         in_cooldown = cd_until > now
         remaining_min = int((cd_until - now) / 60) + 1 if in_cooldown else 0
+        cq = cockpit_map.get(real_email.strip().lower()) if real_email else None
+        if in_cooldown and cq and running_id != acc_id:
+            cq_g4 = cq.get("g4_neon_pct") if cq.get("g4_neon_pct") is not None else cq.get("g4_carbon_pct")
+            cq_ts = float(cq.get("updated_ts") or 0)
+            cd_start = cd_until - 5 * 3600
+            if cq_g4 is not None and cq_g4 >= 90 and cq_ts > cd_start + 60:
+                in_cooldown = False
+                remaining_min = 0
+                cooldowns.pop(acc_id, None)
 
         if acc_id == "main":
             tok = HOME / ".gemini" / "jetski-standalone-oauth-token"
@@ -1549,7 +1565,6 @@ def list_accounts(state: dict):
 
         pace_5h, pace_5h_label = compute_quota_pace(remain_5h_pct, metrics["reset_5h_min"], 300) if logged_in else ("idle", "未登录")
         model_info = _detect_account_model_tier(acc_id, manual_tier=str(manual_tiers.get(acc_id, "")), note=notes.get(acc_id, ""))
-        cq = cockpit_map.get(real_email.strip().lower()) if real_email else None
         if cq and model_info["model_tier_source"] != "manual":
             if cq.get("g4_neon_pct") is not None:
                 model_info["model_tier"] = "g4_neon"
@@ -2611,17 +2626,29 @@ def _clash_request(sock_path: str, method: str, path: str, body: Optional[dict] 
 
 
 def _pick_primary_clash_group(proxies: dict) -> Optional[str]:
-    """优先匹配 AI / Gemini / 自动选择代理组（兼容不同 emoji 或命名）。"""
-    keywords = ("gemini", "ai", "自动", "select", "proxy")
+    """优先匹配 AI / Gemini / 节点选择 代理组（自动跳过 Direct/Block/Reject 等功能组）。"""
+    skip_tokens = ("direct", "block", "reject", "直连", "拦截", "广告", "漏网")
+    keywords = ("gemini", "ai", "节点", "选择", "手动", "自动", "select", "proxy")
     selectors = [
         (name, info)
         for name, info in proxies.items()
         if isinstance(info, dict) and info.get("type") in ("Selector", "URLTest") and name != "GLOBAL"
     ]
+    eligible = []
+    for name, info in selectors:
+        low = name.lower()
+        if any(tok in low for tok in skip_tokens):
+            continue
+        valid_cands = [n for n in (info.get("all") or []) if not _is_blocked_node_name(str(n))]
+        if valid_cands:
+            eligible.append((name, len(valid_cands)))
     for kw in keywords:
-        for name, _ in selectors:
+        for name, _ in eligible:
             if kw in name.lower():
                 return name
+    if eligible:
+        eligible.sort(key=lambda x: x[1], reverse=True)
+        return eligible[0][0]
     return selectors[0][0] if selectors else None
 
 
@@ -3818,7 +3845,17 @@ def main():
         if args.cli_status:
             state = _read_state_snapshot()
             ws = state.get("workspace", DEFAULT_WORKSPACE)
+            before_cd = set((state.get("cooldowns") or {}).keys())
             accounts, sessions, running_id, recommended_ids = list_accounts(state)
+            cleared_cd = before_cd - set((state.get("cooldowns") or {}).keys())
+            if cleared_cd:
+                with state_lock(shared=False):
+                    st_disk = load_state()
+                    cd_disk = st_disk.get("cooldowns") or {}
+                    for cid in cleared_cd:
+                        cd_disk.pop(cid, None)
+                    st_disk["cooldowns"] = cd_disk
+                    save_state(st_disk)
             hf_path = Path(ws) / "HANDOFF_AUTO.md"
             hf_preview = ""
             hf_updated = ""

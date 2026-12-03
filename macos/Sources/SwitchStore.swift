@@ -38,6 +38,10 @@ final class SwitchStore: ObservableObject {
     private var lastAlertTime: Date = .distantPast
     private var prevLowG4Accounts: Set<String> = []
     private var pollTimer: Timer?
+    private var pollTickCount: Int = 0
+    private var lastContextAlertConvId: String = ""
+    private var lastContextAlertTime: Date = .distantPast
+    private var lastZhAppliedRunId: String = ""
 
     private var pythonPath: String {
         FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") ? "/usr/bin/python3" : "/usr/bin/env"
@@ -59,8 +63,13 @@ final class SwitchStore: ObservableObject {
         probeNetwork(showFeedback: false)
         refreshAnalytics(showFeedback: false)
         pollTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            self?.refresh(showFeedback: false)
-            self?.refreshGemini(showFeedback: false)
+            guard let self = self else { return }
+            self.pollTickCount += 1
+            self.refresh(showFeedback: false)
+            self.refreshGemini(showFeedback: false)
+            if self.pollTickCount % 3 == 0 {
+                self.refreshAnalytics(showFeedback: false)
+            }
         }
     }
 
@@ -87,21 +96,114 @@ final class SwitchStore: ObservableObject {
     }
 
     private func checkLowQuotaNotification(_ decoded: StatusPayload) {
-        guard let active = decoded.accounts.first(where: { $0.running }), active.calibrated else { return }
+        guard let active = decoded.accounts.first(where: { $0.running }) else { return }
         let threshold = lowQuotaThreshold
-        let low = active.remain_5h_pct <= threshold || active.remain_7d_pct <= threshold
-        guard low else { return }
+        let cqPct = active.cockpit_quota?.g4_neon_pct ?? active.cockpit_quota?.g4_carbon_pct
+        let pct: Int
+        if let realPct = cqPct {
+            pct = realPct
+        } else if active.calibrated {
+            pct = min(active.remain_5h_pct, active.remain_7d_pct)
+        } else {
+            return
+        }
+        guard pct <= threshold else { return }
         let now = Date()
         if lastAlertedAccount == active.id && now.timeIntervalSince(lastAlertTime) < 1800 {
             return
         }
         lastAlertedAccount = active.id
         lastAlertTime = now
-        let pct = min(active.remain_5h_pct, active.remain_7d_pct)
+        let nextId = decoded.recommended_ids?.first ?? ""
+        let nextLabel = decoded.accounts.first(where: { $0.id == nextId })?.label ?? nextId
+        let msg = nextLabel.isEmpty
+            ? "当前账号 \(active.label) 的 G4 余量仅剩 \(pct)%（≤\(threshold)%），建议尽快切号接力！"
+            : "当前账号 \(active.label) 的 G4 余量仅剩 \(pct)%（≤\(threshold)%），推荐一键切到 \(nextLabel) 接力！"
         sendSafeNotification(
-            message: "当前账号 \(active.label) 校准余量仅剩 \(pct)%（≤\(threshold)%），建议一键跨家庭组接力！",
+            message: msg,
             title: "AGY Switch · 低余量预警"
         )
+    }
+
+    private func checkHighContextNotification(_ decoded: AnalyticsPayload) {
+        guard let ac = decoded.active_context, !ac.conv_id.isEmpty, ac.vialPct >= 65.0 else { return }
+        let now = Date()
+        if lastContextAlertConvId == ac.conv_id && now.timeIntervalSince(lastContextAlertTime) < 1800 {
+            return
+        }
+        lastContextAlertConvId = ac.conv_id
+        lastContextAlertTime = now
+        sendSafeNotification(
+            message: "当前对话上下文已达 \(Int(ac.vialPct.rounded()))%（\(ac.vialTotal / 1000)K / \(ac.vialMax / 1000)K），建议尽快执行 /compact 或新建对话，避免冷唤醒多扣额度！",
+            title: "AGY Switch · 上下文瘦身提醒"
+        )
+    }
+
+    private func runBackgroundAutomationIfDue(_ decoded: StatusPayload) {
+        // 1. 简体中文 UI 自动守护：切到新运行实例时静默补注入一次
+        if decoded.zh_ui_enabled == true, !decoded.running_id.isEmpty, lastZhAppliedRunId != decoded.running_id {
+            lastZhAppliedRunId = decoded.running_id
+            netQueue.async { [weak self] in
+                _ = self?.runCLISync(["--cli-zh-ui", "apply"])
+            }
+        }
+
+        let nowTs = Date().timeIntervalSince1970
+
+        // 2. 3TB 30 天前旧会话自动归档（每 24 小时一次，仅在 3TB 在线且有归档时提醒）
+        if decoded.tb3_online == true {
+            let lastArch = UserDefaults.standard.double(forKey: "agy_last_auto_archive_ts")
+            if nowTs - lastArch >= 86400 {
+                UserDefaults.standard.set(nowTs, forKey: "agy_last_auto_archive_ts")
+                netQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    let res = self.runCLISync(["--cli-archive-old", "30"])
+                    if res.exitCode == 0,
+                       let data = res.data,
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let cnt = obj["moved_count"] as? Int, cnt > 0 {
+                        let mb = obj["freed_mb"] as? Double ?? 0.0
+                        self.sendSafeNotification(
+                            message: "已自动归档 \(cnt) 个 30 天前旧会话到 3TB（释放 \(String(format: "%.1f", mb)) MB）",
+                            title: "AGY Switch · 自动归档"
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. 上游生态版本雷达（每 24 小时一次，仅在发现新版本 tag 时通知）
+        let lastUp = UserDefaults.standard.double(forKey: "agy_last_auto_upstream_ts")
+        if nowTs - lastUp >= 86400 {
+            UserDefaults.standard.set(nowTs, forKey: "agy_last_auto_upstream_ts")
+            netQueue.async { [weak self] in
+                guard let self = self else { return }
+                let res = self.runCLISync(["--cli-check-upstream"])
+                guard res.exitCode == 0,
+                      let data = res.data,
+                      let decodedUp = try? JSONDecoder().decode(UpstreamPayload.self, from: data) else {
+                    return
+                }
+                var seen = UserDefaults.standard.dictionary(forKey: "agy_seen_upstream_tags") as? [String: String] ?? [:]
+                var updatedNames: [String] = []
+                for repo in decodedUp.repos where !repo.latest_tag.isEmpty {
+                    if let prev = seen[repo.repo], !prev.isEmpty, prev != repo.latest_tag {
+                        updatedNames.append("\(repo.name) \(repo.latest_tag)")
+                    }
+                    seen[repo.repo] = repo.latest_tag
+                }
+                UserDefaults.standard.set(seen, forKey: "agy_seen_upstream_tags")
+                DispatchQueue.main.async {
+                    self.upstreamRepos = decodedUp.repos
+                }
+                if !updatedNames.isEmpty {
+                    self.sendSafeNotification(
+                        message: "检测到上游新版本：\(updatedNames.joined(separator: "、"))",
+                        title: "AGY Switch · 上游更新提醒"
+                    )
+                }
+            }
+        }
     }
 
     private func checkFullRecoveryNotification(_ decoded: StatusPayload) {
@@ -276,6 +378,7 @@ final class SwitchStore: ObservableObject {
                 self.isRefreshing = false
                 self.checkLowQuotaNotification(decoded)
                 self.checkFullRecoveryNotification(decoded)
+                self.runBackgroundAutomationIfDue(decoded)
                 if showFeedback {
                     self.showToast("已刷新（\(nowStr)）· 当前：\(decoded.running_id.isEmpty ? "未运行" : decoded.running_id)", kind: .success)
                 }
@@ -681,6 +784,7 @@ final class SwitchStore: ObservableObject {
             DispatchQueue.main.async {
                 self.analytics = decoded
                 self.isLoadingAnalytics = false
+                self.checkHighContextNotification(decoded)
                 if showFeedback {
                     self.showToast("用量看板已刷新（耗时 \(decoded.elapsed_ms)ms）", kind: .success)
                 }
