@@ -1,0 +1,55 @@
+#!/usr/bin/python3
+"""agy-who: 查看当前终端 agy CLI 凭证作用域、桌面端运行账号、代理节点与推荐接力号。"""
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SERVER_PY = REPO_ROOT / "server.py"
+
+
+def _read_cli_scope(home_dir: Path) -> str:
+    env_file = home_dir / ".agy-switch" / "agy_cli_env.sh"
+    if env_file.is_file():
+        txt = env_file.read_text(encoding="utf-8", errors="ignore")
+        m = re.search(r'ANTIGRAVITY_CREDENTIAL_SCOPE="([^"]+)"', txt)
+        if m:
+            return m.group(1).strip()
+    return "main"
+
+
+def main() -> None:
+    raw_home = str(Path.home())
+    real_home = Path(raw_home.split("/.antigravity_multi_instances/")[0]) if "/.antigravity_multi_instances/" in raw_home else Path(raw_home)
+    cli_scope = _read_cli_scope(real_home)
+
+    out = subprocess.check_output(["/usr/bin/python3", str(SERVER_PY), "--cli-status"], text=True)
+    st = json.loads(out)
+    accounts = st.get("accounts") or []
+    cli_acc = next((a for a in accounts if a["id"] == cli_scope), None)
+    run_id = st.get("running_id") or "未运行"
+    clash = st.get("clash") or {}
+    net = st.get("network") or {}
+
+    if cli_acc:
+        cq = cli_acc.get("cockpit_quota") or {}
+        rst = f" · {cq['g4_reset_at']} 复位" if cq.get("g4_reset_at") else ""
+        grp = f"{cli_acc['family_group']}组" if cli_acc.get("family_group") else "独立"
+        print(f"终端 agy 作用域 : {cli_acc['id']} ({cli_acc.get('email') or '未绑定邮箱'}) [{grp}] · {cli_acc.get('model_badge', '')}{rst}")
+    else:
+        print(f"终端 agy 作用域 : {cli_scope}")
+
+    print(f"桌面端运行中    : {run_id}")
+    node_str = clash.get("active_node") or "未连接"
+    ip_lbl = f" · {net.get('country', '')} {net.get('ip_type_label', '')}".strip() if net else ""
+    print(f"当前代理节点    : {node_str}{(' (' + ip_lbl + ')') if ip_lbl else ''}")
+    recs = st.get("recommended_ids") or []
+    if recs:
+        print(f"推荐满血接力    : {', '.join(recs[:3])}")
+
+
+if __name__ == "__main__":
+    main()

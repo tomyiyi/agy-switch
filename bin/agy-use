@@ -1,0 +1,93 @@
+#!/usr/bin/python3
+"""agy-use: 纯本地文件作用域切换终端 agy CLI 账号（不覆写 Keychain、不重启桌面端）。"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+import server  # type: ignore
+
+
+def _print_pool(accounts: list, recs: list) -> None:
+    print("可用账号池：")
+    for a in accounts:
+        grp = f"{a['family_group']}组" if a.get("family_group") else "独立"
+        tag = "需重登" if a.get("email_mismatch") else (a.get("recommend_reason") or a.get("health"))
+        mark = "*" if a.get("running") else " "
+        print(f" {mark} {a['id']:<14} [{grp}] {a.get('model_badge', ''):<14} {tag}")
+    print("\n用法：agy-use auto | agy-use 5 | agy-use main [--no-clash] [--force]")
+    if recs:
+        print(f"当前推荐首位：agy-use {recs[0]}")
+
+
+def _resolve_target(query: str, accounts: list, recs: list):
+    q = query.strip().lower()
+    if q == "auto":
+        if not recs:
+            return None, "当前没有可用的满血推荐账号"
+        return next((a for a in accounts if a["id"] == recs[0]), None), ""
+    exact = [a for a in accounts if a["id"].lower() == q]
+    if exact:
+        return exact[0], ""
+    prefix = [a for a in accounts if a["id"].lower().startswith(q + "-") or a["id"].lower().startswith(q)]
+    if len(prefix) == 1:
+        return prefix[0], ""
+    sub = [a for a in accounts if q in a["id"].lower() or q in (a.get("email") or "").lower()]
+    if len(sub) == 1:
+        return sub[0], ""
+    if len(prefix) > 1 or len(sub) > 1:
+        cands = [a["id"] for a in (prefix or sub)]
+        return None, f"匹配到多个账号：{', '.join(cands)}，请再输入具体一点"
+    return None, f"未找到匹配「{query}」的账号"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="agy-use", description="切换终端 agy CLI 凭证作用域")
+    parser.add_argument("target", nargs="?", default="", help="账号 ID/前缀（如 5、main）或 auto")
+    parser.add_argument("--no-clash", action="store_true", help="仅切凭证作用域，不联动切换 Clash 节点")
+    parser.add_argument("--force", action="store_true", help="忽略需重登/未登录保护强制切换")
+    args = parser.parse_args()
+
+    state = server._read_state_snapshot()
+    accounts, _, _, recs = server.list_accounts(state)
+
+    if not args.target:
+        _print_pool(accounts, recs)
+        return
+
+    target, err = _resolve_target(args.target, accounts, recs)
+    if not target:
+        print(f"错误：{err}", file=sys.stderr)
+        sys.exit(1)
+
+    if not args.force:
+        if not target.get("logged_in"):
+            print(f"已拦截：{target['id']} 尚未登录（加 --force 可强制绑定）", file=sys.stderr)
+            sys.exit(1)
+        if target.get("email_mismatch"):
+            print(f"已拦截：{target['id']} 处于「需重登」串号状态（{target.get('mismatch_hint', '')}）", file=sys.stderr)
+            sys.exit(1)
+
+    server.sync_agy_cli_scope(target["id"])
+    clash_msg = ""
+    if not args.no_clash:
+        grp = (target.get("family_group") or "").strip().upper()
+        bound_node = str((state.get("group_nodes") or {}).get(grp) or "").strip()
+        if bound_node:
+            try:
+                res = server.switch_clash_node(node=bound_node, group="")
+                if res.get("ok"):
+                    clash_msg = f" · Clash 已切到 {bound_node}"
+            except Exception:
+                pass
+
+    print(f"已切换终端 agy 作用域 -> {target['id']} ({target.get('email') or '未绑定'}) · {target.get('model_badge', '')}{clash_msg}")
+
+
+if __name__ == "__main__":
+    main()

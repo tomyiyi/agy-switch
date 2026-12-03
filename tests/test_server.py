@@ -856,6 +856,14 @@ class TestAgySwitchEngine(unittest.TestCase):
                 cmap = server._load_cockpit_quota_cache()
                 self.assertGreaterEqual(cmap["age@gmail.com"]["updated_age_min"], 4)
 
+    def test_agy_who_and_agy_use_cli_scripts(self):
+        import subprocess
+        bin_dir = Path("/Users/tom/Desktop/workspace/agy-switch/bin")
+        who_out = subprocess.check_output(["/usr/bin/python3", str(bin_dir / "agy-who")], text=True, timeout=10)
+        self.assertIn("终端 agy 作用域", who_out)
+        use_out = subprocess.check_output(["/usr/bin/python3", str(bin_dir / "agy-use")], text=True, timeout=10)
+        self.assertIn("可用账号池", use_out)
+
     def test_pick_best_candidates_prefers_g4_over_flash_only(self):
         accounts = [
             {"id": "cur", "email": "cur@gmail.com", "family_group": "F", "solo_group": True, "logged_in": True,
