@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "6.4.0"
+APP_VERSION = "6.4.1"
 ZH_UI_CDP_PORT = 9229
 
 _raw_home = str(Path.home())
@@ -1386,6 +1386,7 @@ def pick_best_candidates(accounts: list, running_id: str) -> list:
         and a["app_exists"]
         and not a["running"]
         and not a["flagged"]
+        and not a.get("email_mismatch", False)
         and not (active_email and (a.get("email") or "").strip().lower() == active_email)
     ]
 
@@ -1529,11 +1530,19 @@ def list_accounts(state: dict):
         grp = meta["family_group"]
         is_solo = bool(meta["explicit_solo"] or (grp and group_counts.get(grp, 0) == 1))
 
+        email_mismatch = False
+        mismatch_hint = ""
+        if acc_id != "main" and logged_in and real_email:
+            id_hint = acc_id.split("-", 1)[-1].lower()
+            if len(id_hint) >= 4 and id_hint not in real_email.lower():
+                email_mismatch = True
+                mismatch_hint = f"误绑 {real_email.split('@')[0]}，需退出重登 {id_hint}"
+
         if not logged_in:
             health = "unverified"
         elif in_cooldown:
             health = "cooldown"
-        elif meta["flagged"] or remain_5h_pct <= 20 or remain_7d_pct <= 20:
+        elif meta["flagged"] or email_mismatch or remain_5h_pct <= 20 or remain_7d_pct <= 20:
             health = "warning"
         else:
             health = "ready"
@@ -1568,6 +1577,8 @@ def list_accounts(state: dict):
             "solo_group": is_solo,
             "explicit_solo": meta["explicit_solo"],
             "flagged": meta["flagged"],
+            "email_mismatch": email_mismatch,
+            "mismatch_hint": mismatch_hint,
             "clean_note": meta["clean_note"],
             "recommend_reason": "",
             "logged_in": logged_in,

@@ -153,10 +153,10 @@ struct CockpitStyleAccountCard: View {
         let isSameGroupAsActive = !acc.running && fam.groupKey != "未分组" && fam.groupKey == activeGroupKey
         let badgeColor: Color = acc.running
             ? DS.brandBlue
-            : (!acc.logged_in ? DS.brandOrange : (acc.health == "cooldown" ? DS.brandRed : (fam.isFlagged ? DS.brandOrange : DS.brandGreen)))
+            : (!acc.logged_in || acc.isEmailMismatch ? DS.brandOrange : (acc.health == "cooldown" ? DS.brandRed : (fam.isFlagged ? DS.brandOrange : DS.brandGreen)))
         let badgeText: String? = acc.running
             ? "当前运行"
-            : (!acc.logged_in ? "待登录" : (acc.health == "cooldown" ? "冷却 \(acc.cooldown_remaining_min)m" : (fam.isFlagged ? "待验证" : nil)))
+            : (!acc.logged_in ? "待登录" : (acc.isEmailMismatch ? "需重登" : (acc.health == "cooldown" ? "冷却 \(acc.cooldown_remaining_min)m" : (fam.isFlagged ? "待验证" : nil))))
         let sub5h = !acc.logged_in
             ? "需先登录"
             : (acc.reset_5h_min > 0 ? "\(acc.reset_5h_min / 60)h\(acc.reset_5h_min % 60)m 后重置" : "空闲满血")
@@ -208,9 +208,15 @@ struct CockpitStyleAccountCard: View {
                 }
             }
 
-            // 次行：等宽邮箱 + Gemini 4 紫点微标
+            // 次行：等宽邮箱 + Gemini 4 紫点微标（串号时醒目提示）
             HStack(spacing: 6) {
-                if !acc.displayEmail.isEmpty {
+                if acc.isEmailMismatch {
+                    Label(acc.displayMismatchHint.isEmpty ? "绑定邮箱错位，需重登" : acc.displayMismatchHint, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(DS.brandOrange)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else if !acc.displayEmail.isEmpty {
                     Text(acc.displayEmail)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundColor(.secondary)
@@ -372,10 +378,10 @@ struct CockpitStyleAccountCard: View {
 
                 Spacer()
 
-                Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : "切换")) {
+                Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : (acc.isEmailMismatch ? "去重登" : "切换"))) {
                     onSwitch()
                 }
-                .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: isTopRecommended ? DS.brandGreen : DS.brandBlue))
+                .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: acc.isEmailMismatch ? DS.brandOrange : (isTopRecommended ? DS.brandGreen : DS.brandBlue)))
                 .fixedSize(horizontal: true, vertical: false)
                 .disabled(acc.running || !acc.app_exists || isBusy)
             }
@@ -394,9 +400,11 @@ struct CockpitStyleAccountCard: View {
                         ? DS.brandBlue
                         : (acc.running
                             ? DS.brandBlue.opacity(0.75)
-                            : (isTopRecommended
-                                ? DS.brandGreen.opacity(0.55)
-                                : (isHovered ? Color.primary.opacity(0.18) : DS.border))),
+                            : (acc.isEmailMismatch
+                                ? DS.brandOrange.opacity(0.45)
+                                : (isTopRecommended
+                                    ? DS.brandGreen.opacity(0.55)
+                                    : (isHovered ? Color.primary.opacity(0.18) : DS.border)))),
                     lineWidth: (isSelected || acc.running) ? 1.6 : 1
                 )
         )
@@ -482,7 +490,12 @@ struct CompactMiniAccountCard: View {
                 }
             }
             HStack(spacing: 6) {
-                if !acc.logged_in && !acc.duplicateTarget.isEmpty {
+                if acc.isEmailMismatch {
+                    Text("需重登")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(DS.brandOrange)
+                        .lineLimit(1)
+                } else if !acc.logged_in && !acc.duplicateTarget.isEmpty {
                     Text("与 \(acc.duplicateTarget) 撞车")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(DS.brandOrange)
@@ -499,7 +512,7 @@ struct CompactMiniAccountCard: View {
                     }
                 }
                 Spacer()
-                Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : "切换")) { onSwitch() }
+                Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : (acc.isEmailMismatch ? "去重登" : "切换"))) { onSwitch() }
                     .buttonStyle(PrimaryPillButtonStyle(compact: true))
                     .disabled(acc.running || !acc.app_exists || isBusy)
             }

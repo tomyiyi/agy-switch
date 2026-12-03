@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "6.4.0"
+let APP_VERSION = "6.4.1"
 
 enum ToastKind {
     case info, success, warning, error
@@ -27,6 +27,8 @@ struct AccountInfo: Decodable, Identifiable {
     let solo_group: Bool?
     let explicit_solo: Bool?
     let flagged: Bool?
+    let email_mismatch: Bool?
+    let mismatch_hint: String?
     let clean_note: String?
     let recommend_reason: String?
     let logged_in: Bool
@@ -60,6 +62,8 @@ struct AccountInfo: Decodable, Identifiable {
     var isSoloGroup: Bool { solo_group ?? false }
     var isExplicitSolo: Bool { explicit_solo ?? false }
     var isFlagged: Bool { flagged ?? false }
+    var isEmailMismatch: Bool { email_mismatch ?? false }
+    var displayMismatchHint: String { mismatch_hint ?? "" }
     var displayCleanNote: String { clean_note ?? note }
     var recommendTag: String { recommend_reason ?? "" }
     var displayEmail: String { (email ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }

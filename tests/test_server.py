@@ -708,6 +708,21 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertIn("分钟前", js)
         self.assertIn("Orchestrator Settings", js)
 
+    def test_pick_best_candidates_skips_email_mismatch(self):
+        accounts = [
+            {"id": "cur", "email": "cur@gmail.com", "family_group": "E", "solo_group": True, "logged_in": True,
+             "health": "ready", "app_exists": True, "running": True, "flagged": False, "email_mismatch": False,
+             "turns_5h": 1, "turns_7d": 1, "latest_mtime": 1.0},
+            {"id": "8-tomyi0701", "email": "rewihbhsuh289@gmail.com", "family_group": "B", "solo_group": False, "logged_in": True,
+             "health": "warning", "app_exists": True, "running": False, "flagged": False, "email_mismatch": True,
+             "turns_5h": 0, "turns_7d": 0, "latest_mtime": 0.0},
+            {"id": "7-tomyi0702", "email": "tomyi0702@gmail.com", "family_group": "F", "solo_group": True, "logged_in": True,
+             "health": "ready", "app_exists": True, "running": False, "flagged": False, "email_mismatch": False,
+             "turns_5h": 0, "turns_7d": 0, "latest_mtime": 0.0},
+        ]
+        ranked = server.pick_best_candidates(accounts, "cur")
+        self.assertEqual([a["id"] for a in ranked], ["7-tomyi0702"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -589,9 +589,9 @@ struct AccountsView: View {
         let topRecId = store.topRecommendedAccount?.id
         let filtered = all.filter { acc in
             let matchFilter = (filter == "all")
-                || (filter == "ready" && acc.logged_in && acc.health != "cooldown" && !acc.isFlagged)
+                || (filter == "ready" && acc.logged_in && acc.health != "cooldown" && !acc.isFlagged && !acc.isEmailMismatch)
                 || (filter == "cooldown" && acc.health == "cooldown")
-                || (filter == "pending" && (!acc.logged_in || acc.isFlagged))
+                || (filter == "pending" && (!acc.logged_in || acc.isFlagged || acc.isEmailMismatch))
             let matchG4 = !onlyGemini4 || acc.hasGemini4
             let q = searchText.trimmingCharacters(in: .whitespaces)
             let matchSearch = q.isEmpty
@@ -645,8 +645,8 @@ struct AccountsView: View {
                 HStack(spacing: 8) {
                     Picker("", selection: $filter) {
                         Text("全部 (\(all.count))").tag("all")
-                        Text("可用 (\(all.filter { $0.logged_in && $0.health != "cooldown" && !$0.isFlagged }.count))").tag("ready")
-                        Text("待处理 (\(all.filter { !$0.logged_in || $0.isFlagged }.count))").tag("pending")
+                        Text("可用 (\(all.filter { $0.logged_in && $0.health != "cooldown" && !$0.isFlagged && !$0.isEmailMismatch }.count))").tag("ready")
+                        Text("待处理 (\(all.filter { !$0.logged_in || $0.isFlagged || $0.isEmailMismatch }.count))").tag("pending")
                         Text("冷却 (\(all.filter { $0.health == "cooldown" }.count))").tag("cooldown")
                     }
                     .pickerStyle(.segmented)

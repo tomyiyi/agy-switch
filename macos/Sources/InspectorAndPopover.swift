@@ -101,6 +101,20 @@ struct AccountInspectorView: View {
                     Spacer()
                 }
 
+                if acc.isEmailMismatch {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(DS.brandOrange)
+                            .font(.system(size: 12))
+                        Text("\(acc.displayMismatchHint.isEmpty ? "绑定邮箱错位" : acc.displayMismatchHint)：启动后请在客户端左下角点击退出登录，再登回对应邮箱，即可自动恢复可直接切状态。")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.primary)
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(DS.brandOrange.opacity(0.12)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(DS.brandOrange.opacity(0.35), lineWidth: 1))
+                }
+
                 Divider()
 
                 // 本地真实指标
