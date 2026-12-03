@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "6.5.0"
+APP_VERSION = "7.0.0"
 ZH_UI_CDP_PORT = 9229
 
 _raw_home = str(Path.home())
@@ -109,6 +109,8 @@ def load_state() -> dict:
         "auto_paste": False,
         "zh_ui_enabled": False,
         "group_nodes": {},
+        "workspace_groups": {},
+        "sync_agy_cli": True,
     }
     if STATE_FILE.exists():
         try:
@@ -124,6 +126,10 @@ def load_state() -> dict:
                     base["calibrations"] = loaded["calibrations"]
                 if isinstance(loaded.get("group_nodes"), dict):
                     base["group_nodes"] = loaded["group_nodes"]
+                if isinstance(loaded.get("workspace_groups"), dict):
+                    base["workspace_groups"] = loaded["workspace_groups"]
+                if "sync_agy_cli" in loaded:
+                    base["sync_agy_cli"] = bool(loaded.get("sync_agy_cli", True))
                 if "zh_ui_enabled" in loaded:
                     base["zh_ui_enabled"] = bool(loaded.get("zh_ui_enabled", False))
                 if isinstance(loaded.get("workspace"), str) and loaded["workspace"].strip():
@@ -1370,15 +1376,16 @@ def _load_cockpit_quota_cache() -> Dict[str, dict]:
     return result
 
 
-def pick_best_candidates(accounts: list, running_id: str) -> list:
+def pick_best_candidates(accounts: list, running_id: str, preferred_group: str = "") -> list:
     """
     跨家庭组智能选号排序引擎：
-    优先级：1. 排除同家庭组（含同邮箱自动关联）  2. 独享组优先  3. 近 5h 轮数最少  4. 近 7d 轮数最少  5. 最久未活跃
-    自动跳过未登录、冷却中、启动器缺失、当前运行中、同邮箱重复实例及带风控/二次验证标记的账号。
+    优先级：1. 排除同家庭组（含同邮箱自动关联）  2. Gemini 4 优先于仅 Flash  3. 项目首选家庭组  4. 独享组优先  5. 真实余量/近 5h 轮数
+    自动跳过未登录、冷却中、启动器缺失、当前运行中、同邮箱重复实例及带风控/二次验证/串号标记的账号。
     """
     active_acc = next((a for a in accounts if a["id"] == running_id), None)
     active_grp = _infer_active_group(accounts, active_acc)
     active_email = (active_acc.get("email") or "").strip().lower() if active_acc else ""
+    pref = (preferred_group or "").strip().upper()
 
     eligible = [
         a for a in accounts
@@ -1393,6 +1400,7 @@ def pick_best_candidates(accounts: list, running_id: str) -> list:
 
     def sort_key(a: dict):
         same_grp = 1 if (active_grp and a["family_group"] == active_grp) else 0
+        not_pref = 0 if (pref and pref != active_grp and a["family_group"] == pref) else 1
         not_solo = 0 if a["solo_group"] else 1
         cq = a.get("cockpit_quota") if isinstance(a.get("cockpit_quota"), dict) else None
         g4_pct = cq.get("g4_neon_pct") if cq else None
@@ -1407,13 +1415,15 @@ def pick_best_candidates(accounts: list, running_id: str) -> list:
         else:
             tier_rank = 0
         g4_rank = -(g4_pct if g4_pct is not None else 50)
-        return (same_grp, tier_rank, not_solo, g4_rank, a["turns_5h"], a["turns_7d"], a["latest_mtime"])
+        return (same_grp, tier_rank, not_pref, not_solo, g4_rank, a["turns_5h"], a["turns_7d"], a["latest_mtime"])
 
     eligible.sort(key=sort_key)
     for idx, a in enumerate(eligible):
         same_grp = bool(active_grp and a["family_group"] == active_grp)
         if same_grp:
             a["recommend_reason"] = f"同组兜底 ({a['family_group']}组)"
+        elif pref and pref != active_grp and a["family_group"] == pref:
+            a["recommend_reason"] = f"项目首选 · {a['family_group']}组"
         elif a["solo_group"]:
             a["recommend_reason"] = f"跨组首选 · {a['family_group'] or '独立'}组独享"
         elif a["family_group"]:
@@ -1641,7 +1651,8 @@ def list_accounts(state: dict):
             if short_id in prefix_owners and prefix_owners[short_id] != a["id"]:
                 a["duplicate_of"] = prefix_owners[short_id]
 
-    ranked = pick_best_candidates(accounts, running_id)
+    pref_grp = str((state.get("workspace_groups") or {}).get(state.get("workspace", ""), ""))
+    ranked = pick_best_candidates(accounts, running_id, preferred_group=pref_grp)
     recommended_ids = [a["id"] for a in ranked[:6]]
 
     all_sessions.sort(key=lambda x: x["mtime"], reverse=True)
@@ -2079,6 +2090,224 @@ def archive_old_sessions_to_3tb(days: int = 30) -> dict:
     }
 
 
+def _dir_size_bytes(path: Path) -> int:
+    """安全统计目录体积（不跟随外部软链，容错权限异常）。"""
+    total = 0
+    try:
+        if path.is_symlink() or not path.exists():
+            return 0
+        if path.is_file():
+            return path.stat().st_size
+        for root, dirs, files in os.walk(path, followlinks=False):
+            for f in files:
+                fp = Path(root) / f
+                try:
+                    if not fp.is_symlink():
+                        total += fp.stat().st_size
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return total
+
+
+def audit_cache_volumes() -> dict:
+    """全池扫描 Brain、Browser Profile 与 Electron 缓存体积，返回可安全清理空间与大户排行。"""
+    targets = [("main", HOME / ".gemini", HOME / "Library" / "Application Support" / "Antigravity")]
+    if MULTI_DIR.exists():
+        for d in sorted(MULTI_DIR.iterdir(), key=lambda x: natural_sort_key(x.name)):
+            if d.is_dir():
+                targets.append((d.name, d / ".gemini", d / "data"))
+
+    now = time.time()
+    brain_bytes = 0
+    browser_bytes = 0
+    electron_bytes = 0
+    cleanable_bytes = 0
+    items = []
+
+    electron_subdirs = [
+        ("Cache/Cache_Data", True),
+        ("Code Cache", True),
+        ("GPUCache", True),
+        ("DawnGraphiteCache", True),
+        ("DawnWebGPUCache", True),
+        ("Crashpad/completed", True),
+        ("logs", False),
+    ]
+
+    for acc_id, gdir, data_dir in targets:
+        brain_root = gdir / "antigravity" / "brain"
+        if brain_root.is_dir() and not brain_root.is_symlink():
+            for conv in brain_root.iterdir():
+                if not conv.is_dir() or conv.is_symlink():
+                    continue
+                bsz = _dir_size_bytes(conv)
+                brain_bytes += bsz
+                if bsz >= 1024 * 1024:
+                    try:
+                        age = max(0, int((now - conv.stat().st_mtime) / 86400))
+                    except Exception:
+                        age = 0
+                    items.append({
+                        "account_id": acc_id,
+                        "category": "brain",
+                        "name": f"对话 {conv.name[:8]}",
+                        "path": str(conv),
+                        "mb": round(bsz / (1024 * 1024), 1),
+                        "age_days": age,
+                        "cleanable": False,
+                    })
+                sbx = conv / "browser_sandbox"
+                if sbx.is_dir() and not sbx.is_symlink():
+                    ssz = _dir_size_bytes(sbx)
+                    browser_bytes += ssz
+                    up = sbx / "uploads"
+                    if up.is_dir():
+                        cleanable_bytes += _dir_size_bytes(up)
+
+        for bname in ("antigravity-browser-profile", "browser_recordings"):
+            bp = gdir / bname
+            if bp.is_dir() and not bp.is_symlink():
+                sz = _dir_size_bytes(bp)
+                browser_bytes += sz
+                if sz >= 1024 * 1024:
+                    items.append({
+                        "account_id": acc_id,
+                        "category": "browser",
+                        "name": bname,
+                        "path": str(bp),
+                        "mb": round(sz / (1024 * 1024), 1),
+                        "age_days": 0,
+                        "cleanable": False,
+                    })
+
+        if data_dir.is_dir():
+            for sub, is_cleanable in electron_subdirs:
+                sp = data_dir / sub
+                if sp.is_dir() and not sp.is_symlink():
+                    sz = _dir_size_bytes(sp)
+                    electron_bytes += sz
+                    if is_cleanable:
+                        cleanable_bytes += sz
+                    if sz >= 1024 * 1024:
+                        items.append({
+                            "account_id": acc_id,
+                            "category": "electron_cache",
+                            "name": sub,
+                            "path": str(sp),
+                            "mb": round(sz / (1024 * 1024), 1),
+                            "age_days": 0,
+                            "cleanable": is_cleanable,
+                        })
+
+    items.sort(key=lambda x: x["mb"], reverse=True)
+    total_bytes = brain_bytes + browser_bytes + electron_bytes
+    return {
+        "ok": True,
+        "scanned_at": datetime.now().strftime("%H:%M:%S"),
+        "total_mb": round(total_bytes / (1024 * 1024), 1),
+        "brain_mb": round(brain_bytes / (1024 * 1024), 1),
+        "browser_mb": round(browser_bytes / (1024 * 1024), 1),
+        "electron_cache_mb": round(electron_bytes / (1024 * 1024), 1),
+        "cleanable_mb": round(cleanable_bytes / (1024 * 1024), 1),
+        "top_items": items[:12],
+    }
+
+
+def clean_safe_caches() -> dict:
+    """安全清理非运行中账号的可再生 Electron 缓存与临时上传目录（绝不触碰登录态、规则或对话记忆）。"""
+    running_id, _ = detect_running_instance()
+    targets = [("main", HOME / ".gemini", HOME / "Library" / "Application Support" / "Antigravity")]
+    if MULTI_DIR.exists():
+        for d in sorted(MULTI_DIR.iterdir(), key=lambda x: natural_sort_key(x.name)):
+            if d.is_dir():
+                targets.append((d.name, d / ".gemini", d / "data"))
+
+    clean_subdirs = [
+        "Cache/Cache_Data",
+        "Code Cache",
+        "GPUCache",
+        "DawnGraphiteCache",
+        "DawnWebGPUCache",
+        "Crashpad/completed",
+    ]
+    freed = 0
+    cleaned_dirs = 0
+    for acc_id, gdir, data_dir in targets:
+        if running_id and acc_id == running_id:
+            continue
+        if data_dir.is_dir():
+            for sub in clean_subdirs:
+                sp = data_dir / sub
+                if sp.is_dir() and not sp.is_symlink():
+                    sz = _dir_size_bytes(sp)
+                    try:
+                        shutil.rmtree(sp)
+                        sp.mkdir(parents=True, exist_ok=True)
+                        freed += sz
+                        cleaned_dirs += 1
+                    except Exception:
+                        pass
+        brain_root = gdir / "antigravity" / "brain"
+        if brain_root.is_dir() and not brain_root.is_symlink():
+            for up in brain_root.glob("*/browser_sandbox/uploads"):
+                if up.is_dir() and not up.is_symlink():
+                    sz = _dir_size_bytes(up)
+                    try:
+                        shutil.rmtree(up)
+                        freed += sz
+                        cleaned_dirs += 1
+                    except Exception:
+                        pass
+    return {
+        "ok": True,
+        "freed_mb": round(freed / (1024 * 1024), 1),
+        "cleaned_dirs": cleaned_dirs,
+        "skipped_running": running_id,
+    }
+
+
+def detect_active_agent_turn(acc_id: str, window_sec: float = 15.0) -> dict:
+    """检测指定账号是否有正在活跃输出中的 Agent 对话（用于切号防误杀）。"""
+    base_dir = (HOME / ".gemini") if acc_id == "main" else (MULTI_DIR / acc_id / ".gemini")
+    brain_dir = base_dir / "antigravity" / "brain"
+    if not brain_dir.is_dir():
+        return {"active": False, "age_sec": -1, "conv_id": ""}
+    newest_mtime = 0.0
+    newest_cid = ""
+    for tr in brain_dir.glob("*/.system_generated/logs/transcript.jsonl"):
+        try:
+            mt = tr.stat().st_mtime
+            if mt > newest_mtime:
+                newest_mtime = mt
+                newest_cid = tr.parent.parent.parent.name
+        except Exception:
+            continue
+    if newest_mtime <= 0:
+        return {"active": False, "age_sec": -1, "conv_id": ""}
+    age = time.time() - newest_mtime
+    if age <= window_sec:
+        return {"active": True, "age_sec": round(age, 1), "conv_id": newest_cid}
+    return {"active": False, "age_sec": round(age, 1), "conv_id": newest_cid}
+
+
+def sync_agy_cli_scope(acc_id: str) -> dict:
+    """同步当前激活账号到 ~/.agy-switch/agy_cli_env.sh，供终端 agy CLI 自动隔离凭证作用域。"""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    env_file = STATE_DIR / "agy_cli_env.sh"
+    if not acc_id or acc_id == "main":
+        content = "# AGY Switch managed scope\nunset ANTIGRAVITY_CREDENTIAL_SCOPE\n"
+    else:
+        content = (
+            "# AGY Switch managed scope\n"
+            "export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1\n"
+            f'export ANTIGRAVITY_CREDENTIAL_SCOPE="{acc_id}"\n'
+        )
+    _atomic_write_text(env_file, content)
+    return {"ok": True, "scope": acc_id or "main", "path": str(env_file)}
+
+
 def check_upstream_releases() -> dict:
     """零限流并发探测反重力生态上游仓库最新 Release Tag。"""
     repos = [
@@ -2086,6 +2315,8 @@ def check_upstream_releases() -> dict:
         ("jlcodes99/cockpit-tools", "Cockpit Tools"),
         ("INK-Q/agy-fast", "agy-fast"),
         ("Domush/antigravity-plugin-context-mode", "context-mode"),
+        ("n2ns/antigravity-panel", "Antigravity Panel"),
+        ("lbjlaq/Antigravity-Manager", "Antigravity Manager"),
     ]
 
     def _probe_one(repo_info: Tuple[str, str]) -> dict:
@@ -2504,12 +2735,35 @@ def _save_network_cache(payload: dict) -> None:
         pass
 
 
+def _classify_ip_type(org: str, hosting=None, proxy=None) -> Tuple[str, str]:
+    """区分住宅纯净 IP 与机房/IDC/公共代理 IP，降低账号风控概率。"""
+    if proxy is True:
+        return ("proxy", "公共代理")
+    if hosting is True:
+        return ("hosting", "机房/IDC")
+    if hosting is False and proxy is False:
+        return ("residential", "住宅/纯净")
+    low = (org or "").lower()
+    idc_kw = (
+        "amazon", "aws", "google cloud", "digitalocean", "linode", "akamai",
+        "vultr", "hetzner", "ovh", "choopa", "cloudflare", "oracle", "microsoft",
+        "azure", "alibaba", "tencent", "datacamp", "m247", "zenlayer", "cogent",
+        "psychz", "leaseweb", "contabo", "racknerd", "bandwagon", "dmit", "xtom",
+        "server", "hosting", "cloud", "datacenter",
+    )
+    if any(k in low for k in idc_kw):
+        return ("hosting", "机房/IDC")
+    if low.strip():
+        return ("residential", "住宅/纯净")
+    return ("unknown", "未知")
+
+
 def probe_network_quality(save_cache: bool = True) -> dict:
     """
     并发探测当前代理与出口网络质量（3 路并发，单路超时 2s，总耗时通常 < 0.8s）：
     1. 测 antigravity.google 官方鉴权端点；
     2. 测 accounts.google.com 登录通行证；
-    3. 测出口 IP 与国家/地区（避开 HK/CN/RU/IR 等受限区，并容错 ipinfo.io 限流）。
+    3. 测出口 IP、国家/地区与住宅/机房 IP 属性（避开 HK/CN/RU/IR 等受限区）。
     """
     result = {
         "ok": False,
@@ -2517,6 +2771,9 @@ def probe_network_quality(save_cache: bool = True) -> dict:
         "country": "",
         "region": "",
         "org": "",
+        "isp": "",
+        "ip_type": "unknown",
+        "ip_type_label": "未知",
         "latency_ms": 0,
         "antigravity_ok": False,
         "auth_ok": False,
@@ -2537,6 +2794,26 @@ def probe_network_quality(save_cache: bool = True) -> dict:
             return resp.status == 204
 
     def _check_ip():
+        try:
+            req = urllib.request.Request(
+                "http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,isp,org,as,hosting,proxy,query",
+                headers={"User-Agent": "curl/7.68.0"},
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                data = json.loads(resp.read().decode())
+                if isinstance(data, dict) and data.get("status") == "success":
+                    return {
+                        "ip": data.get("query", ""),
+                        "country": data.get("countryCode", ""),
+                        "city": data.get("city", ""),
+                        "region": data.get("regionName", ""),
+                        "org": data.get("org") or data.get("as") or "",
+                        "isp": data.get("isp") or "",
+                        "hosting": data.get("hosting"),
+                        "proxy": data.get("proxy"),
+                    }
+        except Exception:
+            pass
         req = urllib.request.Request("https://ipinfo.io/json", headers={"User-Agent": "curl/7.68.0"})
         with urllib.request.urlopen(req, timeout=2.0) as resp:
             return json.loads(resp.read().decode())
@@ -2566,6 +2843,10 @@ def probe_network_quality(save_cache: bool = True) -> dict:
                 result["country"] = str(ip_data.get("country", "") or "").upper()
                 result["region"] = f"{ip_data.get('city', '')}, {ip_data.get('region', '')}".strip(", ")
                 result["org"] = str(ip_data.get("org", "") or "")
+                result["isp"] = str(ip_data.get("isp", "") or "")
+                ip_t, ip_lbl = _classify_ip_type(result["org"] or result["isp"], ip_data.get("hosting"), ip_data.get("proxy"))
+                result["ip_type"] = ip_t
+                result["ip_type_label"] = ip_lbl
         except Exception:
             pass
 
@@ -3641,6 +3922,10 @@ def main():
     parser.add_argument("--cli-group-node", nargs=2, metavar=("GROUP", "NODE"), help="为指定家庭组绑定专属 Clash 节点（NODE 为空串则解绑）")
     parser.add_argument("--cli-archive-old", nargs="?", const=30, type=int, metavar="DAYS", help="将超过指定天数的旧会话归档到 3TB")
     parser.add_argument("--cli-check-upstream", action="store_true", help="并发检查反重力生态上游仓库最新版本")
+    parser.add_argument("--cli-cache-audit", action="store_true", help="扫描全池 Brain/Browser/Electron 缓存体积")
+    parser.add_argument("--cli-cache-clean", action="store_true", help="安全清理非运行中账号的可再生 Electron 缓存")
+    parser.add_argument("--cli-workspace-group", nargs=2, metavar=("WORKSPACE", "GROUP"), help="为指定工作区绑定首选家庭组")
+    parser.add_argument("--cli-sync-agy-cli", choices=["on", "off"], help="开关切号时自动同步终端 agy CLI 凭证作用域")
     parser.add_argument("--cli-handoff", action="store_true", help="生成 HANDOFF_AUTO.md 并复制接力词")
     parser.add_argument("--cli-handoff-save", nargs=2, metavar=("TRANSCRIPT", "NOTE"), help="按指定日志与特别交代生成交接单")
     parser.add_argument("--cli-config", nargs=3, metavar=("WORKSPACE", "LIMIT_5H", "LIMIT_7D"), help="更新工作区与预警阈值")
@@ -3837,6 +4122,14 @@ def main():
             print(json.dumps(archive_old_sessions_to_3tb(days=args.cli_archive_old), ensure_ascii=False))
             return
 
+        if args.cli_cache_audit:
+            print(json.dumps(audit_cache_volumes(), ensure_ascii=False))
+            return
+
+        if args.cli_cache_clean:
+            print(json.dumps(clean_safe_caches(), ensure_ascii=False))
+            return
+
         if args.cli_sync_assets:
             with state_lock(shared=False):
                 print(json.dumps(unify_shared_assets(), ensure_ascii=False))
@@ -3897,6 +4190,8 @@ def main():
                 "auto_paste": bool(state.get("auto_paste", False)),
                 "zh_ui_enabled": bool(state.get("zh_ui_enabled", False)),
                 "group_nodes": state.get("group_nodes") or {},
+                "workspace_groups": state.get("workspace_groups") or {},
+                "sync_agy_cli": bool(state.get("sync_agy_cli", True)),
                 "tb3_online": bool(tb3_dir),
                 "tb3_mount": str(tb3_dir or ""),
                 "network": cached_net,
@@ -3958,6 +4253,18 @@ def main():
 
             is_login = not bool(target.get("logged_in", False))
 
+            # 切号前活跃 Agent 对话防误杀拦截（支持 --force 强制中断）
+            if not args.force and not is_login and running_id and running_id != target["id"]:
+                turn_state = detect_active_agent_turn(running_id)
+                if turn_state.get("active"):
+                    print(json.dumps({
+                        "error": f"检测到当前账号 {running_id} 正在执行对话（{turn_state['age_sec']}s 前仍在输出），已拦截切号防止中断任务；如确认中断请点「强制切号」",
+                        "code": "ACTIVE_TURN_BLOCKED",
+                        "target_id": target["id"],
+                        "running_id": running_id,
+                    }, ensure_ascii=False))
+                    return
+
             # 启动前节点健康前置拦截：支持 --force 强制旁路；未登录账号「去登录」仅告警不硬阻断
             if not args.force and not is_login:
                 net_status = probe_network_quality(save_cache=True)
@@ -3998,6 +4305,12 @@ def main():
                 workspace=ws,
                 zh_ui=bool(snap.get("zh_ui_enabled", False)),
             )
+
+            if snap.get("sync_agy_cli", True) and not is_login:
+                try:
+                    sync_agy_cli_scope(target["id"])
+                except Exception:
+                    pass
 
             gemini_synced = False
             if args.sync_gemini and not is_login:
@@ -4090,6 +4403,26 @@ def main():
                 state["group_nodes"] = gn
                 save_state(state)
                 print(json.dumps({"ok": True, "group_nodes": gn}, ensure_ascii=False))
+                return
+
+            if args.cli_workspace_group:
+                ws_key = args.cli_workspace_group[0].strip()
+                grp = args.cli_workspace_group[1].strip().upper()
+                wg = dict(state.get("workspace_groups") or {})
+                if grp:
+                    wg[ws_key] = grp
+                else:
+                    wg.pop(ws_key, None)
+                state["workspace_groups"] = wg
+                save_state(state)
+                print(json.dumps({"ok": True, "workspace_groups": wg}, ensure_ascii=False))
+                return
+
+            if args.cli_sync_agy_cli:
+                enabled = args.cli_sync_agy_cli == "on"
+                state["sync_agy_cli"] = enabled
+                save_state(state)
+                print(json.dumps({"ok": True, "sync_agy_cli": enabled}, ensure_ascii=False))
                 return
 
             if args.cli_note:

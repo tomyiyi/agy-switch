@@ -1,0 +1,11 @@
+{
+  "name": "agy-switch-cockpit",
+  "displayName": "AGY Switch Cockpit",
+  "version": "7.0.0",
+  "description": "AGY Switch 官方内嵌驾驶舱（MCP App + SessionStart 交接/低额守护 Hook，零空闲 Token 占用）",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "tom"
+  },
+  "keywords": ["account", "quota", "cockpit", "handoff", "mcp-app"]
+}

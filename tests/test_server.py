@@ -723,6 +723,105 @@ class TestAgySwitchEngine(unittest.TestCase):
         ranked = server.pick_best_candidates(accounts, "cur")
         self.assertEqual([a["id"] for a in ranked], ["7-tomyi0702"])
 
+    def test_detect_active_agent_turn_guard(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            multi = root / ".antigravity_multi_instances"
+            log_dir = multi / "7-tomyi0702" / ".gemini" / "antigravity" / "brain" / "c-live" / ".system_generated" / "logs"
+            log_dir.mkdir(parents=True)
+            tr = log_dir / "transcript.jsonl"
+            tr.write_text('{"type":"USER_INPUT"}\n', encoding="utf-8")
+            with mock.patch.object(server, "MULTI_DIR", multi):
+                res_active = server.detect_active_agent_turn("7-tomyi0702", window_sec=15.0)
+                self.assertTrue(res_active["active"])
+                self.assertEqual(res_active["conv_id"], "c-live")
+                old_ts = time.time() - 60.0
+                os.utime(tr, (old_ts, old_ts))
+                res_idle = server.detect_active_agent_turn("7-tomyi0702", window_sec=15.0)
+                self.assertFalse(res_idle["active"])
+
+    def test_ip_type_classification_residential_vs_hosting(self):
+        self.assertEqual(server._classify_ip_type("Comcast Cable", hosting=False, proxy=False), ("residential", "住宅/纯净"))
+        self.assertEqual(server._classify_ip_type("Amazon.com, Inc.", hosting=True, proxy=False), ("hosting", "机房/IDC"))
+        self.assertEqual(server._classify_ip_type("DigitalOcean, LLC"), ("hosting", "机房/IDC"))
+        self.assertEqual(server._classify_ip_type("AT&T Services"), ("residential", "住宅/纯净"))
+
+    def test_pick_best_candidates_with_workspace_preferred_group(self):
+        accounts = [
+            {"id": "cur", "email": "cur@gmail.com", "family_group": "F", "solo_group": True, "logged_in": True,
+             "health": "ready", "app_exists": True, "running": True, "flagged": False, "email_mismatch": False,
+             "has_gemini4": True, "model_tier": "g4_neon", "turns_5h": 1, "turns_7d": 1, "latest_mtime": 1.0},
+            {"id": "e-solo", "email": "e@gmail.com", "family_group": "E", "solo_group": True, "logged_in": True,
+             "health": "ready", "app_exists": True, "running": False, "flagged": False, "email_mismatch": False,
+             "has_gemini4": True, "model_tier": "g4_neon", "turns_5h": 0, "turns_7d": 0, "latest_mtime": 0.0},
+            {"id": "a-pref", "email": "a@gmail.com", "family_group": "A", "solo_group": False, "logged_in": True,
+             "health": "ready", "app_exists": True, "running": False, "flagged": False, "email_mismatch": False,
+             "has_gemini4": True, "model_tier": "g4_neon", "turns_5h": 0, "turns_7d": 0, "latest_mtime": 0.0},
+        ]
+        ranked = server.pick_best_candidates(accounts, "cur", preferred_group="A")
+        self.assertEqual(ranked[0]["id"], "a-pref")
+        self.assertIn("项目首选", ranked[0]["recommend_reason"])
+
+    def test_audit_and_clean_safe_caches_skips_running_and_keeps_credentials(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            multi = root / ".antigravity_multi_instances"
+            for aid in ("5-idle", "7-run"):
+                cdir = multi / aid / "data" / "Cache" / "Cache_Data"
+                cdir.mkdir(parents=True)
+                (cdir / "blob.bin").write_bytes(b"X" * (1024 * 1024 + 100))
+                (multi / aid / "data" / "app_storage.json").write_text('{"ok":1}', encoding="utf-8")
+            with mock.patch.object(server, "HOME", root), \
+                 mock.patch.object(server, "MULTI_DIR", multi), \
+                 mock.patch.object(server, "detect_running_instance", return_value=("7-run", 123)):
+                audit = server.audit_cache_volumes()
+                self.assertGreaterEqual(audit["cleanable_mb"], 2.0)
+                cleaned = server.clean_safe_caches()
+                self.assertEqual(cleaned["skipped_running"], "7-run")
+                self.assertGreaterEqual(cleaned["freed_mb"], 1.0)
+                self.assertFalse((multi / "5-idle" / "data" / "Cache" / "Cache_Data" / "blob.bin").exists())
+                self.assertTrue((multi / "5-idle" / "data" / "app_storage.json").is_file())
+                self.assertTrue((multi / "7-run" / "data" / "Cache" / "Cache_Data" / "blob.bin").is_file())
+
+    def test_sync_agy_cli_scope(self):
+        with tempfile.TemporaryDirectory() as td:
+            sdir = Path(td)
+            with mock.patch.object(server, "STATE_DIR", sdir):
+                res = server.sync_agy_cli_scope("5-tomyi0703")
+                self.assertTrue(res["ok"])
+                txt = (sdir / "agy_cli_env.sh").read_text(encoding="utf-8")
+                self.assertIn('ANTIGRAVITY_CREDENTIAL_SCOPE="5-tomyi0703"', txt)
+
+    def test_antigravity_plugin_mcp_and_session_hook(self):
+        import subprocess
+        plugin_dir = Path("/Users/tom/Desktop/workspace/agy-switch/antigravity-plugin")
+        mcp_py = plugin_dir / "mcp_server.py"
+        hook_py = plugin_dir / "session_start_hook.py"
+
+        reqs = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "ui://agy-switch/cockpit.html"}}),
+        ]) + "\n"
+        out = subprocess.check_output(["/usr/bin/python3", str(mcp_py)], input=reqs, text=True, timeout=10)
+        lines = [json.loads(l) for l in out.strip().splitlines() if l.strip()]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "agy-switch-cockpit")
+        self.assertIn("open_cockpit", [t["name"] for t in lines[1]["result"]["tools"]])
+        self.assertEqual(lines[2]["result"]["contents"][0]["mimeType"], "text/html;profile=mcp-app")
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "HANDOFF_AUTO.md").write_text("# handoff\n", encoding="utf-8")
+            hout = subprocess.check_output(
+                ["/usr/bin/python3", str(hook_py)],
+                input=json.dumps({"cwd": str(ws)}),
+                text=True,
+                timeout=10,
+            )
+            hobj = json.loads(hout)
+            self.assertIn("injectSteps", hobj)
+
     def test_pick_best_candidates_prefers_g4_over_flash_only(self):
         accounts = [
             {"id": "cur", "email": "cur@gmail.com", "family_group": "F", "solo_group": True, "logged_in": True,

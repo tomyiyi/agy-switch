@@ -142,6 +142,9 @@ struct NetworkStatusInfo: Decodable {
     let country: String
     let region: String
     let org: String
+    let isp: String?
+    let ip_type: String?
+    let ip_type_label: String?
     let latency_ms: Int
     let antigravity_ok: Bool
     let auth_ok: Bool
@@ -154,18 +157,20 @@ struct NetworkStatusInfo: Decodable {
             return country.isEmpty ? "⚠️ 节点异常" : "⚠️ \(country) 受限"
         }
         let loc = country.isEmpty ? "已连通" : country
+        let ipTag = (ip_type == "residential") ? " · 住宅" : ((ip_type == "hosting") ? " · 机房" : "")
         if let c = clash, c.available, !c.active_node.isEmpty {
-            return "\(loc) · \(c.active_node)"
+            return "\(loc)\(ipTag) · \(c.active_node)"
         }
-        return "\(loc) · \(latency_ms)ms"
+        return "\(loc)\(ipTag) · \(latency_ms)ms"
     }
 
     var helpDetail: String {
         if clean_for_antigravity {
             let ipPart = exit_ip.isEmpty ? "IP未知" : exit_ip
             let regPart = region.isEmpty ? (country.isEmpty ? "可用区域" : country) : region
+            let typePart = (ip_type_label?.isEmpty == false) ? " · \(ip_type_label!)" : ""
             let nodePart = (clash?.available == true && !(clash?.active_node.isEmpty ?? true)) ? " · 节点: \(clash!.active_node)" : ""
-            return "出口: \(ipPart) (\(regPart))\(nodePart) · 点击管理节点"
+            return "出口: \(ipPart) (\(regPart))\(typePart)\(nodePart) · 点击管理节点"
         }
         return error_message.isEmpty ? "当前节点处于不可用地区或鉴权失败 · 点击切换健康节点" : "\(error_message) · 点击切换健康节点"
     }
@@ -196,6 +201,8 @@ struct StatusPayload: Decodable {
     let auto_paste: Bool?
     let zh_ui_enabled: Bool?
     let group_nodes: [String: String]?
+    let workspace_groups: [String: String]?
+    let sync_agy_cli: Bool?
     let tb3_online: Bool?
     let tb3_mount: String?
     let network: NetworkStatusInfo?
@@ -213,6 +220,27 @@ struct UpstreamRepoInfo: Decodable, Identifiable {
 struct UpstreamPayload: Decodable {
     let checked_at: String
     let repos: [UpstreamRepoInfo]
+}
+
+struct CacheAuditItem: Decodable, Identifiable {
+    var id: String { path }
+    let account_id: String
+    let category: String
+    let name: String
+    let path: String
+    let mb: Double
+    let age_days: Int
+    let cleanable: Bool
+}
+
+struct CacheAuditPayload: Decodable {
+    let scanned_at: String
+    let total_mb: Double
+    let brain_mb: Double
+    let browser_mb: Double
+    let electron_cache_mb: Double
+    let cleanable_mb: Double
+    let top_items: [CacheAuditItem]
 }
 
 struct DoctorCheck: Decodable, Identifiable {

@@ -1,0 +1,11 @@
+{
+  "agy-switch-session-guard": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 ./session_start_hook.py",
+        "timeout": 4
+      }
+    ]
+  }
+}

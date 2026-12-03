@@ -22,6 +22,9 @@ final class SwitchStore: ObservableObject {
     @Published var zhUIEnabled: Bool = false
     @Published var upstreamRepos: [UpstreamRepoInfo] = []
     @Published var isCheckingUpstream: Bool = false
+    @Published var cacheAudit: CacheAuditPayload?
+    @Published var isAuditingCache: Bool = false
+    @Published var syncAgyCliEnabled: Bool = true
     @Published var networkStatus: NetworkStatusInfo?
     @Published var clashStatus: ClashStatusInfo?
     @Published var isProbingNetwork: Bool = false
@@ -369,6 +372,9 @@ final class SwitchStore: ObservableObject {
                 if let zh = decoded.zh_ui_enabled {
                     self.zhUIEnabled = zh
                 }
+                if let syncCli = decoded.sync_agy_cli {
+                    self.syncAgyCliEnabled = syncCli
+                }
                 if self.networkStatus == nil, let cachedNet = decoded.network {
                     self.networkStatus = cachedNet
                 }
@@ -493,6 +499,45 @@ final class SwitchStore: ObservableObject {
         runMutation(["--cli-group-node", group, node], successToast: msg)
     }
 
+    func setWorkspaceGroup(_ workspace: String, group: String) {
+        let msg = group.isEmpty ? "已取消工作区首选家庭组" : "已为工作区绑定首选家庭组 \(group) 组"
+        runMutation(["--cli-workspace-group", workspace, group], successToast: msg)
+    }
+
+    func setSyncAgyCli(_ enabled: Bool) {
+        syncAgyCliEnabled = enabled
+        runMutation(["--cli-sync-agy-cli", enabled ? "on" : "off"], successToast: enabled ? "已开启终端 agy CLI 凭证同步" : "已关闭终端 agy CLI 凭证同步")
+    }
+
+    func auditCache(showFeedback: Bool = true) {
+        DispatchQueue.main.async { self.isAuditingCache = true }
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-cache-audit"])
+            DispatchQueue.main.async {
+                self.isAuditingCache = false
+                if res.exitCode == 0,
+                   let data = res.data,
+                   let decoded = try? JSONDecoder().decode(CacheAuditPayload.self, from: data) {
+                    self.cacheAudit = decoded
+                    if showFeedback {
+                        self.showToast("缓存体检完成：总计 \(decoded.total_mb) MB（可安全清理 \(decoded.cleanable_mb) MB）", kind: .success)
+                    }
+                } else if showFeedback {
+                    self.showToast("缓存体检失败", kind: .error)
+                }
+            }
+        }
+    }
+
+    func cleanSafeCaches() {
+        runMutation(["--cli-cache-clean"], successToast: "已完成安全缓存清理") { [weak self] obj in
+            let mb = obj["freed_mb"] as? Double ?? 0.0
+            self?.showToast("已安全释放 \(String(format: "%.1f", mb)) MB 可再生缓存", kind: .success)
+            self?.auditCache(showFeedback: false)
+        }
+    }
+
     func archiveOldSessions(days: Int = 30) {
         runMutation(["--cli-archive-old", "\(days)"], successToast: "已完成 \(days) 天前旧会话归档") { [weak self] obj in
             let cnt = obj["moved_count"] as? Int ?? 0
@@ -604,17 +649,19 @@ final class SwitchStore: ObservableObject {
                     self.isBusy = false
                     self.showToast("切换未执行：\(err)")
                     self.sendSafeNotification(message: err, title: "AGY Switch · 启动已拦截")
-                    if code == "NETWORK_BLOCKED" {
-                        self.probeNetwork(showFeedback: false)
+                    if code == "NETWORK_BLOCKED" || code == "ACTIVE_TURN_BLOCKED" {
+                        if code == "NETWORK_BLOCKED" {
+                            self.probeNetwork(showFeedback: false)
+                        }
                         let hasVisibleMain = NSApp.windows.contains { !($0 is HUDWindow) && $0.isVisible }
                         if hasVisibleMain {
                             self.blockedSwitchAlert = BlockedSwitchAlert(targetId: blockedTarget, message: err)
                         } else {
                             let alert = NSAlert()
-                            alert.messageText = "代理节点异常，已拦截启动"
+                            alert.messageText = code == "ACTIVE_TURN_BLOCKED" ? "当前账号正在执行对话，已拦截切号" : "代理节点异常，已拦截启动"
                             alert.informativeText = err
                             alert.alertStyle = .warning
-                            alert.addButton(withTitle: "取消（去切节点）")
+                            alert.addButton(withTitle: code == "ACTIVE_TURN_BLOCKED" ? "取消（等它说完）" : "取消（去切节点）")
                             alert.addButton(withTitle: "仍要强制启动")
                             NSApp.activate(ignoringOtherApps: true)
                             if alert.runModal() == .alertSecondButtonReturn {

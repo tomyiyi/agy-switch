@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "cockpit": {
+      "command": "/usr/bin/python3",
+      "args": ["${PLUGIN_ROOT}/mcp_server.py"]
+    }
+  }
+}

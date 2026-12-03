@@ -1012,6 +1012,12 @@ struct DoctorView: View {
                 .buttonStyle(SubtlePillButtonStyle())
                 .disabled(store.isCheckingUpstream)
 
+                Button(action: { store.auditCache() }) {
+                    Label(store.isAuditingCache ? "扫描中..." : "扫描缓存", systemImage: "internaldrive")
+                }
+                .buttonStyle(SubtlePillButtonStyle())
+                .disabled(store.isAuditingCache)
+
                 Button("重新体检") { store.runDoctor() }
                     .buttonStyle(PrimaryPillButtonStyle(compact: true))
             }
@@ -1043,6 +1049,49 @@ struct DoctorView: View {
                                     }
                                     .buttonStyle(.plain)
                                 }
+                            }
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(DS.cardBg))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(DS.border, lineWidth: 1))
+                    }
+
+                    if let ca = store.cacheAudit {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("全池缓存体积雷达（\(ca.scanned_at) · 总计 \(String(format: "%.1f", ca.total_mb)) MB）")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                Text("Brain \(String(format: "%.1f", ca.brain_mb))M · 浏览器 \(String(format: "%.1f", ca.browser_mb))M · 可清理 \(String(format: "%.1f", ca.cleanable_mb))M")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundColor(.secondary)
+                                Button("一键安全清理") { store.cleanSafeCaches() }
+                                    .buttonStyle(SubtlePillButtonStyle())
+                                    .disabled(ca.cleanable_mb < 0.1 || store.isBusy)
+                            }
+                            ForEach(ca.top_items.prefix(6)) { item in
+                                HStack(spacing: 8) {
+                                    Text(item.account_id)
+                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                        .foregroundColor(DS.brandBlue)
+                                        .frame(width: 96, alignment: .leading)
+                                    Text(item.name)
+                                        .font(.system(size: 11))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if item.cleanable {
+                                        Text("可清理")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundColor(DS.brandGreen)
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(Capsule().fill(DS.brandGreen.opacity(0.12)))
+                                    }
+                                    Text("\(String(format: "%.1f", item.mb)) MB")
+                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                }
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(DS.insetBg))
                             }
                         }
                         .padding(12)
@@ -1187,6 +1236,27 @@ struct SettingsView: View {
                         Text("不绑定（保持当前节点）").tag("")
                         ForEach(nodes, id: \.self) { n in
                             Text(n).tag(n)
+                        }
+                    }
+                }
+            }
+
+            Section("终端 agy CLI 与项目首选家庭组") {
+                Toggle("切号时自动同步终端 agy CLI 凭证作用域", isOn: Binding(
+                    get: { store.syncAgyCliEnabled },
+                    set: { store.setSyncAgyCli($0) }
+                ))
+                let wsList = store.status?.workspaces ?? [workspace]
+                let wsGroups = store.status?.workspace_groups ?? [:]
+                ForEach(wsList, id: \.self) { wsPath in
+                    let shortName = (wsPath as NSString).lastPathComponent
+                    Picker("项目 \(shortName)", selection: Binding(
+                        get: { wsGroups[wsPath] ?? "" },
+                        set: { store.setWorkspaceGroup(wsPath, group: $0) }
+                    )) {
+                        Text("不限（自动跨组）").tag("")
+                        ForEach(["A", "B", "C", "D", "E", "F"], id: \.self) { g in
+                            Text("优先 \(g) 组").tag(g)
                         }
                     }
                 }
