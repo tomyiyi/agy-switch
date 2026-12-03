@@ -107,6 +107,7 @@ def load_state() -> dict:
         "last_gemini_switch": "",
         "switch_history": [],
         "auto_paste": False,
+        "zh_ui_enabled": False,
         "group_nodes": {},
     }
     if STATE_FILE.exists():
@@ -123,6 +124,8 @@ def load_state() -> dict:
                     base["calibrations"] = loaded["calibrations"]
                 if isinstance(loaded.get("group_nodes"), dict):
                     base["group_nodes"] = loaded["group_nodes"]
+                if "zh_ui_enabled" in loaded:
+                    base["zh_ui_enabled"] = bool(loaded.get("zh_ui_enabled", False))
                 if isinstance(loaded.get("workspace"), str) and loaded["workspace"].strip():
                     base["workspace"] = loaded["workspace"].strip()
                 if isinstance(loaded.get("workspaces"), list):
@@ -1893,6 +1896,7 @@ def _cdp_eval_on_pages(js: str, port: int = ZH_UI_CDP_PORT, timeout: float = 2.0
             req = (
                 f"GET {path} HTTP/1.1\r\n"
                 f"Host: {host}:{p}\r\n"
+                f"Origin: http://127.0.0.1:{p}\r\n"
                 f"Upgrade: websocket\r\n"
                 f"Connection: Upgrade\r\n"
                 f"Sec-WebSocket-Key: {ws_key}\r\n"
@@ -1922,6 +1926,11 @@ def _cdp_eval_on_pages(js: str, port: int = ZH_UI_CDP_PORT, timeout: float = 2.0
                 header = struct.pack("!BBQ", 0x81, 0x80 | 127, plen)
             masked = bytes(payload[i] ^ mask[i % 4] for i in range(plen))
             sock.sendall(header + mask + masked)
+            try:
+                sock.settimeout(min(timeout, 0.8))
+                sock.recv(1024)
+            except Exception:
+                pass
             injected += 1
         except Exception:
             continue
@@ -2692,14 +2701,14 @@ def perform_switch(
             pass
 
     if zh_ui:
-        def _bg_inject_zh():
-            js = _build_zh_i18n_js(True)
-            for delay_s in (3.0, 1.5):
-                time.sleep(delay_s)
-                res = _cdp_eval_on_pages(js)
-                if res.get("ok"):
-                    break
-        threading.Thread(target=_bg_inject_zh, daemon=True).start()
+        try:
+            subprocess.Popen(
+                ["/usr/bin/python3", __file__, "--cli-zh-ui-delayed"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
 
 
 def add_account(acc_id: str, note: str, state: dict) -> dict:
@@ -3448,6 +3457,7 @@ def main():
     parser.add_argument("--cli-autostart", choices=["status", "on", "off"], help="查询或开关 macOS 开机自启")
     parser.add_argument("--cli-autopaste", choices=["status", "on", "off"], help="查询或开关切号后自动粘贴接力词")
     parser.add_argument("--cli-zh-ui", choices=["status", "on", "off", "apply"], help="查询、开关或立即应用 Antigravity 免改包简体中文")
+    parser.add_argument("--cli-zh-ui-delayed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--cli-group-node", nargs=2, metavar=("GROUP", "NODE"), help="为指定家庭组绑定专属 Clash 节点（NODE 为空串则解绑）")
     parser.add_argument("--cli-handoff", action="store_true", help="生成 HANDOFF_AUTO.md 并复制接力词")
     parser.add_argument("--cli-handoff-save", nargs=2, metavar=("TRANSCRIPT", "NOTE"), help="按指定日志与特别交代生成交接单")
@@ -3589,6 +3599,14 @@ def main():
                     save_state(st)
                 cdp_res = _cdp_eval_on_pages(_build_zh_i18n_js(enabled))
                 print(json.dumps({"ok": True, "enabled": enabled, "cdp": cdp_res}, ensure_ascii=False))
+            return
+
+        if args.cli_zh_ui_delayed:
+            js = _build_zh_i18n_js(True)
+            for delay_s in (3.0, 2.0, 2.0):
+                time.sleep(delay_s)
+                if _cdp_eval_on_pages(js).get("ok"):
+                    break
             return
         if args.cli_autostart:
             plist = HOME / "Library" / "LaunchAgents" / "io.agyswitch.app.plist"
