@@ -822,6 +822,40 @@ class TestAgySwitchEngine(unittest.TestCase):
             hobj = json.loads(hout)
             self.assertIn("injectSteps", hobj)
 
+    def test_audit_antigravity_risk_posture_detects_velocity_and_dormant_dirs(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".antigravity_tools").mkdir()
+            now_ts = int(time.time())
+            state = {
+                "switch_history": [
+                    {"ts": now_ts - 30, "from_id": "a", "to_id": "b"},
+                    {"ts": now_ts - 60, "from_id": "b", "to_id": "c"},
+                    {"ts": now_ts - 90, "from_id": "c", "to_id": "d"},
+                    {"ts": now_ts - 120, "from_id": "d", "to_id": "e"},
+                ]
+            }
+            with mock.patch.object(server, "HOME", root):
+                rp = server.audit_antigravity_risk_posture(state)
+                self.assertEqual(rp["switches_10m"], 4)
+                self.assertEqual(rp["switches_1h"], 4)
+                self.assertTrue(len(rp["dormant_proxy_dirs"]) >= 1)
+                self.assertIn(rp["level"], ("warn", "risk"))
+
+    def test_cockpit_updated_age_min_present(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            cdir = home / ".cockpit_tools" / "cache" / "quota_api_v1_desktop" / "authorized"
+            cdir.mkdir(parents=True)
+            (cdir / "a.json").write_text(json.dumps({
+                "email": "age@gmail.com",
+                "updatedAt": int((time.time() - 300) * 1000),
+                "payload": {"models": {"gemini-4-neon-high": {"quotaInfo": {"remainingFraction": 0.9}}}},
+            }), encoding="utf-8")
+            with mock.patch.object(server, "HOME", home):
+                cmap = server._load_cockpit_quota_cache()
+                self.assertGreaterEqual(cmap["age@gmail.com"]["updated_age_min"], 4)
+
     def test_pick_best_candidates_prefers_g4_over_flash_only(self):
         accounts = [
             {"id": "cur", "email": "cur@gmail.com", "family_group": "F", "solo_group": True, "logged_in": True,

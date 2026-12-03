@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.0.0"
+APP_VERSION = "7.1.0"
 ZH_UI_CDP_PORT = 9229
 
 _raw_home = str(Path.home())
@@ -1358,9 +1358,11 @@ def _load_cockpit_quota_cache() -> Dict[str, dict]:
                         claude_pct = pct
             prev = result.get(email)
             if prev is None or ts_ms >= prev.get("_ts", 0):
+                age_min = max(0, int((time.time() - ts_ms / 1000.0) / 60)) if ts_ms > 0 else -1
                 result[email] = {
                     "_ts": ts_ms,
                     "updated_ts": int(ts_ms / 1000) if ts_ms > 0 else 0,
+                    "updated_age_min": age_min,
                     "updated_at": updated_at,
                     "g4_neon_pct": g4_neon,
                     "g4_carbon_pct": g4_carbon,
@@ -3741,6 +3743,76 @@ def switch_gemini_account(
     }
 
 
+def audit_antigravity_risk_posture(state: dict) -> dict:
+    """只读审计当前反重力合规与风控态势：官方签名、反代进程/残留目录、Cockpit 轮询活跃度与切号频率。"""
+    official_signed = False
+    try:
+        proc = subprocess.run(
+            ["codesign", "-dv", "/Applications/Antigravity.app"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=2.0,
+        )
+        sig_txt = (proc.stderr or "") + (proc.stdout or "")
+        official_signed = "TeamIdentifier=EQHXZ8M8AV" in sig_txt
+    except Exception:
+        pass
+
+    active_proxy_procs = []
+    try:
+        out = subprocess.check_output(["ps", "-eo", "pid,command"], text=True, stderr=subprocess.DEVNULL, timeout=2.0)
+        for line in out.splitlines():
+            low = line.lower()
+            if any(k in low for k in ("antigravity-tools", "antigravity-manager", "cliproxy")) and "grep" not in low:
+                active_proxy_procs.append(line.strip()[:120])
+    except Exception:
+        pass
+
+    dormant_candidates = [
+        HOME / ".antigravity_tools",
+        HOME / "Library" / "Application Support" / "com.lbjlaq.antigravity-tools",
+        HOME / "Library" / "Application Support" / "antigravity-gemini-proxies",
+    ]
+    dormant_proxy_dirs = [str(p) for p in dormant_candidates if p.exists()]
+
+    now = time.time()
+    cockpit_recently_active = False
+    for cp in (
+        HOME / "Library" / "Application Support" / "cockpit-tools",
+        HOME / ".cockpit_tools" / "antigravity_wakeup_state.sqlite",
+    ):
+        try:
+            if cp.exists() and (now - cp.stat().st_mtime) <= 600:
+                cockpit_recently_active = True
+                break
+        except Exception:
+            pass
+
+    hist = state.get("switch_history") or []
+    s10m = sum(1 for h in hist if (now - float(h.get("ts") or 0)) <= 600)
+    s1h = sum(1 for h in hist if (now - float(h.get("ts") or 0)) <= 3600)
+    s24h = sum(1 for h in hist if (now - float(h.get("ts") or 0)) <= 86400)
+
+    if not official_signed or active_proxy_procs:
+        level = "risk"
+    elif dormant_proxy_dirs or cockpit_recently_active or s1h >= 4:
+        level = "warn"
+    else:
+        level = "ok"
+
+    return {
+        "official_signed": official_signed,
+        "active_proxy_procs": active_proxy_procs,
+        "dormant_proxy_dirs": dormant_proxy_dirs,
+        "cockpit_recently_active": cockpit_recently_active,
+        "switches_10m": s10m,
+        "switches_1h": s1h,
+        "switches_24h": s24h,
+        "level": level,
+    }
+
+
 def run_doctor(state: dict) -> dict:
     """本地运行环境 7 项深度体检"""
     checks = []
@@ -3862,6 +3934,49 @@ def run_doctor(state: dict) -> dict:
     else:
         err_txt = net.get("error_message") or f"出口地区 ({net.get('country') or '未知'}) 或鉴权异常"
         checks.append({"name": "反重力代理节点哨兵", "status": "error", "detail": f"{err_txt} · 请在 Clash Verge 切至美/日有效节点"})
+
+    rp = audit_antigravity_risk_posture(state)
+    checks.append({
+        "name": "官方原版签名校验",
+        "status": "ok" if rp["official_signed"] else "error",
+        "detail": "Antigravity.app 官方签名完整 (EQHXZ8M8AV)" if rp["official_signed"] else "未检测到官方签名，存在被篡改或自动更新失效风险",
+    })
+    if rp["active_proxy_procs"]:
+        checks.append({
+            "name": "第三方反代与风控隔离",
+            "status": "error",
+            "detail": f"检测到运行中的反代进程 ({len(rp['active_proxy_procs'])} 个)，违反 Google 2026 ToS，建议立即停止",
+        })
+    elif rp["dormant_proxy_dirs"]:
+        checks.append({
+            "name": "第三方反代与风控隔离",
+            "status": "warn",
+            "detail": f"无活跃反代进程；仅发现 {len(rp['dormant_proxy_dirs'])} 个历史休眠残留目录（只读提示，未自动删除）",
+        })
+    else:
+        checks.append({
+            "name": "第三方反代与风控隔离",
+            "status": "ok",
+            "detail": "无第三方反代进程或残留目录，纯官方原生运行",
+        })
+
+    if rp["cockpit_recently_active"] or rp["switches_1h"] >= 4:
+        reasons = []
+        if rp["cockpit_recently_active"]:
+            reasons.append("Cockpit Tools 近 10 分钟有活跃写入（建议关闭自动唤醒/高频轮询）")
+        if rp["switches_1h"] >= 4:
+            reasons.append(f"近 1 小时切号 {rp['switches_1h']} 次偏频（建议放缓切号节奏）")
+        checks.append({
+            "name": "Cockpit 轮询与切号频率护盾",
+            "status": "warn",
+            "detail": "；".join(reasons),
+        })
+    else:
+        checks.append({
+            "name": "Cockpit 轮询与切号频率护盾",
+            "status": "ok",
+            "detail": f"切号节奏平稳（10m: {rp['switches_10m']} / 1h: {rp['switches_1h']} / 24h: {rp['switches_24h']}）",
+        })
 
     return {
         "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -4192,6 +4307,7 @@ def main():
                 "group_nodes": state.get("group_nodes") or {},
                 "workspace_groups": state.get("workspace_groups") or {},
                 "sync_agy_cli": bool(state.get("sync_agy_cli", True)),
+                "risk_posture": audit_antigravity_risk_posture(state),
                 "tb3_online": bool(tb3_dir),
                 "tb3_mount": str(tb3_dir or ""),
                 "network": cached_net,
@@ -4260,6 +4376,16 @@ def main():
                     print(json.dumps({
                         "error": f"检测到当前账号 {running_id} 正在执行对话（{turn_state['age_sec']}s 前仍在输出），已拦截切号防止中断任务；如确认中断请点「强制切号」",
                         "code": "ACTIVE_TURN_BLOCKED",
+                        "target_id": target["id"],
+                        "running_id": running_id,
+                    }, ensure_ascii=False))
+                    return
+                now_sw = time.time()
+                sw_10m = sum(1 for h in (snap.get("switch_history") or []) if (now_sw - float(h.get("ts") or 0)) <= 600)
+                if sw_10m >= 3:
+                    print(json.dumps({
+                        "error": f"10 分钟内已连续切号 {sw_10m} 次，为降低 Google 异常登录风控已暂缓切换；如确认继续请点「强制切号」",
+                        "code": "SWITCH_VELOCITY_BLOCKED",
                         "target_id": target["id"],
                         "running_id": running_id,
                     }, ensure_ascii=False))
@@ -4336,6 +4462,7 @@ def main():
                 state["last_switch"] = f"{now_fmt} · {running_id or '无'} → {target['id']}"
                 hist = list(state.get("switch_history") or [])
                 hist.insert(0, {
+                    "ts": int(time.time()),
                     "time": now_fmt,
                     "from_id": running_id or "无",
                     "to_id": target["id"],

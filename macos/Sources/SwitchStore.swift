@@ -649,7 +649,7 @@ final class SwitchStore: ObservableObject {
                     self.isBusy = false
                     self.showToast("切换未执行：\(err)")
                     self.sendSafeNotification(message: err, title: "AGY Switch · 启动已拦截")
-                    if code == "NETWORK_BLOCKED" || code == "ACTIVE_TURN_BLOCKED" {
+                    if code == "NETWORK_BLOCKED" || code == "ACTIVE_TURN_BLOCKED" || code == "SWITCH_VELOCITY_BLOCKED" {
                         if code == "NETWORK_BLOCKED" {
                             self.probeNetwork(showFeedback: false)
                         }
@@ -658,10 +658,17 @@ final class SwitchStore: ObservableObject {
                             self.blockedSwitchAlert = BlockedSwitchAlert(targetId: blockedTarget, message: err)
                         } else {
                             let alert = NSAlert()
-                            alert.messageText = code == "ACTIVE_TURN_BLOCKED" ? "当前账号正在执行对话，已拦截切号" : "代理节点异常，已拦截启动"
+                            if code == "ACTIVE_TURN_BLOCKED" {
+                                alert.messageText = "当前账号正在执行对话，已拦截切号"
+                            } else if code == "SWITCH_VELOCITY_BLOCKED" {
+                                alert.messageText = "切号频率过高，已触发防风控保护"
+                            } else {
+                                alert.messageText = "代理节点异常，已拦截启动"
+                            }
                             alert.informativeText = err
                             alert.alertStyle = .warning
-                            alert.addButton(withTitle: code == "ACTIVE_TURN_BLOCKED" ? "取消（等它说完）" : "取消（去切节点）")
+                            let cancelTitle = code == "ACTIVE_TURN_BLOCKED" ? "取消（等它说完）" : (code == "SWITCH_VELOCITY_BLOCKED" ? "取消（稍后再切）" : "取消（去切节点）")
+                            alert.addButton(withTitle: cancelTitle)
                             alert.addButton(withTitle: "仍要强制启动")
                             NSApp.activate(ignoringOtherApps: true)
                             if alert.runModal() == .alertSecondButtonReturn {
