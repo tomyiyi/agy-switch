@@ -28,7 +28,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "6.1.0"
+APP_VERSION = "6.2.0"
+ZH_UI_CDP_PORT = 9229
 
 _raw_home = str(Path.home())
 HOME = (
@@ -1648,6 +1649,273 @@ def detect_3tb_brain_dir(timeout_sec: float = 0.8) -> Optional[Path]:
     return result_box[0]
 
 
+_ZH_I18N_EXACT = {
+    "Settings": "设置",
+    "General": "通用",
+    "Models": "模型",
+    "Orchestrator Settings": "编排器设置",
+    "Orchestrator Model": "规划模型",
+    "Executor Model": "执行模型",
+    "Appearance": "外观",
+    "Plugins": "插件",
+    "Skills": "技能",
+    "Rules": "规则",
+    "MCP Servers": "MCP 服务",
+    "New Conversation": "新建对话",
+    "Conversations": "对话列表",
+    "Search": "搜索",
+    "Give Feedback": "反馈建议",
+    "Sign Out": "退出登录",
+    "Sign In": "登录",
+    "Check for Updates...": "检查更新...",
+    "Workspace": "工作区",
+    "Inbox": "收件箱",
+    "Account": "账号",
+    "Usage": "用量",
+    "Quota": "配额",
+    "Privacy": "隐私",
+    "Security": "安全",
+    "Shortcuts": "快捷键",
+    "Notifications": "通知",
+    "Voice": "语音",
+    "Browser": "浏览器",
+    "Terminal": "终端",
+    "Artifacts": "产物",
+    "Files": "文件",
+    "Ask anything, @ to mention, / for actions": "输入任意内容，@ 引用文件，/ 触发指令",
+    "Planning": "规划",
+    "Fast": "快速",
+    "Turbo": "极速",
+    "Auto-approve": "自动审批",
+    "Save": "保存",
+    "Cancel": "取消",
+    "Apply": "应用",
+    "Reset": "重置",
+    "Enable": "启用",
+    "Disable": "停用",
+    "Installed": "已安装",
+    "Marketplace": "应用市场",
+    "History": "历史记录",
+    "Context": "上下文",
+    "Copy": "复制",
+    "Delete": "删除",
+    "Rename": "重命名",
+    "Close": "关闭",
+    "Open": "打开",
+    "Refresh": "刷新",
+    "Loading...": "加载中...",
+    "No results": "无结果",
+    "Clear": "清空",
+    "Done": "完成",
+    "Continue": "继续",
+    "Retry": "重试",
+    "Stop": "停止",
+    "Send": "发送",
+    "Edit": "编辑",
+    "View": "查看",
+    "Help": "帮助",
+    "About": "关于",
+    "Theme": "主题",
+    "Light": "浅色",
+    "Dark": "深色",
+    "System": "跟随系统",
+    "Language": "语言",
+    "Default": "默认",
+    "Custom": "自定义",
+    "Enabled": "已启用",
+    "Disabled": "已停用",
+    "Connected": "已连接",
+    "Disconnected": "未连接",
+    "Status": "状态",
+    "Details": "详情",
+    "Feedback": "反馈",
+    "Documentation": "文档",
+    "Changelog": "更新日志",
+    "Manage": "管理",
+    "Add": "添加",
+    "Remove": "移除",
+    "Update": "更新",
+    "Install": "安装",
+    "Uninstall": "卸载",
+    "Configure": "配置",
+    "Permissions": "权限",
+    "Tools": "工具",
+    "Agents": "智能体",
+    "Workflows": "工作流",
+    "Memory": "记忆",
+    "Knowledge": "知识库",
+    "Export": "导出",
+    "Import": "导入",
+}
+
+
+def _build_zh_i18n_js(enable: bool = True) -> str:
+    """生成无损 CDP DOM 简体中文实时翻译脚本（跳过代码/编辑器/输入框，支持一键还原）。"""
+    if not enable:
+        return """(() => {
+  try {
+    if (window.__agyZhObs) { window.__agyZhObs.disconnect(); window.__agyZhObs = null; }
+    if (window.__agyZhOrigText) {
+      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = w.nextNode())) {
+        const o = window.__agyZhOrigText.get(n);
+        if (o !== undefined && n.nodeValue !== o) n.nodeValue = o;
+      }
+    }
+    document.querySelectorAll('[data-agy-zh-ph]').forEach(el => {
+      el.setAttribute('placeholder', el.getAttribute('data-agy-zh-ph'));
+      el.removeAttribute('data-agy-zh-ph');
+    });
+    document.querySelectorAll('[data-agy-zh-aria]').forEach(el => {
+      el.setAttribute('aria-label', el.getAttribute('data-agy-zh-aria'));
+      el.removeAttribute('data-agy-zh-aria');
+    });
+    window.__agyZhEnabled = false;
+  } catch (e) {}
+})()"""
+
+    dict_json = json.dumps(_ZH_I18N_EXACT, ensure_ascii=False)
+    return f"""(() => {{
+  try {{
+    const EXACT = {dict_json};
+    if (!window.__agyZhOrigText) window.__agyZhOrigText = new WeakMap();
+    window.__agyZhEnabled = true;
+    const SKIP_SEL = 'pre,code,textarea,input,.monaco-editor,[contenteditable="true"],[data-message-author-role]';
+    const tr = (s) => {{
+      if (!s) return null;
+      const t = s.trim();
+      if (!t || !EXACT[t]) return null;
+      return s.replace(t, EXACT[t]);
+    }};
+    const applyNode = (n) => {{
+      if (!n || !n.parentElement) return;
+      if (n.parentElement.closest(SKIP_SEL)) return;
+      const cur = n.nodeValue;
+      if (!cur) return;
+      const next = tr(cur);
+      if (next && next !== cur) {{
+        if (!window.__agyZhOrigText.has(n)) window.__agyZhOrigText.set(n, cur);
+        n.nodeValue = next;
+      }}
+    }};
+    const applyAttrs = (root) => {{
+      if (!root || !root.querySelectorAll) return;
+      root.querySelectorAll('[placeholder],[aria-label]').forEach(el => {{
+        if (el.closest('.monaco-editor,[contenteditable="true"]')) return;
+        const ph = el.getAttribute('placeholder');
+        if (ph && EXACT[ph.trim()]) {{
+          if (!el.hasAttribute('data-agy-zh-ph')) el.setAttribute('data-agy-zh-ph', ph);
+          el.setAttribute('placeholder', EXACT[ph.trim()]);
+        }}
+        const ar = el.getAttribute('aria-label');
+        if (ar && EXACT[ar.trim()]) {{
+          if (!el.hasAttribute('data-agy-zh-aria')) el.setAttribute('data-agy-zh-aria', ar);
+          el.setAttribute('aria-label', EXACT[ar.trim()]);
+        }}
+      }});
+    }};
+    const walk = (root) => {{
+      if (!root) return;
+      const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = w.nextNode())) applyNode(n);
+      applyAttrs(root);
+    }};
+    walk(document.body);
+    if (window.__agyZhObs) window.__agyZhObs.disconnect();
+    window.__agyZhObs = new MutationObserver((muts) => {{
+      if (!window.__agyZhEnabled) return;
+      for (const m of muts) {{
+        if (m.type === 'characterData') applyNode(m.target);
+        else if (m.type === 'childList') {{
+          m.addedNodes.forEach(nd => {{
+            if (nd.nodeType === 3) applyNode(nd);
+            else if (nd.nodeType === 1) walk(nd);
+          }});
+        }}
+      }}
+    }});
+    window.__agyZhObs.observe(document.body, {{ childList: true, subtree: true, characterData: true }});
+  }} catch (e) {{}}
+}})()"""
+
+
+def _cdp_eval_on_pages(js: str, port: int = ZH_UI_CDP_PORT, timeout: float = 2.0) -> dict:
+    """纯 Python stdlib 通过本地回环 CDP 端口向 Antigravity 页面注入 JS（零第三方依赖）。"""
+    import base64
+    import hashlib
+    import struct
+
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=timeout) as resp:
+            targets = json.loads(resp.read().decode("utf-8", errors="ignore"))
+    except Exception:
+        return {
+            "ok": False,
+            "injected": 0,
+            "port": port,
+            "reason": "Antigravity 当前窗口未开启本地调试端口，切号重开一次即可生效",
+        }
+
+    pages = [t for t in (targets if isinstance(targets, list) else []) if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+    injected = 0
+    for pg in pages:
+        ws_url = str(pg["webSocketDebuggerUrl"])
+        parsed = urllib.parse.urlparse(ws_url)
+        host = parsed.hostname or "127.0.0.1"
+        p = parsed.port or port
+        path = parsed.path or "/"
+        if parsed.query:
+            path += f"?{parsed.query}"
+        sock = None
+        try:
+            sock = socket.create_connection((host, p), timeout=timeout)
+            ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+            req = (
+                f"GET {path} HTTP/1.1\r\n"
+                f"Host: {host}:{p}\r\n"
+                f"Upgrade: websocket\r\n"
+                f"Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {ws_key}\r\n"
+                f"Sec-WebSocket-Version: 13\r\n\r\n"
+            )
+            sock.sendall(req.encode("ascii"))
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+            if b"101" not in buf.split(b"\r\n", 1)[0]:
+                continue
+            payload = json.dumps({
+                "id": 1,
+                "method": "Runtime.evaluate",
+                "params": {"expression": js, "silent": True},
+            }).encode("utf-8")
+            mask = os.urandom(4)
+            plen = len(payload)
+            if plen < 126:
+                header = struct.pack("!BB", 0x81, 0x80 | plen)
+            elif plen < 65536:
+                header = struct.pack("!BBH", 0x81, 0x80 | 126, plen)
+            else:
+                header = struct.pack("!BBQ", 0x81, 0x80 | 127, plen)
+            masked = bytes(payload[i] ^ mask[i % 4] for i in range(plen))
+            sock.sendall(header + mask + masked)
+            injected += 1
+        except Exception:
+            continue
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+    return {"ok": injected > 0, "injected": injected, "port": port}
+
+
 def sync_handoff_to_3tb(content: str, filename: str = "HANDOFF_AUTO.md") -> Optional[str]:
     """安全原子镜像交接单至 3TB 母本，实现跨机器无缝上下文共享"""
     brain = detect_3tb_brain_dir()
@@ -2328,6 +2596,7 @@ def perform_switch(
     auto_paste: bool = False,
     is_login: bool = False,
     workspace: str = "",
+    zh_ui: bool = False,
 ) -> None:
     """
     安全切号编排（在 state_lock 之外运行，不阻塞状态查询）：
@@ -2404,6 +2673,16 @@ def perform_switch(
         except Exception:
             pass
 
+    if zh_ui:
+        def _bg_inject_zh():
+            js = _build_zh_i18n_js(True)
+            for delay_s in (3.0, 1.5):
+                time.sleep(delay_s)
+                res = _cdp_eval_on_pages(js)
+                if res.get("ok"):
+                    break
+        threading.Thread(target=_bg_inject_zh, daemon=True).start()
+
 
 def add_account(acc_id: str, note: str, state: dict) -> dict:
     """新建隔离账号实例 + 公共环境软链 + 桌面 .app 启动器"""
@@ -2455,7 +2734,7 @@ export USERPROFILE="{inst_dir}"
 export SSH_TTY=1
 export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 export ANTIGRAVITY_CREDENTIAL_SCOPE="{acc_id}"
-exec "/Applications/Antigravity.app/Contents/MacOS/Antigravity" --user-data-dir="{inst_dir}/data" "$@"
+exec "/Applications/Antigravity.app/Contents/MacOS/Antigravity" --user-data-dir="{inst_dir}/data" --remote-debugging-port={ZH_UI_CDP_PORT} --remote-allow-origins=http://127.0.0.1:{ZH_UI_CDP_PORT} "$@"
 """,
         encoding="utf-8",
     )
@@ -3149,6 +3428,7 @@ def main():
     parser.add_argument("--cli-calibrate", nargs=3, metavar=("ACC_ID", "PCT_5H", "PCT_7D"), help="校准账号真实剩余百分比")
     parser.add_argument("--cli-autostart", choices=["status", "on", "off"], help="查询或开关 macOS 开机自启")
     parser.add_argument("--cli-autopaste", choices=["status", "on", "off"], help="查询或开关切号后自动粘贴接力词")
+    parser.add_argument("--cli-zh-ui", choices=["status", "on", "off", "apply"], help="查询、开关或立即应用 Antigravity 免改包简体中文")
     parser.add_argument("--cli-handoff", action="store_true", help="生成 HANDOFF_AUTO.md 并复制接力词")
     parser.add_argument("--cli-handoff-save", nargs=2, metavar=("TRANSCRIPT", "NOTE"), help="按指定日志与特别交代生成交接单")
     parser.add_argument("--cli-config", nargs=3, metavar=("WORKSPACE", "LIMIT_5H", "LIMIT_7D"), help="更新工作区与预警阈值")
@@ -3273,6 +3553,23 @@ def main():
                     save_state(st)
                 print(json.dumps({"ok": True, "enabled": enabled}, ensure_ascii=False))
             return
+
+        if args.cli_zh_ui:
+            if args.cli_zh_ui == "status":
+                st = _read_state_snapshot()
+                print(json.dumps({"enabled": bool(st.get("zh_ui_enabled", False))}, ensure_ascii=False))
+            elif args.cli_zh_ui == "apply":
+                res = _cdp_eval_on_pages(_build_zh_i18n_js(True))
+                print(json.dumps(res, ensure_ascii=False))
+            else:
+                enabled = args.cli_zh_ui == "on"
+                with state_lock(shared=False):
+                    st = load_state()
+                    st["zh_ui_enabled"] = enabled
+                    save_state(st)
+                cdp_res = _cdp_eval_on_pages(_build_zh_i18n_js(enabled))
+                print(json.dumps({"ok": True, "enabled": enabled, "cdp": cdp_res}, ensure_ascii=False))
+            return
         if args.cli_autostart:
             plist = HOME / "Library" / "LaunchAgents" / "io.agyswitch.app.plist"
             if args.cli_autostart == "status":
@@ -3360,6 +3657,7 @@ def main():
                 "last_switch": state.get("last_switch", ""),
                 "switch_history": (state.get("switch_history") or [])[:10],
                 "auto_paste": bool(state.get("auto_paste", False)),
+                "zh_ui_enabled": bool(state.get("zh_ui_enabled", False)),
                 "tb3_online": bool(tb3_dir),
                 "tb3_mount": str(tb3_dir or ""),
                 "network": cached_net,
@@ -3451,6 +3749,7 @@ def main():
                 auto_paste=bool(snap.get("auto_paste", False)),
                 is_login=is_login,
                 workspace=ws,
+                zh_ui=bool(snap.get("zh_ui_enabled", False)),
             )
 
             gemini_synced = False

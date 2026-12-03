@@ -668,6 +668,17 @@ class TestAgySwitchEngine(unittest.TestCase):
             ranked = server.pick_best_candidates(accounts, "cur")
             self.assertEqual(ranked[0]["id"], "full")
 
+    def test_zh_i18n_js_and_cdp_graceful_fallback(self):
+        js_on = server._build_zh_i18n_js(True)
+        self.assertIn("Orchestrator Settings", js_on)
+        self.assertIn("编排器设置", js_on)
+        js_off = server._build_zh_i18n_js(False)
+        self.assertIn("__agyZhOrigText", js_off)
+        # Unused local port should fail gracefully without raising
+        res = server._cdp_eval_on_pages(js_on, port=59999, timeout=0.3)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["injected"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

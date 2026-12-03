@@ -19,6 +19,7 @@ final class SwitchStore: ObservableObject {
     @Published var isRefreshing: Bool = false
     @Published var autoStartEnabled: Bool = false
     @Published var autoPasteEnabled: Bool = false
+    @Published var zhUIEnabled: Bool = false
     @Published var networkStatus: NetworkStatusInfo?
     @Published var clashStatus: ClashStatusInfo?
     @Published var isProbingNetwork: Bool = false
@@ -244,6 +245,9 @@ final class SwitchStore: ObservableObject {
                 if let ap = decoded.auto_paste {
                     self.autoPasteEnabled = ap
                 }
+                if let zh = decoded.zh_ui_enabled {
+                    self.zhUIEnabled = zh
+                }
                 if self.networkStatus == nil, let cachedNet = decoded.network {
                     self.networkStatus = cachedNet
                 }
@@ -349,6 +353,37 @@ final class SwitchStore: ObservableObject {
             successToast: enabled ? "已开启切号后自动粘贴（仅焦点在 Antigravity 时触发）" : "已关闭切号后自动粘贴"
         ) { [weak self] _ in
             self?.autoPasteEnabled = enabled
+        }
+    }
+
+    func setZhUI(_ enabled: Bool) {
+        runMutation(
+            ["--cli-zh-ui", enabled ? "on" : "off"],
+            successToast: enabled ? "已开启免改包简体中文（下次切号/重开 Antigravity 自动生效）" : "已关闭免改包简体中文"
+        ) { [weak self] _ in
+            self?.zhUIEnabled = enabled
+        }
+    }
+
+    func applyZhUINow() {
+        cliQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-zh-ui", "apply"])
+            DispatchQueue.main.async {
+                if res.exitCode == 0,
+                   let data = res.data,
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if (obj["ok"] as? Bool) == true {
+                        let cnt = obj["injected"] as? Int ?? 1
+                        self.showToast("已对 \(cnt) 个 Antigravity 窗口注入简体中文", kind: .success)
+                    } else {
+                        let reason = obj["reason"] as? String ?? "切号重开一次 Antigravity 即可生效"
+                        self.showToast(reason, kind: .warning)
+                    }
+                } else {
+                    self.showToast("中文注入执行失败", kind: .error)
+                }
+            }
         }
     }
 

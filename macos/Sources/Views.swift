@@ -1121,6 +1121,15 @@ struct SettingsView: View {
                     get: { store.autoPasteEnabled },
                     set: { store.setAutoPaste($0) }
                 ))
+                HStack {
+                    Toggle("Antigravity 免改包简体中文（不破坏官方自动更新）", isOn: Binding(
+                        get: { store.zhUIEnabled },
+                        set: { store.setZhUI($0) }
+                    ))
+                    Spacer()
+                    Button("立即生效") { store.applyZhUINow() }
+                        .buttonStyle(SubtlePillButtonStyle())
+                }
             }
 
             HStack {

@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "6.1.0"
+let APP_VERSION = "6.2.0"
 
 enum ToastKind {
     case info, success, warning, error
@@ -188,6 +188,7 @@ struct StatusPayload: Decodable {
     let last_switch: String?
     let switch_history: [SwitchRecord]?
     let auto_paste: Bool?
+    let zh_ui_enabled: Bool?
     let tb3_online: Bool?
     let tb3_mount: String?
     let network: NetworkStatusInfo?
