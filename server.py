@@ -2453,6 +2453,8 @@ def add_account(acc_id: str, note: str, state: dict) -> dict:
 export HOME="{inst_dir}"
 export USERPROFILE="{inst_dir}"
 export SSH_TTY=1
+export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+export ANTIGRAVITY_CREDENTIAL_SCOPE="{acc_id}"
 exec "/Applications/Antigravity.app/Contents/MacOS/Antigravity" --user-data-dir="{inst_dir}/data" "$@"
 """,
         encoding="utf-8",
