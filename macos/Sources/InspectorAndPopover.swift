@@ -146,6 +146,11 @@ struct AccountInspectorView: View {
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundColor(.secondary)
                             Spacer()
+                            if let rt = cq.g4_reset_at, !rt.isEmpty {
+                                Text("重置 \(rt)")
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(DS.brandOrange)
+                            }
                             Text(cq.updated_at)
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundColor(.secondary)

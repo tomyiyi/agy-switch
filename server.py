@@ -24,11 +24,11 @@ import time
 import urllib.parse
 import urllib.request
 import urllib.error
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "6.2.0"
+APP_VERSION = "6.3.0"
 ZH_UI_CDP_PORT = 9229
 
 _raw_home = str(Path.home())
@@ -107,6 +107,7 @@ def load_state() -> dict:
         "last_gemini_switch": "",
         "switch_history": [],
         "auto_paste": False,
+        "group_nodes": {},
     }
     if STATE_FILE.exists():
         try:
@@ -120,6 +121,8 @@ def load_state() -> dict:
                     base["gemini_notes"] = loaded["gemini_notes"]
                 if isinstance(loaded.get("calibrations"), dict):
                     base["calibrations"] = loaded["calibrations"]
+                if isinstance(loaded.get("group_nodes"), dict):
+                    base["group_nodes"] = loaded["group_nodes"]
                 if isinstance(loaded.get("workspace"), str) and loaded["workspace"].strip():
                     base["workspace"] = loaded["workspace"].strip()
                 if isinstance(loaded.get("workspaces"), list):
@@ -1311,6 +1314,8 @@ def _load_cockpit_quota_cache() -> Dict[str, dict]:
             g4_carbon = None
             g4_flash = None
             claude_pct = None
+            g4_reset_at = ""
+            g4_reset_in_min = 0
             if isinstance(models, dict):
                 for mid, m in models.items():
                     if not isinstance(m, dict):
@@ -1323,6 +1328,17 @@ def _load_cockpit_quota_cache() -> Dict[str, dict]:
                     if rem is None:
                         continue
                     pct = max(0, min(100, int(round(float(rem) * 100))))
+                    rt = str(qi.get("resetTime") or "").strip()
+                    if ("neon" in ml or "carbon" in ml) and rt and not g4_reset_at:
+                        try:
+                            dt_utc = datetime.strptime(rt[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+                            dt_loc = dt_utc.astimezone()
+                            diff_sec = (dt_utc - datetime.now(timezone.utc)).total_seconds()
+                            if diff_sec > 0:
+                                g4_reset_at = dt_loc.strftime("%H:%M")
+                                g4_reset_in_min = max(1, int(round(diff_sec / 60.0)))
+                        except Exception:
+                            pass
                     if "neon" in ml:
                         g4_neon = pct
                     elif "carbon" in ml:
@@ -1340,6 +1356,8 @@ def _load_cockpit_quota_cache() -> Dict[str, dict]:
                     "g4_carbon_pct": g4_carbon,
                     "g4_flash_pct": g4_flash,
                     "claude_pct": claude_pct,
+                    "g4_reset_at": g4_reset_at,
+                    "g4_reset_in_min": g4_reset_in_min,
                 }
         except Exception:
             continue
@@ -2734,6 +2752,7 @@ export USERPROFILE="{inst_dir}"
 export SSH_TTY=1
 export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 export ANTIGRAVITY_CREDENTIAL_SCOPE="{acc_id}"
+export GOMEMLIMIT=4GiB
 exec "/Applications/Antigravity.app/Contents/MacOS/Antigravity" --user-data-dir="{inst_dir}/data" --remote-debugging-port={ZH_UI_CDP_PORT} --remote-allow-origins=http://127.0.0.1:{ZH_UI_CDP_PORT} "$@"
 """,
         encoding="utf-8",
@@ -3429,6 +3448,7 @@ def main():
     parser.add_argument("--cli-autostart", choices=["status", "on", "off"], help="查询或开关 macOS 开机自启")
     parser.add_argument("--cli-autopaste", choices=["status", "on", "off"], help="查询或开关切号后自动粘贴接力词")
     parser.add_argument("--cli-zh-ui", choices=["status", "on", "off", "apply"], help="查询、开关或立即应用 Antigravity 免改包简体中文")
+    parser.add_argument("--cli-group-node", nargs=2, metavar=("GROUP", "NODE"), help="为指定家庭组绑定专属 Clash 节点（NODE 为空串则解绑）")
     parser.add_argument("--cli-handoff", action="store_true", help="生成 HANDOFF_AUTO.md 并复制接力词")
     parser.add_argument("--cli-handoff-save", nargs=2, metavar=("TRANSCRIPT", "NOTE"), help="按指定日志与特别交代生成交接单")
     parser.add_argument("--cli-config", nargs=3, metavar=("WORKSPACE", "LIMIT_5H", "LIMIT_7D"), help="更新工作区与预警阈值")
@@ -3658,6 +3678,7 @@ def main():
                 "switch_history": (state.get("switch_history") or [])[:10],
                 "auto_paste": bool(state.get("auto_paste", False)),
                 "zh_ui_enabled": bool(state.get("zh_ui_enabled", False)),
+                "group_nodes": state.get("group_nodes") or {},
                 "tb3_online": bool(tb3_dir),
                 "tb3_mount": str(tb3_dir or ""),
                 "network": cached_net,
@@ -3741,6 +3762,14 @@ def main():
                     pass
 
             # 先执行安全退出与拉起（若旧实例拒绝退出则抛异常直接返回 error，不污染冷却与历史状态！）
+            tgt_grp_upper = (target.get("family_group") or "").strip().upper()
+            bound_node = str((snap.get("group_nodes") or {}).get(tgt_grp_upper) or "").strip()
+            if bound_node:
+                try:
+                    switch_clash_node(node=bound_node, group="")
+                except Exception:
+                    pass
+
             perform_switch(
                 target["app_path"],
                 target["label"],
@@ -3828,6 +3857,21 @@ def main():
                 }
                 save_state(state)
                 print(json.dumps({"ok": True}, ensure_ascii=False))
+                return
+
+            if args.cli_group_node:
+                grp_key = (args.cli_group_node[0] or "").strip().upper()
+                node_val = (args.cli_group_node[1] or "").strip()
+                if not grp_key:
+                    raise ValueError("家庭组名称不能为空")
+                gn = dict(state.get("group_nodes") or {})
+                if node_val:
+                    gn[grp_key] = node_val
+                else:
+                    gn.pop(grp_key, None)
+                state["group_nodes"] = gn
+                save_state(state)
+                print(json.dumps({"ok": True, "group_nodes": gn}, ensure_ascii=False))
                 return
 
             if args.cli_note:

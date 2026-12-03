@@ -235,7 +235,8 @@ struct CockpitStyleAccountCard: View {
                         HStack(spacing: 4) {
                             HStack(spacing: 3.5) {
                                 Circle().fill(g4Color).frame(width: 5, height: 5)
-                                Text(acc.displayModelBadge)
+                                let resetSuffix = ((g4Pct ?? 100) <= 35 && !(cq.g4_reset_at ?? "").isEmpty) ? " · \(cq.g4_reset_at!)" : ""
+                                Text(acc.displayModelBadge + resetSuffix)
                                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                             }
                             .foregroundColor(g4Color)

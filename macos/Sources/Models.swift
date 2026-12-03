@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "6.2.0"
+let APP_VERSION = "6.3.0"
 
 enum ToastKind {
     case info, success, warning, error
@@ -13,6 +13,8 @@ struct CockpitQuotaInfo: Decodable {
     let g4_carbon_pct: Int?
     let g4_flash_pct: Int?
     let claude_pct: Int?
+    let g4_reset_at: String?
+    let g4_reset_in_min: Int?
 }
 
 struct AccountInfo: Decodable, Identifiable {

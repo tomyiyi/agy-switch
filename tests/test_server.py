@@ -679,6 +679,26 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertEqual(res["injected"], 0)
 
+    def test_cockpit_reset_time_parsing_py39(self):
+        from datetime import datetime, timedelta, timezone
+        future_iso = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            cdir = home / ".cockpit_tools" / "cache" / "quota_api_v1_desktop" / "authorized"
+            cdir.mkdir(parents=True)
+            (cdir / "r.json").write_text(json.dumps({
+                "email": "reset@gmail.com",
+                "updatedAt": 1796201293484,
+                "payload": {"models": {
+                    "gemini-4-neon-high": {"quotaInfo": {"remainingFraction": 0.12, "resetTime": future_iso}},
+                }},
+            }), encoding="utf-8")
+            with mock.patch.object(server, "HOME", home):
+                cmap = server._load_cockpit_quota_cache()
+                self.assertEqual(cmap["reset@gmail.com"]["g4_neon_pct"], 12)
+                self.assertTrue(len(cmap["reset@gmail.com"]["g4_reset_at"]) == 5)
+                self.assertGreater(cmap["reset@gmail.com"]["g4_reset_in_min"], 60)
+
 
 if __name__ == "__main__":
     unittest.main()
