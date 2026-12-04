@@ -15,8 +15,11 @@ struct DashboardView: View {
         let activeAcc = accounts.first(where: { $0.running })
         let activeGroupKey = activeAcc.map { FamilyVisual.from($0).groupKey }
         let relayReadyCount = accounts.filter { !$0.running && $0.logged_in && $0.health != "cooldown" && !$0.isFlagged }.count
+        let cooldownCount = accounts.filter { !$0.running && $0.health == "cooldown" }.count
         let g4ReadyCount = accounts.filter { $0.hasGemini4 && $0.logged_in }.count
         let recommended = Array(store.recommendedAccounts.prefix(6))
+        let recIds = Set(recommended.map(\.id))
+        let otherAccounts = recommended + accounts.filter { !$0.running && !recIds.contains($0.id) }
         let topTarget = recommended.first
         let selectedTarget = recommended.first(where: { $0.id == selectedRecId }) ?? topTarget
 
@@ -95,12 +98,20 @@ struct DashboardView: View {
                         Spacer()
 
                         if let a = activeAcc, a.reset_5h_min > 0 {
-                            Text("\(a.reset_5h_min / 60)h\(a.reset_5h_min % 60)m 重置")
+                            Text("5h重置 \(a.reset_5h_min / 60)h\(a.reset_5h_min % 60)m")
                                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                 .foregroundColor(Color(red: 1.0, green: 0.76, blue: 0.35))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
                                 .background(Capsule().fill(Color.orange.opacity(0.18)))
+                        }
+                        if let a = activeAcc, let resetAt = a.cockpit_quota?.g4_reset_at, !resetAt.isEmpty {
+                            Text("复位 \(resetAt)")
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .foregroundColor(Color(red: 0.85, green: 0.76, blue: 1.0))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color(red: 0.55, green: 0.36, blue: 0.96).opacity(0.28)))
                         }
                     }
 
@@ -170,6 +181,9 @@ struct DashboardView: View {
                                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                     .foregroundColor(Color(red: 0.78, green: 0.66, blue: 1.0))
                             }
+                            Text("共 \(accounts.count) 号 · 1 运行\(cooldownCount > 0 ? " · \(cooldownCount) 冷却" : "")")
+                                .font(.system(size: 9.5))
+                                .foregroundColor(.white.opacity(0.55))
                         }
                         Spacer(minLength: 0)
                     }
@@ -405,7 +419,7 @@ struct DashboardView: View {
                     .frame(width: 380)
                 }
 
-                if let pools = store.status?.family_pools, !pools.isEmpty {
+                if let pools = store.status?.family_pools, pools.contains(where: { $0.is_shared_pool }) {
                     let hasAnyFamily = pools.contains { $0.group.count == 1 }
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -465,8 +479,7 @@ struct DashboardView: View {
                     }
                 }
 
-                // 跨家庭 / 独立账号智能接力候选池（Bento 容器重构）
-                let readyRecCount = recommended.filter { $0.logged_in && $0.health != "cooldown" && !$0.isFlagged && !$0.isEmailMismatch }.count
+                // 跨家庭 / 全池账号接力总览（Bento 容器：展示全部非运行账号，不遗漏冷却/Flash 号）
                 let hasFamilyGroups = (store.status?.accounts ?? []).contains { !$0.groupLetter.isEmpty }
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
@@ -485,18 +498,32 @@ struct DashboardView: View {
                                 .foregroundColor(DS.brandGreen)
                         }
 
-                        VStack(alignment: .leading, spacing: 1.5) {
+                        VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(hasFamilyGroups ? "跨家庭接力候选池" : "智能接力候选池")
+                                Text(hasFamilyGroups ? "跨家庭接力总览" : "全池账号接力总览")
                                     .font(.system(size: 14, weight: .bold))
-                                Text("立即可用 \(readyRecCount)/\(recommended.count)")
+                                Text("可接力 \(relayReadyCount)/\(otherAccounts.count)")
                                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                    .foregroundColor(readyRecCount > 0 ? DS.brandGreen : .secondary)
+                                    .foregroundColor(relayReadyCount > 0 ? DS.brandGreen : .secondary)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
-                                    .background(Capsule().fill((readyRecCount > 0 ? DS.brandGreen : Color.secondary).opacity(0.12)))
+                                    .background(Capsule().fill((relayReadyCount > 0 ? DS.brandGreen : Color.secondary).opacity(0.12)))
+                                Text("支持 G4 \(g4ReadyCount)/\(accounts.count)")
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(DS.brandPurple)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(DS.brandPurple.opacity(0.12)))
+                                if cooldownCount > 0 {
+                                    Text("冷却中 \(cooldownCount)")
+                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                        .foregroundColor(DS.brandOrange)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(DS.brandOrange.opacity(0.12)))
+                                }
                             }
-                            Text(hasFamilyGroups ? "自动避开当前家庭组 · 独享与 G4 账号优先" : "按可用性、G4 模型与 5h 剩余轮次智能排序")
+                            Text(hasFamilyGroups ? "自动避开当前家庭组 · 独享与 G4 账号优先" : "按可用性、G4 模型与 5h 剩余轮次智能排序 · 含冷却与备用号完整状态")
                                 .font(.system(size: 11))
                                 .foregroundColor(.secondary)
                         }
@@ -515,7 +542,7 @@ struct DashboardView: View {
                         }
                     }
 
-                    if recommended.isEmpty {
+                    if otherAccounts.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "checkmark.seal")
                                 .foregroundColor(.secondary)
@@ -528,12 +555,12 @@ struct DashboardView: View {
                         .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(DS.insetBg))
                     } else {
                         LazyVGrid(columns: DS.cardGridColumns, spacing: DS.gridSpacing) {
-                            ForEach(Array(recommended.enumerated()), id: \.element.id) { idx, acc in
+                            ForEach(otherAccounts) { acc in
                                 CockpitStyleAccountCard(
                                     acc: acc,
                                     isBusy: store.isBusy,
                                     activeGroupKey: activeGroupKey,
-                                    isTopRecommended: idx == 0,
+                                    isTopRecommended: acc.id == recommended.first?.id,
                                     isSelected: selectedRecId == acc.id || store.inspectedAccountId == acc.id,
                                     onSelect: {
                                         withAnimation(.easeOut(duration: 0.15)) {

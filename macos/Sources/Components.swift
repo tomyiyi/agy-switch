@@ -148,6 +148,87 @@ struct CockpitStyleAccountCard: View {
 
     @State private var isHovered: Bool = false
 
+    private func formatDurationShort(_ mins: Int) -> String {
+        if mins >= 1440 {
+            let d = mins / 1440
+            let h = (mins % 1440) / 60
+            return h > 0 ? "\(d)天\(h)h" : "\(d)天"
+        }
+        if mins >= 60 {
+            let h = mins / 60
+            let m = mins % 60
+            return m > 0 ? "\(h)h\(m)m" : "\(h)h"
+        }
+        return "\(max(1, mins))m"
+    }
+
+    @ViewBuilder
+    private var resetStatusBar: some View {
+        let cq = acc.cockpit_quota
+        let resetAt = (cq?.g4_reset_at ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let inMin = cq?.g4_reset_in_min ?? 0
+
+        if acc.health == "cooldown" && acc.cooldown_remaining_min > 0 {
+            HStack(spacing: 6) {
+                Image(systemName: "snowflake")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("冷却解除：约 \(formatDurationShort(acc.cooldown_remaining_min)) 后")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                Spacer(minLength: 4)
+                if !resetAt.isEmpty {
+                    Text("复位 \(resetAt)")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                }
+            }
+            .foregroundColor(DS.brandOrange)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.brandOrange.opacity(0.11)))
+        } else if !resetAt.isEmpty {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("额度复位 \(resetAt)\(inMin > 0 ? "（\(formatDurationShort(inMin))后）" : "")")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if acc.reset_5h_min > 0 {
+                    Text("5h重置 \(formatDurationShort(acc.reset_5h_min))")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+            }
+            .foregroundColor(DS.brandPurple)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.brandPurple.opacity(0.09)))
+        } else if acc.reset_5h_min > 0 {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("5h 窗口重置：\(formatDurationShort(acc.reset_5h_min)) 后")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(DS.brandBlue)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.brandBlue.opacity(0.09)))
+        } else if acc.logged_in {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("额度就绪 · 空闲随时可切")
+                    .font(.system(size: 10.5, weight: .medium))
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(DS.brandGreen)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.brandGreen.opacity(0.08)))
+        }
+    }
+
     var body: some View {
         let fam = FamilyVisual.from(acc)
         let isSameGroupAsActive = !acc.running && fam.groupKey != "未分组" && fam.groupKey == activeGroupKey
@@ -242,8 +323,7 @@ struct CockpitStyleAccountCard: View {
                         HStack(spacing: 4) {
                             HStack(spacing: 3.5) {
                                 Circle().fill(g4Color).frame(width: 5, height: 5)
-                                let resetSuffix = ((g4Pct ?? 100) <= 35 && !(cq.g4_reset_at ?? "").isEmpty) ? " · \(cq.g4_reset_at!)" : ""
-                                Text(acc.displayModelBadge + resetSuffix)
+                                Text(acc.displayModelBadge)
                                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                             }
                             .foregroundColor(g4Color)
@@ -311,6 +391,9 @@ struct CockpitStyleAccountCard: View {
                 }
                 Spacer(minLength: 0)
             }
+
+            // 醒目额度复位 / 冷却解除条
+            resetStatusBar
 
             Divider().opacity(0.55)
 
