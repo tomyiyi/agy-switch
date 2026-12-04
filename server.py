@@ -2805,7 +2805,7 @@ def unify_shared_assets() -> dict:
 def sync_orchestrator_model_settings() -> dict:
     """统一同步全池账号的 .gemini/config/config.json -> userSettings（规划模型=Gemini 4 Neon Medium, 执行模型=Gemini 4 Hydrogen Low）。"""
     flash_only_ids = {"1-suyhghsum", "4-djgarbage77", "6-tomyi0705"}
-    roots = [("main", Path.home())]
+    roots = [("main", HOME)]
     if MULTI_DIR.exists():
         for d in sorted(MULTI_DIR.iterdir()):
             if d.is_dir() and not d.name.startswith("."):
