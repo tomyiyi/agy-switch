@@ -370,8 +370,8 @@ struct DashboardView: View {
 
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 14) {
-                        heroCard.frame(minWidth: 440)
-                        vialCard.frame(width: 315)
+                        heroCard.frame(minWidth: 400)
+                        vialCard.frame(minWidth: 280, maxWidth: 360)
                     }
                     VStack(spacing: 12) {
                         heroCard
@@ -462,36 +462,99 @@ struct DashboardView: View {
                     }
                 }
 
-                // 跨家庭组智能推荐池
-                HStack(alignment: .firstTextBaseline) {
-                    Text("跨家庭组推荐接力池")
-                        .font(.system(size: 14, weight: .bold))
-                    Text("自动避开当前家庭组 · 独享组排第一")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.secondary)
-                    Spacer()
-                }
+                // 跨家庭 / 独立账号智能接力候选池（Bento 容器重构）
+                let readyRecCount = recommended.filter { $0.logged_in && $0.health != "cooldown" && !$0.isFlagged && !$0.isEmailMismatch }.count
+                let hasFamilyGroups = (store.status?.accounts ?? []).contains { !$0.groupLetter.isEmpty }
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [DS.brandGreen.opacity(0.22), DS.brandTeal.opacity(0.16)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 28, height: 28)
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundColor(DS.brandGreen)
+                        }
 
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 295, maximum: 420), spacing: 12)], spacing: 12) {
-                    ForEach(Array(recommended.enumerated()), id: \.element.id) { idx, acc in
-                        CockpitStyleAccountCard(
-                            acc: acc,
-                            isBusy: store.isBusy,
-                            activeGroupKey: activeGroupKey,
-                            isTopRecommended: idx == 0,
-                            isSelected: selectedRecId == acc.id || store.inspectedAccountId == acc.id,
-                            onSelect: {
-                                withAnimation(.easeOut(duration: 0.15)) {
-                                    selectedRecId = (selectedRecId == acc.id) ? nil : acc.id
-                                    store.inspectedAccountId = acc.id
-                                }
-                            },
-                            onSwitch: { store.switchTo(acc.id) },
-                            onToggleCooldown: { store.setCooldown(acc.id, hours: 5) },
-                            onSetModelTier: { tier in store.setModelTier(acc.id, tier: tier) }
-                        )
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            HStack(spacing: 6) {
+                                Text(hasFamilyGroups ? "跨家庭接力候选池" : "智能接力候选池")
+                                    .font(.system(size: 14, weight: .bold))
+                                Text("立即可用 \(readyRecCount)/\(recommended.count)")
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(readyRecCount > 0 ? DS.brandGreen : .secondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill((readyRecCount > 0 ? DS.brandGreen : Color.secondary).opacity(0.12)))
+                            }
+                            Text(hasFamilyGroups ? "自动避开当前家庭组 · 独享与 G4 账号优先" : "按可用性、G4 模型与 5h 剩余轮次智能排序")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        if let topAcc = recommended.first, !topAcc.running, topAcc.app_exists {
+                            Button {
+                                store.switchTo(topAcc.id)
+                            } label: {
+                                Label("切到首选 \(topAcc.label)", systemImage: "bolt.fill")
+                            }
+                            .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: DS.brandGreen))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .disabled(store.isBusy)
+                        }
+                    }
+
+                    if recommended.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.seal")
+                                .foregroundColor(.secondary)
+                            Text("暂无其他可接力候选账号，可在「账号池」查看全部账号状态。")
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(DS.insetBg))
+                    } else {
+                        LazyVGrid(columns: DS.cardGridColumns, spacing: DS.gridSpacing) {
+                            ForEach(Array(recommended.enumerated()), id: \.element.id) { idx, acc in
+                                CockpitStyleAccountCard(
+                                    acc: acc,
+                                    isBusy: store.isBusy,
+                                    activeGroupKey: activeGroupKey,
+                                    isTopRecommended: idx == 0,
+                                    isSelected: selectedRecId == acc.id || store.inspectedAccountId == acc.id,
+                                    onSelect: {
+                                        withAnimation(.easeOut(duration: 0.15)) {
+                                            selectedRecId = (selectedRecId == acc.id) ? nil : acc.id
+                                            store.inspectedAccountId = acc.id
+                                        }
+                                    },
+                                    onSwitch: { store.switchTo(acc.id) },
+                                    onToggleCooldown: { store.setCooldown(acc.id, hours: 5) },
+                                    onSetModelTier: { tier in store.setModelTier(acc.id, tier: tier) }
+                                )
+                            }
+                        }
                     }
                 }
+                .padding(14)
+                .background(
+                    RoundedRectangle(cornerRadius: DS.cardRadius, style: .continuous)
+                        .fill(DS.cardBg.opacity(0.65))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: DS.cardRadius, style: .continuous)
+                        .stroke(DS.border, lineWidth: 1)
+                )
 
                 // 最近接力轨迹 + 3 步引导合并底栏
                 VStack(alignment: .leading, spacing: 8) {
@@ -557,6 +620,27 @@ struct AccountsView: View {
     @State private var deletingAcc: AccountInfo? = nil
     @State private var showDeleteConfirm: Bool = false
 
+    private func accountSortRank(_ acc: AccountInfo) -> Int {
+        if acc.running { return 0 }
+        let isReady = acc.logged_in && acc.health != "cooldown" && !acc.isFlagged && !acc.isEmailMismatch
+        if isReady {
+            if acc.id == "main" { return 1 }
+            return acc.hasGemini4 ? 2 : 3
+        }
+        if acc.health == "cooldown" { return 4 }
+        return 5
+    }
+
+    private func sortAccountsForDisplay(_ items: [AccountInfo]) -> [AccountInfo] {
+        items.sorted { a, b in
+            let ra = accountSortRank(a)
+            let rb = accountSortRank(b)
+            if ra != rb { return ra < rb }
+            if a.isGroupManager != b.isGroupManager { return a.isGroupManager }
+            return a.label.localizedStandardCompare(b.label) == .orderedAscending
+        }
+    }
+
     private func buildSections(_ list: [AccountInfo]) -> [(key: String, tint: Color, isSoloSection: Bool, items: [AccountInfo])] {
         var bucket: [String: (tint: Color, items: [AccountInfo])] = [:]
         for acc in list {
@@ -566,11 +650,7 @@ struct AccountsView: View {
             bucket[fam.groupKey] = entry
         }
         return bucket.map { (k, v) in
-            let sortedItems = v.items.sorted { a, b in
-                if a.isGroupManager != b.isGroupManager { return a.isGroupManager }
-                if a.logged_in != b.logged_in { return a.logged_in }
-                return a.label < b.label
-            }
+            let sortedItems = sortAccountsForDisplay(v.items)
             let isSolo = k != "未分组" && sortedItems.contains(where: { $0.isSoloGroup })
             return (key: k, tint: v.tint, isSoloSection: isSolo, items: sortedItems)
         }.sorted { a, b in
@@ -600,7 +680,7 @@ struct AccountsView: View {
                 }
             }
         } else if layoutMode == "compact" {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 185, maximum: 240), spacing: 10)], spacing: 10) {
+            LazyVGrid(columns: DS.compactGridColumns, spacing: 10) {
                 ForEach(items) { acc in
                     CompactMiniAccountCard(
                         acc: acc,
@@ -612,7 +692,7 @@ struct AccountsView: View {
                 }
             }
         } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 255, maximum: 350), spacing: 12)], spacing: 12) {
+            LazyVGrid(columns: DS.cardGridColumns, spacing: DS.gridSpacing) {
                 ForEach(items) { acc in
                     CockpitStyleAccountCard(
                         acc: acc,
@@ -644,7 +724,7 @@ struct AccountsView: View {
         let activeAcc = all.first(where: { $0.running })
         let activeGroupKey = activeAcc.map { FamilyVisual.from($0).groupKey }
         let topRecId = store.topRecommendedAccount?.id
-        let filtered = all.filter { acc in
+        let filtered = sortAccountsForDisplay(all.filter { acc in
             let matchFilter = (filter == "all")
                 || (filter == "ready" && acc.logged_in && acc.health != "cooldown" && !acc.isFlagged && !acc.isEmailMismatch)
                 || (filter == "cooldown" && acc.health == "cooldown")
@@ -658,7 +738,7 @@ struct AccountsView: View {
                 || acc.note.localizedCaseInsensitiveContains(q)
                 || acc.displayModelBadge.localizedCaseInsensitiveContains(q)
             return matchFilter && matchG4 && matchSearch
-        }
+        })
         let sections = buildSections(filtered)
 
         VStack(alignment: .leading, spacing: 12) {
@@ -698,41 +778,38 @@ struct AccountsView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 }
 
-                // 第 2 行：状态筛选 + G4 专属过滤 + 分组/布局视图控制
-                HStack(spacing: 8) {
-                    Picker("", selection: $filter) {
-                        Text("全部 (\(all.count))").tag("all")
-                        Text("可用 (\(all.filter { $0.logged_in && $0.health != "cooldown" && !$0.isFlagged && !$0.isEmailMismatch }.count))").tag("ready")
-                        Text("待处理 (\(all.filter { !$0.logged_in || $0.isFlagged || $0.isEmailMismatch }.count))").tag("pending")
-                        Text("冷却 (\(all.filter { $0.health == "cooldown" }.count))").tag("cooldown")
+                // 第 2 行：自适应状态筛选 + G4 专属过滤 + 分组/布局视图控制（窄窗自动换行绝不重叠）
+                let g4Count = all.filter { $0.hasGemini4 }.count
+                let statusPicker = Picker("", selection: $filter) {
+                    Text("全部 (\(all.count))").tag("all")
+                    Text("可用 (\(all.filter { $0.logged_in && $0.health != "cooldown" && !$0.isFlagged && !$0.isEmailMismatch }.count))").tag("ready")
+                    Text("待处理 (\(all.filter { !$0.logged_in || $0.isFlagged || $0.isEmailMismatch }.count))").tag("pending")
+                    Text("冷却 (\(all.filter { $0.health == "cooldown" }.count))").tag("cooldown")
+                }
+                .pickerStyle(.segmented)
+                .fixedSize(horizontal: true, vertical: false)
+
+                let g4ToggleBtn = Button(action: { onlyGemini4.toggle() }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text("仅看 G4 (\(g4Count))")
+                            .font(.system(size: 11, weight: .semibold))
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 268)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundColor(onlyGemini4 ? .white : .purple)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(onlyGemini4 ? Color.purple : Color.purple.opacity(0.11))
+                            .overlay(Capsule().stroke(Color.purple.opacity(0.32), lineWidth: 1))
+                    )
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .help("只显示已升级 Gemini 4 的账号（可在卡片右键手动标记 G4 / G3.8）")
 
-                    let g4Count = all.filter { $0.hasGemini4 }.count
-                    Button(action: { onlyGemini4.toggle() }) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 10.5, weight: .bold))
-                            Text("仅看 G4 (\(g4Count))")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                        .foregroundColor(onlyGemini4 ? .white : .purple)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(
-                            Capsule()
-                                .fill(onlyGemini4 ? Color.purple : Color.purple.opacity(0.11))
-                                .overlay(Capsule().stroke(Color.purple.opacity(0.32), lineWidth: 1))
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .help("只显示已升级 Gemini 4 的账号（可在卡片右键手动标记 G4 / G3.8）")
-
-                    Spacer(minLength: 6)
-
+                let rightControls = HStack(spacing: 8) {
                     Button(action: {
                         groupByFamily.toggle()
                         UserDefaults.standard.set(groupByFamily, forKey: "agy_group_family")
@@ -767,8 +844,28 @@ struct AccountsView: View {
                         UserDefaults.standard.set(newVal, forKey: "agy_layout")
                     }
                 }
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        statusPicker
+                        g4ToggleBtn
+                        Spacer(minLength: 8)
+                        rightControls
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            statusPicker
+                            Spacer(minLength: 4)
+                        }
+                        HStack(spacing: 8) {
+                            g4ToggleBtn
+                            Spacer(minLength: 6)
+                            rightControls
+                        }
+                    }
+                }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, DS.pagePadding)
             .padding(.top, 14)
 
             ScrollView {

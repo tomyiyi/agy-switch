@@ -151,12 +151,13 @@ struct CockpitStyleAccountCard: View {
     var body: some View {
         let fam = FamilyVisual.from(acc)
         let isSameGroupAsActive = !acc.running && fam.groupKey != "未分组" && fam.groupKey == activeGroupKey
+        let isReady = acc.logged_in && acc.health != "cooldown" && !acc.isFlagged && !acc.isEmailMismatch
         let badgeColor: Color = acc.running
             ? DS.brandBlue
             : (!acc.logged_in || acc.isEmailMismatch ? DS.brandOrange : (acc.health == "cooldown" ? DS.brandRed : (fam.isFlagged ? DS.brandOrange : DS.brandGreen)))
         let badgeText: String? = acc.running
             ? "当前运行"
-            : (!acc.logged_in ? "待登录" : (acc.isEmailMismatch ? "需重登" : (acc.health == "cooldown" ? "冷却 \(acc.cooldown_remaining_min)m" : (fam.isFlagged ? "待验证" : nil))))
+            : (!acc.logged_in ? "待登录" : (acc.isEmailMismatch ? "需重登" : (acc.health == "cooldown" ? "冷却 \(acc.cooldown_remaining_min)m" : (fam.isFlagged ? "待验证" : (isSameGroupAsActive ? nil : "可用")))))
         let sub5h = !acc.logged_in
             ? "需先登录"
             : (acc.reset_5h_min > 0 ? "\(acc.reset_5h_min / 60)h\(acc.reset_5h_min % 60)m 后重置" : "空闲满血")
@@ -378,10 +379,10 @@ struct CockpitStyleAccountCard: View {
 
                 Spacer()
 
-                Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : (acc.isEmailMismatch ? "去重登" : "切换"))) {
+                Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : (acc.isEmailMismatch ? "去重登" : (acc.health == "cooldown" ? "冷却中" : "切换")))) {
                     onSwitch()
                 }
-                .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: acc.isEmailMismatch ? DS.brandOrange : (isTopRecommended ? DS.brandGreen : DS.brandBlue)))
+                .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: acc.isEmailMismatch ? DS.brandOrange : (isTopRecommended ? DS.brandGreen : (isReady ? DS.brandBlue : .gray))))
                 .fixedSize(horizontal: true, vertical: false)
                 .disabled(acc.running || !acc.app_exists || isBusy)
             }
@@ -403,11 +404,14 @@ struct CockpitStyleAccountCard: View {
                             : (acc.isEmailMismatch
                                 ? DS.brandOrange.opacity(0.45)
                                 : (isTopRecommended
-                                    ? DS.brandGreen.opacity(0.55)
-                                    : (isHovered ? Color.primary.opacity(0.18) : DS.border)))),
+                                    ? DS.brandGreen.opacity(0.60)
+                                    : (isReady
+                                        ? (isHovered ? DS.brandGreen.opacity(0.55) : DS.brandGreen.opacity(0.22))
+                                        : (isHovered ? Color.primary.opacity(0.18) : DS.border))))),
                     lineWidth: (isSelected || acc.running) ? 1.6 : 1
                 )
         )
+        .opacity((!isReady && !acc.running && !isSelected) ? 0.68 : 1.0)
         .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .onTapGesture {
             onSelect?()

@@ -30,6 +30,14 @@ enum DS {
     static let brandPurple = Color(red: 0.545, green: 0.361, blue: 0.965) // #8B5CF6
     static let brandTeal = Color(red: 0.055, green: 0.647, blue: 0.690)
     static let brandPink = Color(red: 0.86, green: 0.30, blue: 0.56)
+
+    // 统一响应式布局规范（缩放/并屏/全屏一致）
+    static let pagePadding: CGFloat = 20
+    static let sectionSpacing: CGFloat = 16
+    static let cardRadius: CGFloat = 14
+    static let gridSpacing: CGFloat = 12
+    static let cardGridColumns: [GridItem] = [GridItem(.adaptive(minimum: 260, maximum: 360), spacing: 12)]
+    static let compactGridColumns: [GridItem] = [GridItem(.adaptive(minimum: 190, maximum: 250), spacing: 10)]
 }
 
 // MARK: - 外观主题持久化与启动同步
