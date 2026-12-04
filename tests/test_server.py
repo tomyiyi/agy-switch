@@ -1186,6 +1186,48 @@ class TestAgySwitchEngine(unittest.TestCase):
                     stderr=subprocess.DEVNULL,
                 )
 
+    def test_check_browser_doh_guard_ok_and_leaking(self):
+        ok_proc = mock.Mock(returncode=0, stdout="off\n")
+        with mock.patch("subprocess.run", return_value=ok_proc):
+            res = server.check_browser_doh_guard()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["leaking"], [])
+
+        side_effects = [
+            mock.Mock(returncode=0, stdout="off\n"),
+            mock.Mock(returncode=0, stdout="automatic\n"),
+            mock.Mock(returncode=1, stdout=""),
+        ]
+        with mock.patch("subprocess.run", side_effect=side_effects):
+            res2 = server.check_browser_doh_guard()
+        self.assertFalse(res2["ok"])
+        self.assertEqual(res2["leaking"], ["Tabbit", "ego lite"])
+
+    def test_check_dock_single_antigravity_detects_wrappers(self):
+        import plistlib
+        clean_dock = {
+            "persistent-apps": [
+                {"tile-data": {"bundle-identifier": "com.google.antigravity", "file-label": "Antigravity", "file-data": {"_CFURLString": "file:///Applications/Antigravity.app/"}}},
+            ],
+            "recent-apps": [],
+        }
+        with mock.patch("subprocess.check_output", return_value=plistlib.dumps(clean_dock, fmt=plistlib.FMT_BINARY)):
+            res = server.check_dock_single_antigravity()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["persistent_count"], 1)
+        self.assertEqual(res["wrapper_count"], 0)
+
+        dirty_dock = {
+            "persistent-apps": [
+                {"tile-data": {"bundle-identifier": "com.google.antigravity.instance.3-rewihbhsuh", "file-label": "Antigravity-3-rewihbhsuh", "file-data": {"_CFURLString": "file:///Users/tom/Desktop/Antigravity-3-rewihbhsuh.app/"}}},
+            ],
+            "recent-apps": [],
+        }
+        with mock.patch("subprocess.check_output", return_value=plistlib.dumps(dirty_dock, fmt=plistlib.FMT_BINARY)):
+            res2 = server.check_dock_single_antigravity()
+        self.assertFalse(res2["ok"])
+        self.assertEqual(res2["wrapper_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

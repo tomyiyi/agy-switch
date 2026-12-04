@@ -4113,6 +4113,60 @@ def audit_antigravity_risk_posture(state: dict) -> dict:
     }
 
 
+def check_browser_doh_guard() -> dict:
+    """检查 Chrome / Tabbit / ego lite 是否已关闭内置安全 DNS (DoH)，防止绕过 Clash 代理。"""
+    targets = [
+        ("Chrome", "com.google.Chrome"),
+        ("Tabbit", "com.tab-browser.Tabbit"),
+        ("ego lite", "com.citrolabs.ego.lite"),
+    ]
+    leaking = []
+    checked = {}
+    for label, bundle_id in targets:
+        try:
+            proc = subprocess.run(
+                ["/usr/bin/defaults", "read", bundle_id, "DnsOverHttpsMode"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            val = (proc.stdout or "").strip().lower()
+            ok = proc.returncode == 0 and val == "off"
+            checked[label] = val if proc.returncode == 0 else "unset"
+            if not ok:
+                leaking.append(label)
+        except Exception:
+            checked[label] = "error"
+            leaking.append(label)
+    return {"ok": len(leaking) == 0, "leaking": leaking, "checked": checked}
+
+
+def check_dock_single_antigravity() -> dict:
+    """检查 Dock 中是否仅保留 1 个 Antigravity 主应用图标且无 Antigravity-* 包装器残留。"""
+    try:
+        raw = subprocess.check_output(["/usr/bin/defaults", "export", "com.apple.dock", "-"], timeout=5)
+        data = plistlib.loads(raw)
+        persistent_agy_count = 0
+        wrapper_count = 0
+        for item in data.get("persistent-apps", []):
+            is_agy, is_wrapper = _is_antigravity_dock_item(item)
+            if is_agy:
+                persistent_agy_count += 1
+            if is_wrapper:
+                wrapper_count += 1
+        for item in data.get("recent-apps", []):
+            _, is_wrapper = _is_antigravity_dock_item(item)
+            if is_wrapper:
+                wrapper_count += 1
+        return {
+            "ok": wrapper_count == 0 and persistent_agy_count <= 1,
+            "persistent_count": persistent_agy_count,
+            "wrapper_count": wrapper_count,
+        }
+    except Exception as e:
+        return {"ok": False, "persistent_count": 0, "wrapper_count": 0, "error": str(e)}
+
+
 def run_doctor(state: dict) -> dict:
     """本地运行环境 7 项深度体检"""
     checks = []
@@ -4260,8 +4314,12 @@ def run_doctor(state: dict) -> dict:
             "detail": "无第三方反代进程或残留目录，纯官方原生运行",
         })
 
-    if rp["cockpit_recently_active"] or rp["switches_1h"] >= 4:
+    if rp["cockpit_recently_active"] or rp.get("cockpit_running") or rp.get("cockpit_auto_refresh_on") or rp["switches_1h"] >= 4:
         reasons = []
+        if rp.get("cockpit_running"):
+            reasons.append("Cockpit Tools 正在运行（切号务必仅用 AGY Switch）")
+        if rp.get("cockpit_auto_refresh_on"):
+            reasons.append("Cockpit Tools 后台自动刷新未关闭（建议设为 -1）")
         if rp["cockpit_recently_active"]:
             reasons.append("Cockpit Tools 近 10 分钟有活跃写入（建议关闭自动唤醒/高频轮询）")
         if rp["switches_1h"] >= 4:
@@ -4276,6 +4334,34 @@ def run_doctor(state: dict) -> dict:
             "name": "Cockpit 轮询与切号频率护盾",
             "status": "ok",
             "detail": f"切号节奏平稳（10m: {rp['switches_10m']} / 1h: {rp['switches_1h']} / 24h: {rp['switches_24h']}）",
+        })
+
+    doh = check_browser_doh_guard()
+    if doh["ok"]:
+        checks.append({
+            "name": "浏览器安全 DNS (DoH) 防偷渡",
+            "status": "ok",
+            "detail": "Chrome / Tabbit / ego lite 已全部关闭 DnsOverHttpsMode (off)",
+        })
+    else:
+        checks.append({
+            "name": "浏览器安全 DNS (DoH) 防偷渡",
+            "status": "warn",
+            "detail": f"以下浏览器未关闭 DoH（可能绕过代理直连）: {', '.join(doh['leaking'])}",
+        })
+
+    dock_chk = check_dock_single_antigravity()
+    if dock_chk["ok"]:
+        checks.append({
+            "name": "Dock 单图标一致性",
+            "status": "ok",
+            "detail": f"Dock 仅保留 {dock_chk['persistent_count']} 个 Antigravity 主入口图标，无多开包装器残留",
+        })
+    else:
+        checks.append({
+            "name": "Dock 单图标一致性",
+            "status": "warn",
+            "detail": f"检测到 Dock 存在 {dock_chk['persistent_count']} 个 Antigravity 图标 / {dock_chk['wrapper_count']} 个包装器残留（可运行 --cli-sync-dock 一键去重）",
         })
 
     return {
