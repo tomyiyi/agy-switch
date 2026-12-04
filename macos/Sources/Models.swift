@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "7.6.1"
+let APP_VERSION = "7.6.2"
 
 enum ToastKind {
     case info, success, warning, error
@@ -46,6 +46,9 @@ struct AccountInfo: Decodable, Identifiable {
     let limit_7d: Int
     let kb_7d: Double
     let latest_active: String
+    let last_switch_in: String?
+    let last_switch_out: String?
+    let last_session_min: Int?
     let cooldown_remaining_min: Int
     let duplicate_of: String?
     let pace_5h: String?
@@ -73,6 +76,9 @@ struct AccountInfo: Decodable, Identifiable {
     var displayModelBadge: String { model_badge ?? "未探测" }
     var paceCode: String { pace_5h ?? "idle" }
     var paceLabel: String { pace_5h_label ?? "" }
+    var displaySwitchIn: String { (last_switch_in ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    var displaySwitchOut: String { (last_switch_out ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    var sessionDurationMin: Int { last_session_min ?? 0 }
     var detectedModelsList: [String] { detected_models ?? [] }
     var shortTitle: String {
         if id == "main" && !displayEmail.isEmpty {

@@ -1242,6 +1242,21 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertTrue(res["has_collision"])
         self.assertEqual(res["collisions"], {"142.252.100.108": ["3-rewihbhsuh", "6-tomyi0705"]})
 
+    def test_compute_account_session_spans(self):
+        now = int(time.time())
+        st = {
+            "switch_history": [
+                {"ts": now - 300, "from_id": "6-tomyi0705", "to_id": "3-rewihbhsuh"},
+                {"ts": now - 3900, "from_id": "8-tomyi0701", "to_id": "6-tomyi0705"},
+            ]
+        }
+        spans = server.compute_account_session_spans(st, running_id="3-rewihbhsuh", now_ts=now)
+        self.assertEqual(spans["3-rewihbhsuh"]["last_switch_out"], "进行中")
+        self.assertEqual(spans["3-rewihbhsuh"]["last_session_min"], 5)
+        self.assertEqual(spans["6-tomyi0705"]["last_session_min"], 60)
+        self.assertTrue(bool(spans["6-tomyi0705"]["last_switch_in"]))
+        self.assertTrue(bool(spans["6-tomyi0705"]["last_switch_out"]))
+
 
 if __name__ == "__main__":
     unittest.main()

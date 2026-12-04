@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.6.1"
+APP_VERSION = "7.6.2"
 DIRTY_EXIT_IPS = {"38.114.92.97"}
 ZH_UI_CDP_PORT = 9229
 
@@ -1513,8 +1513,48 @@ def get_instance_real_email(acc_id: str) -> str:
     return ""
 
 
+def compute_account_session_spans(state: dict, running_id: str, now_ts: Optional[float] = None) -> dict:
+    """从 switch_history 推导每个账号最近一次切入时间、切出时间及持续分钟数。"""
+    now = float(now_ts if now_ts is not None else time.time())
+    today_str = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+    hist = sorted((state.get("switch_history") or []), key=lambda x: int(x.get("ts") or 0))
+    starts: Dict[str, int] = {}
+    ends: Dict[str, int] = {}
+    for h in hist:
+        ts = int(h.get("ts") or 0)
+        if ts <= 0:
+            continue
+        to_id = str(h.get("to_id") or "").strip()
+        from_id = str(h.get("from_id") or "").strip()
+        if to_id and to_id != "无":
+            starts[to_id] = ts
+        if from_id and from_id != "无":
+            ends[from_id] = ts
+
+    def _fmt(ts: int) -> str:
+        if ts <= 0:
+            return ""
+        dt = datetime.fromtimestamp(ts)
+        return dt.strftime("%H:%M") if dt.strftime("%Y-%m-%d") == today_str else dt.strftime("%m-%d %H:%M")
+
+    result: Dict[str, dict] = {}
+    for acc_id in set(starts.keys()) | set(ends.keys()):
+        st_ts = starts.get(acc_id, 0)
+        en_ts = ends.get(acc_id, 0)
+        if acc_id == running_id and st_ts > 0:
+            dur = max(1, int((now - st_ts) // 60))
+            result[acc_id] = {"last_switch_in": _fmt(st_ts), "last_switch_out": "进行中", "last_session_min": dur}
+        elif st_ts > 0 and en_ts >= st_ts:
+            dur = max(1, int((en_ts - st_ts) // 60))
+            result[acc_id] = {"last_switch_in": _fmt(st_ts), "last_switch_out": _fmt(en_ts), "last_session_min": dur}
+        else:
+            result[acc_id] = {"last_switch_in": _fmt(st_ts), "last_switch_out": _fmt(en_ts), "last_session_min": 0}
+    return result
+
+
 def list_accounts(state: dict):
     running_id, running_pid = detect_running_instance()
+    session_spans = compute_account_session_spans(state, running_id)
     now = time.time()
     cooldowns = state.get("cooldowns") or {}
     notes = state.get("notes") or {}
@@ -1701,6 +1741,9 @@ def list_accounts(state: dict):
             "kb_7d": metrics["kb_7d"],
             "latest_active": metrics["latest_active"],
             "latest_mtime": metrics["latest_mtime"],
+            "last_switch_in": session_spans.get(acc_id, {}).get("last_switch_in", ""),
+            "last_switch_out": session_spans.get(acc_id, {}).get("last_switch_out", ""),
+            "last_session_min": session_spans.get(acc_id, {}).get("last_session_min", 0),
             "cooldown_remaining_min": remaining_min,
             "duplicate_of": "",
         })
@@ -4974,7 +5017,7 @@ def main():
                     "cross_group": cross_group,
                     "reason": reason_str,
                 })
-                state["switch_history"] = hist[:15]
+                state["switch_history"] = hist[:60]
                 save_state(state)
 
             print(json.dumps({

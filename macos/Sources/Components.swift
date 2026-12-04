@@ -163,6 +163,80 @@ struct CockpitStyleAccountCard: View {
     }
 
     @ViewBuilder
+    private var sessionSpanBar: some View {
+        let sin = acc.displaySwitchIn
+        let sout = acc.displaySwitchOut
+        let smin = acc.sessionDurationMin
+
+        if acc.running && !sin.isEmpty {
+            HStack(spacing: 6) {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 8.5, weight: .bold))
+                Text("切入 \(sin) · 已跑 \(formatDurationShort(max(1, smin)))")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(DS.brandGreen)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.brandGreen.opacity(0.09)))
+        } else if !sin.isEmpty && !sout.isEmpty && sout != "进行中" {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.badge.checkmark")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("上次 \(sin) → \(sout)")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if smin > 0 {
+                    Text("用时 \(formatDurationShort(smin))")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                }
+            }
+            .foregroundColor(.primary.opacity(0.78))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.05)))
+        } else if !sout.isEmpty && sout != "进行中" {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.uturn.left.circle")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("上次切出 \(sout)")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.045)))
+        } else if acc.turns_7d == 0 && acc.latest_active == "从未" {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text("近期未使用 · 全新满血")
+                    .font(.system(size: 10.5, weight: .medium))
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(DS.brandTeal)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.brandTeal.opacity(0.08)))
+        } else if acc.logged_in && !acc.latest_active.isEmpty && acc.latest_active != "从未" {
+            HStack(spacing: 6) {
+                Image(systemName: "clock")
+                    .font(.system(size: 9.5, weight: .medium))
+                Text("最近活跃 \(acc.latest_active)")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.045)))
+        }
+    }
+
+    @ViewBuilder
     private var resetStatusBar: some View {
         let cq = acc.cockpit_quota
         let resetAt = (cq?.g4_reset_at ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -392,7 +466,8 @@ struct CockpitStyleAccountCard: View {
                 Spacer(minLength: 0)
             }
 
-            // 醒目额度复位 / 冷却解除条
+            // 使用时段（切入 -> 结束）与额度复位时间对照
+            sessionSpanBar
             resetStatusBar
 
             Divider().opacity(0.55)

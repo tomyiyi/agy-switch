@@ -128,6 +128,16 @@ struct DashboardView: View {
                                     .foregroundColor(.white.opacity(0.68))
                                     .lineLimit(1)
                             }
+                            if let a = activeAcc, !a.displaySwitchIn.isEmpty {
+                                let dur = a.sessionDurationMin
+                                let durTxt = dur >= 60 ? "\(dur / 60)h\(dur % 60)m" : "\(max(1, dur))m"
+                                Text("▶ 切入 \(a.displaySwitchIn) · 已跑 \(durTxt)")
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(Color(red: 0.25, green: 0.90, blue: 0.63))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Color(red: 0.25, green: 0.90, blue: 0.63).opacity(0.16)))
+                            }
                             if let a = activeAcc {
                                 let fam = FamilyVisual.from(a)
                                 if !fam.shortBadge.isEmpty {
