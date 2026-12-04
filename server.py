@@ -2803,7 +2803,7 @@ def unify_shared_assets() -> dict:
 
 
 def sync_orchestrator_model_settings() -> dict:
-    """统一同步全池账号的 Orchestrator / Executor / Plugin / State 默认模型配置。"""
+    """统一同步全池账号的 .gemini/config/config.json -> userSettings（规划模型=Gemini 4 Neon Medium, 执行模型=Gemini 4 Hydrogen Low）。"""
     flash_only_ids = {"1-suyhghsum", "4-djgarbage77", "6-tomyi0705"}
     roots = [("main", Path.home())]
     if MULTI_DIR.exists():
@@ -2814,37 +2814,6 @@ def sync_orchestrator_model_settings() -> dict:
     synced = []
     for acc_id, root in roots:
         is_flash_only = acc_id in flash_only_ids
-        gemini_settings = root / ".gemini" / "settings.json"
-        try:
-            doc = {}
-            if gemini_settings.is_file():
-                loaded = json.loads(gemini_settings.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    doc = loaded
-            changed = False
-            if is_flash_only:
-                if doc.get("orchestratorModel") != "MODEL_PLACEHOLDER_M533":
-                    doc["orchestratorModel"] = "MODEL_PLACEHOLDER_M533"
-                    changed = True
-            else:
-                if doc.get("orchestratorModel") != "MODEL_PLACEHOLDER_M437":
-                    doc["orchestratorModel"] = "MODEL_PLACEHOLDER_M437"
-                    changed = True
-                if doc.get("executorModel") != "MODEL_PLACEHOLDER_M527":
-                    doc["executorModel"] = "MODEL_PLACEHOLDER_M527"
-                    changed = True
-            if doc.get("useAiCredits") is not False:
-                doc["useAiCredits"] = False
-                changed = True
-            if changed or not gemini_settings.exists():
-                gemini_settings.parent.mkdir(parents=True, exist_ok=True)
-                tmp = gemini_settings.parent / f".settings.json.{os.getpid()}.tmp"
-                tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-                os.chmod(tmp, 0o600)
-                os.replace(tmp, gemini_settings)
-        except Exception:
-            pass
-
         cfg_path = root / ".gemini" / "config" / "config.json"
         try:
             cfg = {}
@@ -2852,18 +2821,37 @@ def sync_orchestrator_model_settings() -> dict:
                 loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict):
                     cfg = loaded
+            changed = False
+
             plugins = cfg.get("plugins")
             if not isinstance(plugins, dict):
                 plugins = {}
                 cfg["plugins"] = plugins
-            p_changed = False
+                changed = True
             if plugins.get("agy-switch-cockpit") != {"enabled": True}:
                 plugins["agy-switch-cockpit"] = {"enabled": True}
-                p_changed = True
+                changed = True
             if plugins.get("oh-my-antigravity") != {"enabled": False}:
                 plugins["oh-my-antigravity"] = {"enabled": False}
-                p_changed = True
-            if p_changed or not cfg_path.exists():
+                changed = True
+
+            us = cfg.get("userSettings")
+            if not isinstance(us, dict):
+                us = {}
+                cfg["userSettings"] = us
+                changed = True
+            if us.get("orchestratorModel") != "MODEL_PLACEHOLDER_M533":
+                us["orchestratorModel"] = "MODEL_PLACEHOLDER_M533"
+                changed = True
+            if not is_flash_only:
+                if us.get("orchestratorExecutorModel") != "MODEL_PLACEHOLDER_M527":
+                    us["orchestratorExecutorModel"] = "MODEL_PLACEHOLDER_M527"
+                    changed = True
+            if us.get("useAiCredits") is not False:
+                us["useAiCredits"] = False
+                changed = True
+
+            if changed or not cfg_path.exists():
                 cfg_path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = cfg_path.parent / f".config.json.{os.getpid()}.tmp"
                 tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
