@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.3.0"
+APP_VERSION = "7.3.1"
 ZH_UI_CDP_PORT = 9229
 
 _raw_home = str(Path.home())
@@ -1623,6 +1623,12 @@ def list_accounts(state: dict):
             if len(id_hint) >= 4 and id_hint not in real_email.lower():
                 email_mismatch = True
                 mismatch_hint = f"误绑 {real_email.split('@')[0]}，需退出重登 {id_hint}"
+        elif acc_id == "main" and logged_in and real_email:
+            other_hints = [c[0].split("-", 1)[-1].lower() for c in candidates if c[0] != "main" and len(c[0].split("-", 1)[-1]) >= 4]
+            local_part = real_email.split("@")[0].lower()
+            if any(h in local_part for h in other_hints):
+                email_mismatch = True
+                mismatch_hint = f"误绑 {real_email.split('@')[0]}，需退出重登主号 busmusbrw"
 
         if not logged_in:
             health = "unverified"
@@ -1919,11 +1925,12 @@ _ZH_I18N_EXACT = {
 }
 
 
-def _build_zh_i18n_js(enable: bool = True) -> str:
-    """生成无损 CDP DOM 简体中文实时翻译脚本（跳过代码/编辑器/输入框，支持一键还原）。"""
+def _build_zh_i18n_js(enable: bool = True, instance_label: str = "", is_mismatch: bool = False) -> str:
+    """生成无损 CDP DOM 简体中文实时翻译脚本（跳过代码/编辑器/输入框，支持一键还原与实例角标）。"""
     if not enable:
         return """(() => {
   try {
+    const b = document.getElementById('__agySwitchBadge'); if (b) b.remove();
     if (window.__agyZhObs) { window.__agyZhObs.disconnect(); window.__agyZhObs = null; }
     if (window.__agyZhOrigText) {
       const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -2004,6 +2011,25 @@ def _build_zh_i18n_js(enable: bool = True) -> str:
       applyAttrs(root);
     }};
     walk(document.body);
+    try {{
+      const lbl = {json.dumps(instance_label)};
+      const bad = {json.dumps(bool(is_mismatch))};
+      let b = document.getElementById('__agySwitchBadge');
+      if (lbl) {{
+        if (!b) {{
+          b = document.createElement('div');
+          b.id = '__agySwitchBadge';
+          b.style.cssText = 'position:fixed;top:6px;right:148px;z-index:999999;pointer-events:none;font:600 11px/1.2 -apple-system,sans-serif;padding:4px 9px;border-radius:999px;backdrop-filter:blur(8px);box-shadow:0 2px 8px rgba(0,0,0,.22);';
+          document.body.appendChild(b);
+        }}
+        b.textContent = lbl;
+        b.style.background = bad ? 'rgba(234,88,12,.92)' : 'rgba(15,23,42,.72)';
+        b.style.color = '#fff';
+        b.style.border = bad ? '1px solid rgba(254,215,170,.7)' : '1px solid rgba(148,163,184,.3)';
+      }} else if (b) {{
+        b.remove();
+      }}
+    }} catch (e) {{}}
     if (window.__agyZhObs) window.__agyZhObs.disconnect();
     window.__agyZhObs = new MutationObserver((muts) => {{
       if (!window.__agyZhEnabled) return;
@@ -4236,7 +4262,11 @@ def main():
                 st = _read_state_snapshot()
                 print(json.dumps({"enabled": bool(st.get("zh_ui_enabled", False))}, ensure_ascii=False))
             elif args.cli_zh_ui == "apply":
-                res = _cdp_eval_on_pages(_build_zh_i18n_js(True))
+                st_cur = _read_state_snapshot()
+                accs_cur, _, run_cur, _ = list_accounts(st_cur)
+                cur_acc = next((a for a in accs_cur if a["id"] == run_cur), None)
+                lbl = f"{cur_acc['id']} · {cur_acc['mismatch_hint'] if cur_acc.get('email_mismatch') else (cur_acc.get('family_group') or '独立') + '组'}" if cur_acc else ""
+                res = _cdp_eval_on_pages(_build_zh_i18n_js(True, instance_label=lbl, is_mismatch=bool(cur_acc and cur_acc.get("email_mismatch"))))
                 print(json.dumps(res, ensure_ascii=False))
             else:
                 enabled = args.cli_zh_ui == "on"
@@ -4249,7 +4279,11 @@ def main():
             return
 
         if args.cli_zh_ui_delayed:
-            js = _build_zh_i18n_js(True)
+            st_cur = _read_state_snapshot()
+            accs_cur, _, run_cur, _ = list_accounts(st_cur)
+            cur_acc = next((a for a in accs_cur if a["id"] == run_cur), None)
+            lbl = f"{cur_acc['id']} · {cur_acc['mismatch_hint'] if cur_acc.get('email_mismatch') else (cur_acc.get('family_group') or '独立') + '组'}" if cur_acc else ""
+            js = _build_zh_i18n_js(True, instance_label=lbl, is_mismatch=bool(cur_acc and cur_acc.get("email_mismatch")))
             for delay_s in (3.0, 2.0, 2.0):
                 time.sleep(delay_s)
                 if _cdp_eval_on_pages(js).get("ok"):

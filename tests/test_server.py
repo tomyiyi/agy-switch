@@ -907,6 +907,28 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertTrue(server._is_blocked_node_name("套餐到期：2027-02-08"))
         self.assertFalse(server._is_blocked_node_name("美国 B17 IPv6双栈 Gemini"))
 
+    def test_main_account_detects_cross_bound_email_mismatch(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            main_app = root / "Library" / "Application Support" / "Antigravity"
+            main_app.mkdir(parents=True)
+            (main_app / "app_storage.json").write_text(
+                json.dumps({"agy.onboarding.lastLoginUsername": "rewihbhsuh289@gmail.com"}),
+                encoding="utf-8",
+            )
+            (root / ".gemini" / "antigravity").mkdir(parents=True)
+            multi = root / ".antigravity_multi_instances"
+            (multi / "3-rewihbhsuh" / ".gemini").mkdir(parents=True)
+            state = {"cooldowns": {}, "notes": {}, "calibrations": {}}
+            with mock.patch.object(server, "HOME", root), \
+                 mock.patch.object(server, "MULTI_DIR", multi), \
+                 mock.patch.object(server, "APP_DIR", root / "apps"), \
+                 mock.patch.object(server, "detect_running_instance", return_value=("", 0)):
+                accounts, _, _, _ = server.list_accounts(state)
+                main_acc = next(a for a in accounts if a["id"] == "main")
+                self.assertTrue(main_acc["email_mismatch"])
+                self.assertIn("busmusbrw", main_acc["mismatch_hint"])
+
     def test_pick_best_candidates_prefers_g4_over_flash_only(self):
         accounts = [
             {"id": "cur", "email": "cur@gmail.com", "family_group": "F", "solo_group": True, "logged_in": True,
