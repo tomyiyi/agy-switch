@@ -3832,6 +3832,18 @@ def sync_gemini_shared_assets(acc_id: str = "") -> dict:
             except OSError:
                 pass
 
+        # 1.5 共享系统 Keychains，彻底消除 Gemini.app 启动时“找不到钥匙串”弹窗
+        real_kc = HOME / "Library" / "Keychains"
+        if real_kc.exists():
+            (inst_dir / "Library").mkdir(parents=True, exist_ok=True)
+            inst_kc = inst_dir / "Library" / "Keychains"
+            if not inst_kc.exists() and not inst_kc.is_symlink():
+                try:
+                    os.symlink(str(real_kc), str(inst_kc))
+                    linked_items += 1
+                except OSError:
+                    pass
+
         # 2. 共享 ~/.gemini/skills 与 ~/.gemini/GEMINI.md
         inst_gemini = inst_dir / ".gemini"
         inst_gemini.mkdir(parents=True, exist_ok=True)

@@ -1302,6 +1302,23 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertFalse((dst_proj / "sidecar_src.json").exists())
             self.assertTrue((dst_proj / "sidecar_dst.json").is_file())
 
+    def test_sync_gemini_shared_assets_links_keychains(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            g_multi = root / "g_multi"
+            (home / "Library" / "Keychains").mkdir(parents=True)
+            (home / "Desktop").mkdir(parents=True)
+            (g_multi / "10-sutftdywy").mkdir(parents=True)
+
+            with mock.patch.object(server, "HOME", home), mock.patch.object(server, "GEMINI_MULTI_DIR", g_multi):
+                res = server.sync_gemini_shared_assets("10-sutftdywy")
+
+            self.assertTrue(res["ok"])
+            kc = g_multi / "10-sutftdywy" / "Library" / "Keychains"
+            self.assertTrue(kc.is_symlink())
+            self.assertEqual(kc.resolve(), (home / "Library" / "Keychains").resolve())
+
 
 if __name__ == "__main__":
     unittest.main()
