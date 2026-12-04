@@ -1280,6 +1280,28 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertTrue(src_brain.is_dir())
             self.assertTrue(main_brain.is_dir())
 
+    def test_sync_projects_copies_workspaces_and_skips_sidecars(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            multi = root / "multi"
+            src_proj = home / ".gemini" / "config" / "projects"
+            dst_proj = multi / "10-sutftdywy" / ".gemini" / "config" / "projects"
+            src_proj.mkdir(parents=True)
+            dst_proj.mkdir(parents=True)
+
+            (src_proj / "ws.json").write_text(json.dumps({"id": "ws", "name": "workspace"}), encoding="utf-8")
+            (src_proj / "sidecar_src.json").write_text(json.dumps({"id": "sc1", "sidecar": {"x": 1}}), encoding="utf-8")
+            (dst_proj / "sidecar_dst.json").write_text(json.dumps({"id": "sc2", "sidecar": {"y": 2}}), encoding="utf-8")
+
+            with mock.patch.object(server, "HOME", home), mock.patch.object(server, "MULTI_DIR", multi):
+                cnt = server.sync_projects("main", "10-sutftdywy")
+
+            self.assertEqual(cnt, 1)
+            self.assertTrue((dst_proj / "ws.json").is_file())
+            self.assertFalse((dst_proj / "sidecar_src.json").exists())
+            self.assertTrue((dst_proj / "sidecar_dst.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

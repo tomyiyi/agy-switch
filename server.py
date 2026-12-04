@@ -2722,6 +2722,62 @@ def sync_conversations(source_id: str, target_id: str):
             pass
 
 
+def _account_projects_dir(acc_id: str) -> Path:
+    base = HOME if acc_id == "main" else (MULTI_DIR / acc_id)
+    return base / ".gemini" / "config" / "projects"
+
+
+def sync_projects(source_id: str, target_id: str) -> int:
+    """跨账号同步 .gemini/config/projects/ 下的非 sidecar 工作区配置，保留各账号独立 sidecar。"""
+    src_dir = _account_projects_dir(source_id or "main")
+    dst_dir = _account_projects_dir(target_id)
+    if not src_dir.is_dir():
+        return 0
+    try:
+        if src_dir.resolve() == dst_dir.resolve():
+            return 0
+    except OSError:
+        pass
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    updated = 0
+    for f in src_dir.glob("*.json"):
+        if not f.is_file():
+            continue
+        try:
+            raw = f.read_text(encoding="utf-8")
+            obj = json.loads(raw)
+        except Exception:
+            continue
+        if not isinstance(obj, dict) or obj.get("sidecar"):
+            continue
+        dst_file = dst_dir / f.name
+        try:
+            if dst_file.is_file() and dst_file.read_text(encoding="utf-8") == raw:
+                continue
+        except Exception:
+            pass
+        tmp = dst_dir / f".{f.name}.{os.getpid()}.tmp"
+        tmp.write_text(raw, encoding="utf-8")
+        os.replace(tmp, dst_file)
+        updated += 1
+    return updated
+
+
+def sync_all_projects(source_id: str = "main") -> dict:
+    """将指定源账号的非 sidecar 工作区配置同步到全部账号。"""
+    targets = ["main"]
+    if MULTI_DIR.exists():
+        for d in sorted(MULTI_DIR.iterdir()):
+            if d.is_dir() and not d.name.startswith("."):
+                targets.append(d.name)
+    total = 0
+    for tid in targets:
+        if tid == source_id:
+            continue
+        total += sync_projects(source_id, tid)
+    return {"ok": True, "source": source_id, "synced_files": total}
+
+
 def unify_shared_assets() -> dict:
     """
     一键无损合流并全池共享 Skills / Plugins / Rules：
@@ -2836,6 +2892,10 @@ def unify_shared_assets() -> dict:
     skill_cnt = len([p for p in canon_skills.iterdir() if p.is_dir() and not p.name.startswith(".")])
     plugin_cnt = len([p for p in canon_plugins.iterdir() if p.is_dir() and not p.name.startswith(".")])
     model_sync = sync_orchestrator_model_settings()
+    try:
+        sync_all_projects("main")
+    except Exception:
+        pass
     return {
         "ok": True,
         "instances_synced": len(inst_dirs),
@@ -3454,6 +3514,7 @@ def perform_switch(
         try:
             unify_shared_assets()
             sync_conversations(source_id or "main", target_id)
+            sync_projects(source_id or "main", target_id)
         except Exception:
             pass
 
@@ -4547,6 +4608,7 @@ def main():
     parser.add_argument("--cli-workspaces", nargs=2, metavar=("ACTION", "PATH"), help="管理常用工作区列表 (add|use|remove)")
     parser.add_argument("--cli-sync-models", action="store_true", help="统一同步全池账号的 Orchestrator/Executor 默认模型与插件配置")
     parser.add_argument("--cli-sync-dock", action="store_true", help="清理 Dock 重复 Antigravity 图标并统一为主应用入口")
+    parser.add_argument("--cli-sync-projects", action="store_true", help="跨全池同步 .gemini/config/projects/ 工作区配置（跳过 sidecar）")
     args = parser.parse_args()
 
     try:
@@ -4662,6 +4724,10 @@ def main():
 
         if args.cli_sync_dock:
             print(json.dumps(sync_dock_antigravity_icon(), ensure_ascii=False))
+            return
+
+        if args.cli_sync_projects:
+            print(json.dumps(sync_all_projects("main"), ensure_ascii=False))
             return
 
         if args.cli_zh_ui:
