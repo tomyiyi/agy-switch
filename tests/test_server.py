@@ -280,6 +280,7 @@ class TestAgySwitchEngine(unittest.TestCase):
 
     def test_perform_switch_auto_paste_respects_flag_and_login_state(self):
         with mock.patch.object(server, "detect_running_instance", return_value=("", 0)), \
+             mock.patch.object(server, "sync_dock_antigravity_icon"), \
              mock.patch.object(server, "unify_shared_assets"), \
              mock.patch.object(server, "sync_conversations"), \
              mock.patch.object(server, "notify_macos"), \
@@ -338,6 +339,7 @@ class TestAgySwitchEngine(unittest.TestCase):
     def test_perform_switch_passes_workspace_args_when_not_login(self):
         with tempfile.TemporaryDirectory() as ws:
             with mock.patch.object(server, "detect_running_instance", return_value=("", 0)), \
+                 mock.patch.object(server, "sync_dock_antigravity_icon"), \
                  mock.patch.object(server, "unify_shared_assets"), \
                  mock.patch.object(server, "sync_conversations"), \
                  mock.patch.object(server, "notify_macos"), \
@@ -1000,6 +1002,7 @@ class TestAgySwitchEngine(unittest.TestCase):
     def test_perform_switch_main_app_passes_cdp_port_args(self):
         with tempfile.TemporaryDirectory() as ws:
             with mock.patch.object(server, "detect_running_instance", return_value=("", 0)), \
+                 mock.patch.object(server, "sync_dock_antigravity_icon"), \
                  mock.patch.object(server, "unify_shared_assets"), \
                  mock.patch.object(server, "sync_conversations"), \
                  mock.patch.object(server, "notify_macos"), \
@@ -1020,7 +1023,8 @@ class TestAgySwitchEngine(unittest.TestCase):
             (multi / "1-suyhghsum" / ".gemini" / "antigravity").mkdir(parents=True)
             (multi / "1-suyhghsum" / ".gemini" / "antigravity" / "antigravity_state.pbtxt").write_text("last_selected_agent_model: MODEL_OLD\n", encoding="utf-8")
             (multi / "2-djgarbage" / ".gemini" / "antigravity").mkdir(parents=True)
-            with mock.patch.object(server.Path, "home", return_value=home), \
+            with mock.patch.object(server, "HOME", home), \
+                 mock.patch.object(server.Path, "home", return_value=home), \
                  mock.patch.object(server, "MULTI_DIR", multi):
                 res = server.sync_orchestrator_model_settings()
             self.assertTrue(res["ok"])
@@ -1088,6 +1092,99 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertEqual(len(pools), 2)
         self.assertTrue(all(not p["is_shared_pool"] for p in pools))
         self.assertEqual({p["group"] for p in pools}, {"main", "8-tomyi0701"})
+
+    def test_sync_dock_antigravity_icon_replaces_wrapper_and_deduplicates(self):
+        import plistlib
+        sample_dock = {
+            "persistent-apps": [
+                {
+                    "tile-type": "file-tile",
+                    "tile-data": {
+                        "file-label": "AGY Switch",
+                        "bundle-identifier": "io.agyswitch.app",
+                        "file-data": {"_CFURLString": "file:///Applications/AGY%20Switch.app/", "_CFURLStringType": 15},
+                    },
+                },
+                {
+                    "tile-type": "file-tile",
+                    "tile-data": {
+                        "book": b"fake-bookmark",
+                        "file-label": "Antigravity-3-rewihbhsuh",
+                        "bundle-identifier": "com.google.antigravity.instance.3-rewihbhsuh",
+                        "file-data": {"_CFURLString": "file:///Users/tom/Desktop/Antigravity-3-rewihbhsuh.app/", "_CFURLStringType": 15},
+                    },
+                },
+                {
+                    "tile-type": "file-tile",
+                    "tile-data": {
+                        "file-label": "Antigravity-6-tomyi0705",
+                        "bundle-identifier": "com.google.antigravity.instance.6-tomyi0705",
+                        "file-data": {"_CFURLString": "file:///Users/tom/Desktop/Antigravity-6-tomyi0705.app/", "_CFURLStringType": 15},
+                    },
+                },
+            ],
+            "recent-apps": [
+                {
+                    "tile-type": "file-tile",
+                    "tile-data": {
+                        "file-label": "Antigravity-8-tomyi0701",
+                        "bundle-identifier": "com.google.antigravity.instance.8-tomyi0701",
+                        "file-data": {"_CFURLString": "file:///Users/tom/Desktop/Antigravity-8-tomyi0701.app/", "_CFURLStringType": 15},
+                    },
+                },
+            ],
+        }
+        raw_plist = plistlib.dumps(sample_dock, fmt=plistlib.FMT_BINARY)
+        with mock.patch("subprocess.check_output", return_value=raw_plist), \
+             mock.patch("subprocess.run") as run_mock:
+            res = server.sync_dock_antigravity_icon()
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["changed"])
+        self.assertEqual(run_mock.call_count, 2)
+        imported = plistlib.loads(run_mock.call_args_list[0].kwargs["input"])
+        self.assertEqual(len(imported["persistent-apps"]), 2)
+        self.assertEqual(imported["persistent-apps"][0]["tile-data"]["file-label"], "AGY Switch")
+        agy_td = imported["persistent-apps"][1]["tile-data"]
+        self.assertEqual(agy_td["bundle-identifier"], "com.google.antigravity")
+        self.assertEqual(agy_td["file-label"], "Antigravity")
+        self.assertEqual(agy_td["file-data"]["_CFURLString"], "file:///Applications/Antigravity.app/")
+        self.assertNotIn("book", agy_td)
+        self.assertEqual(imported["recent-apps"], [])
+
+        # Already normalized -> no-op, no defaults import or killall Dock
+        clean_raw = plistlib.dumps(imported, fmt=plistlib.FMT_BINARY)
+        with mock.patch("subprocess.check_output", return_value=clean_raw), \
+             mock.patch("subprocess.run") as run_mock2:
+            res2 = server.sync_dock_antigravity_icon()
+        self.assertTrue(res2["ok"])
+        self.assertFalse(res2["changed"])
+        run_mock2.assert_not_called()
+
+    def test_perform_switch_isolated_app_runs_launcher_directly(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as td:
+            app_dir = Path(td) / "Antigravity-6-tomyi0705.app"
+            launcher = app_dir / "Contents" / "MacOS" / "launcher"
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+            os.chmod(launcher, 0o755)
+            ws = str(Path(td) / "ws")
+            os.makedirs(ws)
+            with mock.patch.object(server, "detect_running_instance", return_value=("", 0)), \
+                 mock.patch.object(server, "sync_dock_antigravity_icon"), \
+                 mock.patch.object(server, "unify_shared_assets"), \
+                 mock.patch.object(server, "sync_conversations"), \
+                 mock.patch.object(server, "notify_macos"), \
+                 mock.patch("time.sleep"), \
+                 mock.patch("subprocess.Popen") as popen_mock:
+                server.perform_switch(str(app_dir), "6-tomyi0705", workspace=ws, is_login=False)
+                popen_mock.assert_called_once_with(
+                    [str(launcher), ws],
+                    start_new_session=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
 
 
 if __name__ == "__main__":

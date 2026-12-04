@@ -3261,6 +3261,94 @@ def auto_select_clash_node(group: str = "") -> dict:
         return {"error": f"自动优选 Clash 节点失败: {e}"}
 
 
+def _is_antigravity_dock_item(item: dict) -> tuple:
+    """判断 Dock 条目是否属于 Antigravity：(is_agy, is_wrapper)。"""
+    td = item.get("tile-data", {}) if isinstance(item, dict) else {}
+    url = str(td.get("file-data", {}).get("_CFURLString", "") or "")
+    bid = str(td.get("bundle-identifier", "") or "")
+    label = str(td.get("file-label", "") or "")
+    is_wrapper = (
+        bid.startswith("com.google.antigravity.instance.")
+        or bid.startswith("com.antigravity.multi.")
+        or "Antigravity-" in url
+        or "Antigravity-" in label
+    )
+    if is_wrapper:
+        return True, True
+    is_main = (
+        bid == "com.google.antigravity"
+        or url.rstrip("/") == "file:///Applications/Antigravity.app"
+    )
+    return is_main, False
+
+
+def sync_dock_antigravity_icon() -> dict:
+    """
+    清理 macOS Dock 中的重复 Antigravity 图标：
+    - persistent-apps 中最多保留 1 个 Antigravity 图标（原地替换为 /Applications/Antigravity.app）
+    - recent-apps 中移除所有 Antigravity-*.app 包装器条目（以及已有固定图标时的主应用条目）
+    """
+    try:
+        raw = subprocess.check_output(["/usr/bin/defaults", "export", "com.apple.dock", "-"], timeout=5)
+        data = plistlib.loads(raw)
+        changed = False
+        removed_count = 0
+
+        new_persistent = []
+        seen_agy = False
+        for item in data.get("persistent-apps", []):
+            is_agy, is_wrapper = _is_antigravity_dock_item(item)
+            if not is_agy:
+                new_persistent.append(item)
+                continue
+            if seen_agy:
+                removed_count += 1
+                changed = True
+                continue
+            seen_agy = True
+            if is_wrapper:
+                td = item.setdefault("tile-data", {})
+                td.pop("book", None)
+                td["bundle-identifier"] = "com.google.antigravity"
+                td["file-label"] = "Antigravity"
+                td["file-data"] = {
+                    "_CFURLString": "file:///Applications/Antigravity.app/",
+                    "_CFURLStringType": 15,
+                }
+                changed = True
+            new_persistent.append(item)
+
+        if changed:
+            data["persistent-apps"] = new_persistent
+
+        new_recent = []
+        for item in data.get("recent-apps", []):
+            is_agy, is_wrapper = _is_antigravity_dock_item(item)
+            if is_wrapper or (is_agy and seen_agy):
+                removed_count += 1
+                changed = True
+                continue
+            new_recent.append(item)
+
+        if changed:
+            data["recent-apps"] = new_recent
+            subprocess.run(
+                ["/usr/bin/defaults", "import", "com.apple.dock", "-"],
+                input=plistlib.dumps(data, fmt=plistlib.FMT_BINARY),
+                check=True,
+                timeout=5,
+            )
+            subprocess.run(
+                ["/usr/bin/killall", "Dock"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        return {"ok": True, "changed": changed, "removed_duplicates": removed_count}
+    except Exception as e:
+        return {"ok": False, "changed": False, "error": str(e)}
+
+
 def perform_switch(
     target_app: str,
     target_label: str,
@@ -3317,16 +3405,31 @@ def perform_switch(
         except Exception:
             pass
 
+    try:
+        sync_dock_antigravity_icon()
+    except Exception:
+        pass
+
     time.sleep(0.25)
-    open_cmd = ["/usr/bin/open", "-n", target_app]
     launch_args = []
     if workspace and not is_login and os.path.isdir(workspace):
         launch_args.append(workspace)
     if target_app == "/Applications/Antigravity.app":
         launch_args.extend(["--remote-debugging-port=9229", "--remote-allow-origins=http://127.0.0.1:9229"])
-    if launch_args:
-        open_cmd.extend(["--args", *launch_args])
-    subprocess.Popen(open_cmd)
+
+    launcher_path = Path(target_app) / "Contents" / "MacOS" / "launcher"
+    if target_app != "/Applications/Antigravity.app" and launcher_path.is_file() and os.access(str(launcher_path), os.X_OK):
+        subprocess.Popen(
+            [str(launcher_path), *launch_args],
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    else:
+        open_cmd = ["/usr/bin/open", "-n", target_app]
+        if launch_args:
+            open_cmd.extend(["--args", *launch_args])
+        subprocess.Popen(open_cmd)
     if is_login:
         notify_macos(f"已拉起 {target_label} 登录窗口，请完成 Google 授权登录")
     else:
@@ -4259,6 +4362,7 @@ def main():
     parser.add_argument("--cli-restore-handoff", metavar="FILENAME", help="从 .handoff_history 恢复指定交接单")
     parser.add_argument("--cli-workspaces", nargs=2, metavar=("ACTION", "PATH"), help="管理常用工作区列表 (add|use|remove)")
     parser.add_argument("--cli-sync-models", action="store_true", help="统一同步全池账号的 Orchestrator/Executor 默认模型与插件配置")
+    parser.add_argument("--cli-sync-dock", action="store_true", help="清理 Dock 重复 Antigravity 图标并统一为主应用入口")
     args = parser.parse_args()
 
     try:
@@ -4370,6 +4474,10 @@ def main():
 
         if args.cli_sync_models:
             print(json.dumps(sync_orchestrator_model_settings(), ensure_ascii=False))
+            return
+
+        if args.cli_sync_dock:
+            print(json.dumps(sync_dock_antigravity_icon(), ensure_ascii=False))
             return
 
         if args.cli_zh_ui:
