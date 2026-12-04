@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.2.0"
+APP_VERSION = "7.3.0"
 ZH_UI_CDP_PORT = 9229
 
 _raw_home = str(Path.home())
@@ -2967,9 +2967,12 @@ def _clash_request(sock_path: str, method: str, path: str, body: Optional[dict] 
 
 
 def _pick_primary_clash_group(proxies: dict) -> Optional[str]:
-    """优先匹配 AI / Gemini / 节点选择 代理组（自动跳过 Direct/Block/Reject 等功能组）。"""
-    skip_tokens = ("direct", "block", "reject", "直连", "拦截", "广告", "漏网")
-    keywords = ("gemini", "ai", "节点", "选择", "手动", "自动", "select", "proxy")
+    """优先匹配 Antigravity / AI / Gemini / 节点选择 代理组（自动跳过 Direct/Block/ChatGPT/流媒体等功能组）。"""
+    skip_tokens = (
+        "direct", "block", "reject", "直连", "拦截", "广告", "漏网",
+        "chatgpt", "openai", "netflix", "disney", "tiktok", "spotify", "telegram", "youtube",
+    )
+    keywords = ("antigravity", "gemini", "ai", "节点", "选择", "手动", "自动", "select", "proxy")
     selectors = [
         (name, info)
         for name, info in proxies.items()
@@ -2995,7 +2998,14 @@ def _pick_primary_clash_group(proxies: dict) -> Optional[str]:
 
 def _is_blocked_node_name(name: str) -> bool:
     low = name.lower()
-    return any(tok in low for tok in ("香港", "hk", "hong kong", "china", "cn", "russia", "ru", "iran", "direct", "reject", "剩余", "套餐", "过期", "官网"))
+    return any(
+        tok in low
+        for tok in (
+            "香港", "hk", "hong kong", "china", "cn", "中国", "russia", "ru", "俄罗斯",
+            "iran", "伊朗", "direct", "reject", "block", "剩余", "流量", "重置",
+            "套餐", "到期", "官网", "倍率", "家宽", "超时", "重新订阅", "自动故障",
+        )
+    )
 
 
 def get_clash_status() -> dict:
@@ -3203,21 +3213,14 @@ def perform_switch(
         ws_tip = f"（已回到 {Path(workspace).name}）" if (workspace and os.path.isdir(workspace)) else ""
         notify_macos(f"已切换到 {target_label}{ws_tip}，接力词已复制，Cmd+V 即可继续")
 
-    # 自动开新对话并粘贴接力词：仅当用户显式开启、非「去登录」且最前窗口确为 Antigravity 时触发，避免跨号续跑旧长对话 0 缓存重算
+    # 自动开新对话并粘贴接力词：用独立子进程轮询窗口就绪后再激活粘贴，彻底解决冷启动慢导致漏交接
     if auto_paste and not is_login:
         try:
-            auto_paste_script = (
-                'delay 2.5\n'
-                'tell application "System Events"\n'
-                '    set frontApp to name of first application process whose frontmost is true\n'
-                '    if frontApp is "Antigravity" then\n'
-                '        keystroke "n" using {command down}\n'
-                '        delay 0.35\n'
-                '        keystroke "v" using {command down}\n'
-                '    end if\n'
-                'end tell'
+            subprocess.Popen(
+                ["/usr/bin/python3", __file__, "--cli-auto-paste-delayed"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
-            subprocess.Popen(["/usr/bin/osascript", "-e", auto_paste_script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
             pass
 
@@ -4043,25 +4046,28 @@ def run_doctor(state: dict) -> dict:
 
 
 def _should_auto_cooldown(src_acc: Optional[dict], state: dict) -> bool:
-    """切号时是否给旧号自动挂 5h 冷却：仅在旧号真被用到见底时才冷却，避免来回试切/升级重登误伤满血号。"""
+    """切号时是否给旧号自动挂 5h 冷却：5 分钟内快速试切不冷却；仅在快照新鲜且 G4 <= 10% 时冷却。"""
     if not src_acc:
         return False
-    cq = src_acc.get("cockpit_quota") if isinstance(src_acc.get("cockpit_quota"), dict) else None
-    if cq:
-        g4 = cq.get("g4_neon_pct")
-        if g4 is None:
-            g4 = cq.get("g4_carbon_pct")
-        if g4 is not None:
-            return g4 <= 20
-    # 无 Cockpit 快照时：刚切入 15 分钟内又切走（试切/重登），或 5h 内几乎没聊，不冷却
     hist = state.get("switch_history") or []
     if hist and hist[0].get("to_id") == src_acc.get("id"):
+        ts = float(hist[0].get("ts") or 0)
+        if ts > 0 and (time.time() - ts) < 300:
+            return False
         try:
             last = datetime.strptime(f"{datetime.now().year}-{hist[0].get('time', '')}", "%Y-%m-%d %H:%M")
-            if (datetime.now() - last).total_seconds() < 15 * 60:
+            if (datetime.now() - last).total_seconds() < 300:
                 return False
         except Exception:
             pass
+    cq = src_acc.get("cockpit_quota") if isinstance(src_acc.get("cockpit_quota"), dict) else None
+    if cq:
+        age_min = int(cq.get("updated_age_min", -1))
+        g4 = cq.get("g4_neon_pct")
+        if g4 is None:
+            g4 = cq.get("g4_carbon_pct")
+        if g4 is not None and 0 <= age_min <= 120:
+            return g4 <= 10
     return int(src_acc.get("turns_5h") or 0) >= 20
 
 
@@ -4092,6 +4098,7 @@ def main():
     parser.add_argument("--cli-autopaste", choices=["status", "on", "off"], help="查询或开关切号后自动粘贴接力词")
     parser.add_argument("--cli-zh-ui", choices=["status", "on", "off", "apply"], help="查询、开关或立即应用 Antigravity 免改包简体中文")
     parser.add_argument("--cli-zh-ui-delayed", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--cli-auto-paste-delayed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--cli-group-node", nargs=2, metavar=("GROUP", "NODE"), help="为指定家庭组绑定专属 Clash 节点（NODE 为空串则解绑）")
     parser.add_argument("--cli-archive-old", nargs="?", const=30, type=int, metavar="DAYS", help="将超过指定天数的旧会话归档到 3TB")
     parser.add_argument("--cli-check-upstream", action="store_true", help="并发检查反重力生态上游仓库最新版本")
@@ -4247,6 +4254,38 @@ def main():
                 time.sleep(delay_s)
                 if _cdp_eval_on_pages(js).get("ok"):
                     break
+            return
+
+        if args.cli_auto_paste_delayed:
+            deadline = time.time() + 12.0
+            ready = False
+            while time.time() < deadline:
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{ZH_UI_CDP_PORT}/json", timeout=0.6) as resp:
+                        targets = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    if isinstance(targets, list) and any(t.get("type") == "page" for t in targets):
+                        ready = True
+                        break
+                except Exception:
+                    pass
+                if time.time() > (deadline - 7.5):
+                    break
+                time.sleep(0.4)
+            time.sleep(1.2 if ready else 0.6)
+            try:
+                subprocess.run(["/usr/bin/pbcopy"], input=RELAY_PROMPT, text=True, check=False, timeout=2)
+                paste_sc = (
+                    'tell application "Antigravity" to activate\n'
+                    'delay 0.6\n'
+                    'tell application "System Events"\n'
+                    '    keystroke "n" using {command down}\n'
+                    '    delay 0.5\n'
+                    '    keystroke "v" using {command down}\n'
+                    'end tell'
+                )
+                subprocess.run(["/usr/bin/osascript", "-e", paste_sc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            except Exception:
+                pass
             return
         if args.cli_autostart:
             plist = HOME / "Library" / "LaunchAgents" / "io.agyswitch.app.plist"
@@ -4450,9 +4489,30 @@ def main():
                     }, ensure_ascii=False))
                     return
 
-            # 启动前节点健康前置拦截：支持 --force 强制旁路；未登录账号「去登录」仅告警不硬阻断
+            # 先切目标家庭组专属 Clash 节点（仅当节点存在于当前订阅时切换），再做健康探测与自愈
+            if not is_login:
+                tgt_grp_upper = (target.get("family_group") or "").strip().upper()
+                bound_node = str((snap.get("group_nodes") or {}).get(tgt_grp_upper) or "").strip()
+                if bound_node:
+                    try:
+                        sock = detect_clash_socket()
+                        if sock:
+                            c_code, c_data = _clash_request(sock, "GET", "/proxies", timeout=1.2)
+                            if c_code == 200 and bound_node in (c_data.get("proxies") or {}):
+                                switch_clash_node(node=bound_node, group="")
+                    except Exception:
+                        pass
+
+            # 启动前节点健康前置拦截 + 异常自动自愈：支持 --force 强制旁路；未登录账号「去登录」仅告警不硬阻断
             if not args.force and not is_login:
                 net_status = probe_network_quality(save_cache=True)
+                if not net_status.get("clean_for_antigravity", False):
+                    try:
+                        auto_res = auto_select_clash_node()
+                        if auto_res.get("ok"):
+                            net_status = auto_res.get("network") or probe_network_quality(save_cache=True)
+                    except Exception:
+                        pass
                 if not net_status.get("clean_for_antigravity", False):
                     err_tip = net_status.get("error_message") or f"当前代理节点处于不可用地区({net_status.get('country') or '未知'})或鉴权失败"
                     print(json.dumps({
@@ -4464,7 +4524,10 @@ def main():
                     return
 
             ws = snap.get("workspace", DEFAULT_WORKSPACE)
-            latest_tr = sessions[0]["path"] if sessions else ""
+            latest_tr = next(
+                (s["path"] for s in sessions if s.get("account_id") == running_id),
+                sessions[0]["path"] if sessions else "",
+            )
             if not is_login:
                 try:
                     generate_handoff(ws, transcript_path=latest_tr)
@@ -4472,14 +4535,6 @@ def main():
                     pass
 
             # 先执行安全退出与拉起（若旧实例拒绝退出则抛异常直接返回 error，不污染冷却与历史状态！）
-            tgt_grp_upper = (target.get("family_group") or "").strip().upper()
-            bound_node = str((snap.get("group_nodes") or {}).get(tgt_grp_upper) or "").strip()
-            if bound_node:
-                try:
-                    switch_clash_node(node=bound_node, group="")
-                except Exception:
-                    pass
-
             perform_switch(
                 target["app_path"],
                 target["label"],

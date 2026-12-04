@@ -299,7 +299,7 @@ class TestAgySwitchEngine(unittest.TestCase):
             server.perform_switch("/tmp/fake.app", "fake", auto_paste=True, is_login=False)
             self.assertEqual(popen_mock.call_count, 2)
             script_arg = popen_mock.call_args_list[1][0][0][2]
-            self.assertIn('if frontApp is "Antigravity"', script_arg)
+            self.assertIn("--cli-auto-paste-delayed", script_arg)
 
     def test_clash_status_graceful_fallback_and_node_filtering(self):
         # 1. Socket 缺失时优雅降级
@@ -880,6 +880,32 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertEqual(pools[1]["group"], "A")
         self.assertTrue(pools[1]["is_shared_pool"])
         self.assertEqual(pools[1]["member_count"], 2)
+
+    def test_pick_primary_clash_group_skips_chatgpt_and_info_rows(self):
+        proxies = {
+            "GLOBAL": {"type": "Selector", "all": ["DIRECT", "🤖 ChatGPT"]},
+            "🤖 ChatGPT": {"type": "Selector", "all": ["美国 B05"]},
+            "🚀 节点选择": {"type": "Selector", "all": ["剩余流量：10GB", "美国 B17 IPv6双栈 Gemini"]},
+        }
+        self.assertEqual(server._pick_primary_clash_group(proxies), "🚀 节点选择")
+
+    def test_should_auto_cooldown_ignores_quick_switch_and_stale_cockpit(self):
+        now_ts = int(time.time())
+        state_quick = {"switch_history": [{"ts": now_ts - 60, "to_id": "2-djgarbage"}]}
+        acc_low = {"id": "2-djgarbage", "turns_5h": 0, "cockpit_quota": {"g4_neon_pct": 5, "updated_age_min": 1}}
+        self.assertFalse(server._should_auto_cooldown(acc_low, state_quick))
+
+        state_old = {"switch_history": [{"ts": now_ts - 3600, "to_id": "2-djgarbage"}]}
+        acc_stale = {"id": "2-djgarbage", "turns_5h": 0, "cockpit_quota": {"g4_neon_pct": 5, "updated_age_min": 500}}
+        self.assertFalse(server._should_auto_cooldown(acc_stale, state_old))
+
+        acc_real_empty = {"id": "2-djgarbage", "turns_5h": 0, "cockpit_quota": {"g4_neon_pct": 5, "updated_age_min": 10}}
+        self.assertTrue(server._should_auto_cooldown(acc_real_empty, state_old))
+
+    def test_is_blocked_node_name_filters_subscription_info_rows(self):
+        self.assertTrue(server._is_blocked_node_name("剩余流量：345.41 MB"))
+        self.assertTrue(server._is_blocked_node_name("套餐到期：2027-02-08"))
+        self.assertFalse(server._is_blocked_node_name("美国 B17 IPv6双栈 Gemini"))
 
     def test_pick_best_candidates_prefers_g4_over_flash_only(self):
         accounts = [
