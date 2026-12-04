@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.6.2"
+APP_VERSION = "7.6.3"
 DIRTY_EXIT_IPS = {"38.114.92.97"}
 ZH_UI_CDP_PORT = 9229
 

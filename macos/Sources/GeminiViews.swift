@@ -211,7 +211,7 @@ struct GeminiAppView: View {
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
                                 if let meta = appMeta {
-                                    Text(meta.installed ? (meta.runtime == "native" ? "原生 HOME 沙箱" : "独立 Data 沙箱") : "未安装")
+                                    Text(meta.installed ? (meta.runtime == "native" ? "macOS 原生多账号" : "独立 Data 沙箱") : "未安装")
                                         .font(.system(size: 10.5, weight: .semibold))
                                         .lineLimit(1)
                                         .fixedSize()
@@ -255,13 +255,23 @@ struct GeminiAppView: View {
                             }
                             .buttonStyle(SubtlePillButtonStyle())
 
-                            Button(action: { showAddSheet = true }) {
-                                Label("添加账号", systemImage: "plus")
-                                    .lineLimit(1)
-                                    .fixedSize()
+                            if appMeta?.runtime == "native" {
+                                Button(action: { store.switchGeminiTo("main") }) {
+                                    Label("打开 Gemini", systemImage: "sparkles")
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                }
+                                .buttonStyle(PrimaryPillButtonStyle(compact: false, tint: DS.brandPurple))
+                                .disabled(store.isBusy || (appMeta?.installed == false))
+                            } else {
+                                Button(action: { showAddSheet = true }) {
+                                    Label("添加账号", systemImage: "plus")
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                }
+                                .buttonStyle(PrimaryPillButtonStyle(compact: false, tint: DS.brandPurple))
+                                .disabled(store.isBusy || (appMeta?.installed == false))
                             }
-                            .buttonStyle(PrimaryPillButtonStyle(compact: false, tint: DS.brandPurple))
-                            .disabled(store.isBusy || (appMeta?.installed == false))
                         }
                     }
 
@@ -345,37 +355,94 @@ struct GeminiAppView: View {
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(DS.brandOrange.opacity(0.35), lineWidth: 1))
                 }
 
-                // 常用账号快切（最多展示前 4 个，完整管理请进左侧「账号池」）
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Text("快捷切换（\(accounts.count)）")
-                            .font(.system(size: 14, weight: .bold))
-                        Text("独立沙箱 · 切号自动更新 HANDOFF_GEMINI.md")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(.secondary)
-                        Spacer()
-                    }
-
-                    if accounts.isEmpty {
-                        VStack(spacing: 10) {
-                            Image(systemName: "sparkles.rectangle.stack")
-                                .font(.system(size: 28))
-                                .foregroundColor(DS.brandPurple.opacity(0.6))
-                            Text("暂无 Gemini App 账号实例")
-                                .font(.headline)
-                            Text("点击右上角「添加账号」，为每个 Google 账号生成独立沙箱与免重登启动器。")
-                                .font(.caption)
+                // 原生多账号槽位 / 快捷切换
+                if appMeta?.runtime == "native" {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Text("Gemini 原生账号槽位（\(nativeSlots.count)）")
+                                .font(.system(size: 14, weight: .bold))
+                            Text("在 Gemini 左下角点击邮箱箭头即可 0.1 秒秒切或添加新号")
+                                .font(.system(size: 11.5))
                                 .foregroundColor(.secondary)
+                            Spacer()
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(32)
-                        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(DS.cardBg))
-                        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(DS.border, lineWidth: 1))
-                    } else {
-                        LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 14) {
-                            ForEach(Array(accounts.prefix(4))) { acc in
-                                GeminiAccountCard(acc: acc, isBusy: store.isBusy, compact: false) {
-                                    store.switchGeminiTo(acc.id)
+
+                        if nativeSlots.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "person.crop.circle")
+                                    .foregroundColor(.secondary)
+                                Text("暂未检测到原生账号槽位，请先打开 Gemini App 登录。")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(DS.cardBg))
+                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(DS.border, lineWidth: 1))
+                        } else {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), alignment: .leading, spacing: 12) {
+                                ForEach(nativeSlots, id: \.self) { slot in
+                                    let isActive = (slot == activeSlot)
+                                    Button {
+                                        store.switchGeminiTo("main")
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: isActive ? "person.crop.circle.fill.badge.checkmark" : "person.crop.circle.fill")
+                                                .font(.system(size: 18))
+                                                .foregroundColor(isActive ? DS.brandPurple : .secondary)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(slot)
+                                                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                                    .foregroundColor(.primary)
+                                                Text(isActive ? "当前使用" : "原生已登录")
+                                                    .font(.system(size: 10.5, weight: isActive ? .semibold : .regular))
+                                                    .foregroundColor(isActive ? DS.brandPurple : .secondary)
+                                            }
+                                            Spacer(minLength: 4)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(DS.cardBg))
+                                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(isActive ? DS.brandPurple.opacity(0.6) : DS.border, lineWidth: isActive ? 1.4 : 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Text("快捷切换（\(accounts.count)）")
+                                .font(.system(size: 14, weight: .bold))
+                            Text("独立沙箱 · 切号自动更新 HANDOFF_GEMINI.md")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                        }
+
+                        if accounts.isEmpty {
+                            VStack(spacing: 10) {
+                                Image(systemName: "sparkles.rectangle.stack")
+                                    .font(.system(size: 28))
+                                    .foregroundColor(DS.brandPurple.opacity(0.6))
+                                Text("暂无 Gemini App 账号实例")
+                                    .font(.headline)
+                                Text("点击右上角「添加账号」，为每个 Google 账号生成独立沙箱与免重登启动器。")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(32)
+                            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(DS.cardBg))
+                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(DS.border, lineWidth: 1))
+                        } else {
+                            LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 14) {
+                                ForEach(Array(accounts.prefix(4))) { acc in
+                                    GeminiAccountCard(acc: acc, isBusy: store.isBusy, compact: false) {
+                                        store.switchGeminiTo(acc.id)
+                                    }
                                 }
                             }
                         }

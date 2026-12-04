@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "7.6.2"
+let APP_VERSION = "7.6.3"
 
 enum ToastKind {
     case info, success, warning, error
