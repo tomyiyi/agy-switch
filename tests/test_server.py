@@ -1257,6 +1257,29 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertTrue(bool(spans["6-tomyi0705"]["last_switch_in"]))
         self.assertTrue(bool(spans["6-tomyi0705"]["last_switch_out"]))
 
+    def test_perform_switch_detaches_legacy_brain_symlink(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            multi = root / "multi"
+            main_brain = root / "main_brain"
+            main_brain.mkdir()
+            src_ag = multi / "3-rewihbhsuh" / ".gemini" / "antigravity"
+            src_ag.mkdir(parents=True)
+            src_brain = src_ag / "brain"
+            src_brain.symlink_to(main_brain)
+            with mock.patch.object(server, "MULTI_DIR", multi), \
+                 mock.patch.object(server, "detect_running_instance", return_value=("", 0)), \
+                 mock.patch.object(server, "sync_dock_antigravity_icon"), \
+                 mock.patch.object(server, "unify_shared_assets"), \
+                 mock.patch.object(server, "sync_conversations"), \
+                 mock.patch.object(server, "notify_macos"), \
+                 mock.patch("time.sleep"), \
+                 mock.patch("subprocess.Popen"):
+                server.perform_switch("/tmp/fake.app", "fake", source_id="3-rewihbhsuh", target_id="8-tomyi0701")
+            self.assertFalse(src_brain.is_symlink())
+            self.assertTrue(src_brain.is_dir())
+            self.assertTrue(main_brain.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

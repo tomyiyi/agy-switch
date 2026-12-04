@@ -3441,6 +3441,15 @@ def perform_switch(
         if rid:
             raise RuntimeError(f"旧实例 ({rid}) 未完全退出，已中止启动新号以防 Keychain 串号，请先保存并关闭当前窗口后重试")
 
+    if source_id and source_id != "main":
+        try:
+            src_brain = MULTI_DIR / source_id / ".gemini" / "antigravity" / "brain"
+            if src_brain.is_symlink():
+                src_brain.unlink()
+                src_brain.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+
     if target_id:
         try:
             unify_shared_assets()
