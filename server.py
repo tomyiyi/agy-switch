@@ -28,7 +28,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.4.0"
+APP_VERSION = "7.5.0"
+DIRTY_EXIT_IPS = {"38.114.92.97"}
 ZH_UI_CDP_PORT = 9229
 
 _raw_home = str(Path.home())
@@ -3030,10 +3031,15 @@ def probe_network_quality(save_cache: bool = True) -> dict:
 
     blocked_regions = {"HK", "CN", "RU", "IR"}
     is_blocked = result["country"] in blocked_regions
-    if is_blocked and not result["error_message"]:
+    is_dirty_ip = bool(result["exit_ip"] and result["exit_ip"] in DIRTY_EXIT_IPS)
+    if is_dirty_ip:
+        result["ip_type"] = "dirty"
+        result["ip_type_label"] = "风控脏IP"
+        result["error_message"] = f"命中已知风控脏 IP ({result['exit_ip']})，已拦截启动，请切换其他干净美区节点"
+    elif is_blocked and not result["error_message"]:
         result["error_message"] = f"当前出口地区 ({result['country']}) 不支持 Antigravity，请切换美/日/台/新节点"
     result["ok"] = bool(result["antigravity_ok"] or result["auth_ok"])
-    result["clean_for_antigravity"] = bool(result["antigravity_ok"] and result["auth_ok"] and not is_blocked)
+    result["clean_for_antigravity"] = bool(result["antigravity_ok"] and result["auth_ok"] and not is_blocked and not is_dirty_ip)
     if save_cache:
         _save_network_cache(result)
     return result
@@ -3944,12 +3950,17 @@ def audit_antigravity_risk_posture(state: dict) -> dict:
         pass
 
     active_proxy_procs = []
+    cockpit_running = False
     try:
         out = subprocess.check_output(["ps", "-eo", "pid,command"], text=True, stderr=subprocess.DEVNULL, timeout=2.0)
         for line in out.splitlines():
             low = line.lower()
-            if any(k in low for k in ("antigravity-tools", "antigravity-manager", "cliproxy")) and "grep" not in low:
+            if "grep" in low:
+                continue
+            if any(k in low for k in ("antigravity-tools", "antigravity-manager", "cliproxy")):
                 active_proxy_procs.append(line.strip()[:120])
+            if "cockpit-tools" in low:
+                cockpit_running = True
     except Exception:
         pass
 
@@ -3973,6 +3984,15 @@ def audit_antigravity_risk_posture(state: dict) -> dict:
         except Exception:
             pass
 
+    cockpit_auto_refresh_on = False
+    try:
+        ct_cfg = HOME / ".cockpit_tools" / "config.json"
+        if ct_cfg.is_file():
+            cfg_data = json.loads(ct_cfg.read_text(encoding="utf-8"))
+            cockpit_auto_refresh_on = bool(int(cfg_data.get("auto_refresh_minutes", -1)) > 0)
+    except Exception:
+        pass
+
     hist = state.get("switch_history") or []
     s10m = sum(1 for h in hist if (now - float(h.get("ts") or 0)) <= 600)
     s1h = sum(1 for h in hist if (now - float(h.get("ts") or 0)) <= 3600)
@@ -3980,7 +4000,7 @@ def audit_antigravity_risk_posture(state: dict) -> dict:
 
     if not official_signed or active_proxy_procs:
         level = "risk"
-    elif dormant_proxy_dirs or cockpit_recently_active or s1h >= 4:
+    elif dormant_proxy_dirs or cockpit_recently_active or cockpit_running or cockpit_auto_refresh_on or s1h >= 4:
         level = "warn"
     else:
         level = "ok"
@@ -3990,6 +4010,8 @@ def audit_antigravity_risk_posture(state: dict) -> dict:
         "active_proxy_procs": active_proxy_procs,
         "dormant_proxy_dirs": dormant_proxy_dirs,
         "cockpit_recently_active": cockpit_recently_active,
+        "cockpit_running": cockpit_running,
+        "cockpit_auto_refresh_on": cockpit_auto_refresh_on,
         "switches_10m": s10m,
         "switches_1h": s1h,
         "switches_24h": s24h,

@@ -1038,6 +1038,46 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertIn("last_selected_agent_model: MODEL_PLACEHOLDER_M537", (home / ".gemini" / "antigravity" / "antigravity_state.pbtxt").read_text(encoding="utf-8"))
             self.assertIn("last_selected_agent_model: MODEL_PLACEHOLDER_M533", (multi / "1-suyhghsum" / ".gemini" / "antigravity" / "antigravity_state.pbtxt").read_text(encoding="utf-8"))
 
+    def test_probe_network_quality_blocks_dirty_exit_ip(self):
+        fake_ip = {"status": "success", "country": "United States", "countryCode": "US", "regionName": "California", "city": "Los Angeles", "isp": "EASY LINK LLC", "org": "AS46783 EASY LINK LLC", "hosting": False, "proxy": False, "query": "38.114.92.97"}
+        class _Resp:
+            def __init__(self, status, body=b""):
+                self.status = status
+                self._body = body
+            def read(self):
+                return self._body
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        def _fake_urlopen(req, timeout=2.0):
+            url = getattr(req, "full_url", str(req))
+            if "antigravity.google" in url:
+                return _Resp(200)
+            if "accounts.google.com" in url:
+                return _Resp(204)
+            return _Resp(200, json.dumps(fake_ip).encode("utf-8"))
+        with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            res = server.probe_network_quality(save_cache=False)
+        self.assertFalse(res["clean_for_antigravity"])
+        self.assertEqual(res["ip_type"], "dirty")
+        self.assertIn("38.114.92.97", res["error_message"])
+
+    def test_audit_risk_posture_detects_cockpit_running_and_auto_refresh(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            (home / ".cockpit_tools").mkdir()
+            (home / ".cockpit_tools" / "config.json").write_text(json.dumps({"auto_refresh_minutes": 60}), encoding="utf-8")
+            fake_codesign = mock.Mock(stderr="TeamIdentifier=EQHXZ8M8AV", stdout="")
+            fake_ps = "52044 /Applications/Cockpit Tools.app/Contents/MacOS/cockpit-tools\n"
+            with mock.patch.object(server, "HOME", home), \
+                 mock.patch("subprocess.run", return_value=fake_codesign), \
+                 mock.patch("subprocess.check_output", return_value=fake_ps):
+                res = server.audit_antigravity_risk_posture({"switch_history": []})
+        self.assertTrue(res["cockpit_running"])
+        self.assertTrue(res["cockpit_auto_refresh_on"])
+        self.assertEqual(res["level"], "warn")
+
 
 if __name__ == "__main__":
     unittest.main()
