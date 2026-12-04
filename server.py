@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.5.2"
+APP_VERSION = "7.6.0"
 DIRTY_EXIT_IPS = {"38.114.92.97"}
 ZH_UI_CDP_PORT = 9229
 
@@ -4167,6 +4167,23 @@ def check_dock_single_antigravity() -> dict:
         return {"ok": False, "persistent_count": 0, "wrapper_count": 0, "error": str(e)}
 
 
+def detect_exit_ip_collisions(state: dict, window_hours: int = 24) -> dict:
+    """检测最近 window_hours 小时内是否有多个账号共用同一出口 IP。"""
+    records = state.get("account_exit_ips") or {}
+    cutoff = int(time.time()) - window_hours * 3600
+    ip_to_accs = {}
+    for acc_id, info in records.items():
+        if not isinstance(info, dict):
+            continue
+        ip = str(info.get("ip") or "").strip()
+        ts = int(info.get("updated_ts") or 0)
+        if not ip or ts < cutoff:
+            continue
+        ip_to_accs.setdefault(ip, []).append(str(acc_id))
+    collisions = {ip: sorted(accs) for ip, accs in ip_to_accs.items() if len(accs) >= 2}
+    return {"has_collision": bool(collisions), "collisions": collisions}
+
+
 def run_doctor(state: dict) -> dict:
     """本地运行环境 7 项深度体检"""
     checks = []
@@ -4282,6 +4299,20 @@ def run_doctor(state: dict) -> dict:
         checks.append({"name": "3TB 中心仓 (SSOT)", "status": "warn", "detail": "未检测到 3TB SMB 挂载卷（交接单仍保存在本地，不影响切号）"})
 
     net = probe_network_quality(save_cache=True)
+    exit_ip = str(net.get("exit_ip") or "").strip()
+    if exit_ip:
+        rid_cur, _ = detect_running_instance()
+        if rid_cur:
+            acc_ips = state.setdefault("account_exit_ips", {})
+            acc_ips[rid_cur] = {
+                "ip": exit_ip,
+                "country": str(net.get("country") or ""),
+                "updated_ts": int(time.time()),
+            }
+            try:
+                save_state(state)
+            except Exception:
+                pass
     if net.get("clean_for_antigravity"):
         region_txt = f"{net.get('country') or '未知地区'} {net.get('region') or ''}".strip()
         checks.append({"name": "反重力代理节点哨兵", "status": "ok", "detail": f"鉴权通道畅通 · {region_txt} ({net.get('latency_ms', 0)}ms · {net.get('exit_ip') or 'IP未知'})"})
@@ -4362,6 +4393,21 @@ def run_doctor(state: dict) -> dict:
             "name": "Dock 单图标一致性",
             "status": "warn",
             "detail": f"检测到 Dock 存在 {dock_chk['persistent_count']} 个 Antigravity 图标 / {dock_chk['wrapper_count']} 个包装器残留（可运行 --cli-sync-dock 一键去重）",
+        })
+
+    col = detect_exit_ip_collisions(state)
+    if col["has_collision"]:
+        col_desc = "；".join(f"{ip} ({', '.join(accs)})" for ip, accs in col["collisions"].items())
+        checks.append({
+            "name": "出口 IP 碰撞预警",
+            "status": "warn",
+            "detail": f"近 24 小时多账号共用同一出口 IP：{col_desc}（建议为不同账号绑定独立美国家宽节点）",
+        })
+    else:
+        checks.append({
+            "name": "出口 IP 碰撞预警",
+            "status": "ok",
+            "detail": "近 24 小时未发现多账号共用同一出口 IP",
         })
 
     return {

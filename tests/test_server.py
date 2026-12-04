@@ -1228,6 +1228,20 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertFalse(res2["ok"])
         self.assertEqual(res2["wrapper_count"], 1)
 
+    def test_detect_exit_ip_collisions(self):
+        now = int(time.time())
+        st = {
+            "account_exit_ips": {
+                "3-rewihbhsuh": {"ip": "142.252.100.108", "updated_ts": now - 60},
+                "6-tomyi0705": {"ip": "142.252.100.108", "updated_ts": now - 120},
+                "8-tomyi0701": {"ip": "198.51.100.1", "updated_ts": now - 120},
+                "2-djgarbage": {"ip": "198.51.100.1", "updated_ts": now - 48 * 3600},  # expired
+            }
+        }
+        res = server.detect_exit_ip_collisions(st, window_hours=24)
+        self.assertTrue(res["has_collision"])
+        self.assertEqual(res["collisions"], {"142.252.100.108": ["3-rewihbhsuh", "6-tomyi0705"]})
+
 
 if __name__ == "__main__":
     unittest.main()

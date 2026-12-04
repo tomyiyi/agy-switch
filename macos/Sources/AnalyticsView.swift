@@ -3,8 +3,8 @@ import SwiftUI
 // MARK: - 数值格式化辅助
 enum UsageFormat {
     static func tokens(_ n: Int) -> String {
-        if n >= 100_000_000 {
-            return String(format: "%.2f亿", Double(n) / 100_000_000.0)
+        if n >= 1_000_000_000 {
+            return String(format: "%.2fB", Double(n) / 1_000_000_000.0)
         } else if n >= 1_000_000 {
             return String(format: "%.2fM", Double(n) / 1_000_000.0)
         } else if n >= 1_000 {
@@ -415,15 +415,18 @@ struct AnalyticsView: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DS.border, lineWidth: 1))
     }
 
-    // MARK: 16 周活跃热力图
+    // MARK: 活跃热力图（自适应裁剪左侧空白周）
     private func heatmapCard(days: [HeatmapDay], usdToCny: Double) -> some View {
-        let weeks: [[HeatmapDay]] = stride(from: 0, to: days.count, by: 7).map { idx in
+        let allWeeks: [[HeatmapDay]] = stride(from: 0, to: days.count, by: 7).map { idx in
             Array(days[idx..<min(idx + 7, days.count)])
         }
+        let firstActive = allWeeks.firstIndex(where: { $0.contains(where: { $0.requests > 0 || $0.total_tokens > 0 }) })
+        let startIdx = min(firstActive ?? max(0, allWeeks.count - 8), max(0, allWeeks.count - 8))
+        let weeks = Array(allWeeks[startIdx...])
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("近 16 周活跃热力图")
+                Text("近 \(weeks.count) 周活跃热力图")
                     .font(.system(size: 13.5, weight: .bold))
                 Spacer()
                 if let d = selectedDay {
