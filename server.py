@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.5.1"
+APP_VERSION = "7.5.2"
 DIRTY_EXIT_IPS = {"38.114.92.97"}
 ZH_UI_CDP_PORT = 9229
 
@@ -1440,11 +1440,14 @@ def compute_family_group_pools(accounts: list) -> list:
     """按独立家庭组聚合去重，计算每个真实 G4/Flash 额度池的余量、复位时间与代表账号。"""
     grouped: Dict[str, list] = {}
     for a in accounts:
-        grp = (a.get("family_group") or "").strip().upper() or "独立"
-        grouped.setdefault(grp, []).append(a)
+        raw_grp = (a.get("family_group") or "").strip().upper()
+        grp_key = raw_grp if raw_grp else f"__solo__:{a['id']}"
+        grouped.setdefault(grp_key, []).append(a)
 
     pools = []
-    for grp, grp_accs in grouped.items():
+    for grp_key, grp_accs in grouped.items():
+        is_solo_bucket = grp_key.startswith("__solo__:")
+        grp = grp_accs[0]["id"] if is_solo_bucket else grp_key
         members = [a["id"] for a in grp_accs]
         has_running = any(a.get("running") for a in grp_accs)
         needs_relogin_count = sum(1 for a in grp_accs if a.get("email_mismatch"))
@@ -1486,7 +1489,7 @@ def compute_family_group_pools(accounts: list) -> list:
             "members": members,
             "primary_account_id": primary["id"],
             "has_running": has_running,
-            "is_shared_pool": len(grp_accs) > 1,
+            "is_shared_pool": (not is_solo_bucket) and (len(grp_accs) > 1),
             "needs_relogin_count": needs_relogin_count,
         })
 
@@ -2964,12 +2967,12 @@ def probe_network_quality(save_cache: bool = True) -> dict:
     def _check_ag():
         t0 = time.time()
         req = urllib.request.Request("https://antigravity.google/favicon.svg", headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
+        with urllib.request.urlopen(req, timeout=4.5) as resp:
             return resp.status == 200, int((time.time() - t0) * 1000)
 
     def _check_auth():
         req = urllib.request.Request("https://accounts.google.com/generate_204", headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
+        with urllib.request.urlopen(req, timeout=4.5) as resp:
             return resp.status == 204
 
     def _check_ip():
@@ -2978,7 +2981,7 @@ def probe_network_quality(save_cache: bool = True) -> dict:
                 "http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,isp,org,as,hosting,proxy,query",
                 headers={"User-Agent": "curl/7.68.0"},
             )
-            with urllib.request.urlopen(req, timeout=2.0) as resp:
+            with urllib.request.urlopen(req, timeout=4.5) as resp:
                 data = json.loads(resp.read().decode())
                 if isinstance(data, dict) and data.get("status") == "success":
                     return {
@@ -2994,7 +2997,7 @@ def probe_network_quality(save_cache: bool = True) -> dict:
         except Exception:
             pass
         req = urllib.request.Request("https://ipinfo.io/json", headers={"User-Agent": "curl/7.68.0"})
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
+        with urllib.request.urlopen(req, timeout=4.5) as resp:
             return json.loads(resp.read().decode())
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
@@ -3003,20 +3006,20 @@ def probe_network_quality(save_cache: bool = True) -> dict:
         f_ip = ex.submit(_check_ip)
 
         try:
-            ag_ok, lat = f_ag.result(timeout=2.5)
+            ag_ok, lat = f_ag.result(timeout=5.0)
             result["antigravity_ok"] = ag_ok
             result["latency_ms"] = lat
         except Exception as e:
             result["error_message"] = f"反重力鉴权连接失败: {e}"
 
         try:
-            result["auth_ok"] = bool(f_auth.result(timeout=2.5))
+            result["auth_ok"] = bool(f_auth.result(timeout=5.0))
         except Exception as e:
             if not result["error_message"]:
                 result["error_message"] = f"Google 登录通道不可达: {e}"
 
         try:
-            ip_data = f_ip.result(timeout=2.5)
+            ip_data = f_ip.result(timeout=5.0)
             if isinstance(ip_data, dict):
                 result["exit_ip"] = str(ip_data.get("ip", "") or "")
                 result["country"] = str(ip_data.get("country", "") or "").upper()

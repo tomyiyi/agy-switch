@@ -1078,6 +1078,18 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertTrue(res["cockpit_auto_refresh_on"])
         self.assertEqual(res["level"], "warn")
 
+    def test_compute_family_group_pools_keeps_standalone_accounts_separate(self):
+        accounts = [
+            {"id": "main", "family_group": "", "has_gemini4": True, "logged_in": True, "email_mismatch": False,
+             "health": "ready", "running": False, "cockpit_quota": {"g4_neon_pct": 20, "updated_ts": 100}},
+            {"id": "8-tomyi0701", "family_group": "", "has_gemini4": True, "logged_in": True, "email_mismatch": False,
+             "health": "ready", "running": True, "cockpit_quota": {"g4_neon_pct": 25, "updated_ts": 100}},
+        ]
+        pools = server.compute_family_group_pools(accounts)
+        self.assertEqual(len(pools), 2)
+        self.assertTrue(all(not p["is_shared_pool"] for p in pools))
+        self.assertEqual({p["group"] for p in pools}, {"main", "8-tomyi0701"})
+
 
 if __name__ == "__main__":
     unittest.main()

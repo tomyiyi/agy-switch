@@ -183,7 +183,7 @@ struct CockpitStyleAccountCard: View {
                 Spacer(minLength: 4)
 
                 if isTopRecommended {
-                    Label("跨组首选", systemImage: "sparkles")
+                    Label(activeGroupKey == nil ? "首选接力" : "跨组首选", systemImage: "sparkles")
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundColor(DS.brandGreen)
                         .padding(.horizontal, 6.5)

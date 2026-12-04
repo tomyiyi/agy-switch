@@ -406,9 +406,10 @@ struct DashboardView: View {
                 }
 
                 if let pools = store.status?.family_pools, !pools.isEmpty {
+                    let hasAnyFamily = pools.contains { $0.group.count == 1 }
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("独立家庭组真实额度池（去重）")
+                            Text(hasAnyFamily ? "独立家庭组真实额度池（去重）" : "独立账号真实额度池")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(.secondary)
                             Spacer()
@@ -421,6 +422,7 @@ struct DashboardView: View {
                             ForEach(pools) { pool in
                                 let pctText = pool.g4_pct != nil ? "G4 \(pool.g4_pct!)%" : (pool.flash_pct != nil ? "Flash \(pool.flash_pct!)%" : "未探测")
                                 let shareText = pool.is_shared_pool ? "共享·\(pool.member_count)号" : "独享"
+                                let poolTitle = pool.group.count == 1 ? "\(pool.group)组" : pool.group
                                 Button {
                                     if !pool.has_running && pool.needs_relogin_count < pool.member_count {
                                         store.switchTo(pool.primary_account_id)
@@ -428,8 +430,9 @@ struct DashboardView: View {
                                 } label: {
                                     VStack(alignment: .leading, spacing: 4) {
                                         HStack {
-                                            Text("\(pool.group)组")
+                                            Text(poolTitle)
                                                 .font(.system(size: 12, weight: .bold))
+                                                .lineLimit(1)
                                             Text(shareText)
                                                 .font(.system(size: 10))
                                                 .foregroundColor(.secondary)
