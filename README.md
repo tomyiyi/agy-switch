@@ -3,11 +3,11 @@
 > 专为 **macOS + Antigravity** 打造的原生多账号隔离池管理与**跨家庭组智能工作接力**工具。
 > 零第三方依赖（模块化 SwiftUI 原生桌面端 + Python 3 标准库后端），低内存、无浏览器外壳、严守本地只读安全边界。
 
-![Version](https://img.shields.io/badge/version-v5.11.0-111827?style=flat-square)
+![Version](https://img.shields.io/badge/version-v7.5.2-111827?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-0071E3?style=flat-square)
 ![Stack](https://img.shields.io/badge/stack-SwiftUI%20%2B%20Python%203-10B981?style=flat-square)
 
-## 核心能力（v5.11）
+## 核心能力（v7.5.2）
 
 - **全池本地只读用量看板 & 上下文健康度监控（零风控）**：
   - 只读解析全账号池 `transcript.jsonl` 与 `conversation_summaries.db`（带增量缓存与软链自动去重），展示真实 Token 吞吐、缓存命中率、短间隔异常掉缓存预警、等效 API 参考价（USD/CNY）、近 16 周活跃热力图、各账号排行及当前活跃会话的 Context 占用进度条。
@@ -24,6 +24,15 @@
   - 首页支持多工作区一键下拉快切、最近接力轨迹展示与低余量通知提醒；
   - 交接中心自动提取最新会话 + `git status` 生成 `HANDOFF_AUTO.md`，内置 `.handoff_history/` 最近 10 份归档时间轴一键恢复；
   - 7 项本地环境体检（实例防冲突、启动器、Skills 软链、工作区、brain 日志隔离、家庭组与风控巡检、`agy-relay`）。
+- **防风控哨兵与一键环境同步（v7.4 – v7.5.2+）**：
+  - 脏出口 IP 硬拦截（`DIRTY_EXIT_IPS`）与 Cockpit Tools 冲突/后台轮询哨兵；
+  - 全池 Orchestrator 模型统一同步（`--cli-sync-models`）与 Dock 单图标自动去重（`--cli-sync-dock`）；
+  - Gemini App 多账号同步与智能接力候选池（支持无家庭组独立号各自成池与 `首选接力`）。
+
+## 安全边界与踩坑复盘
+
+- **为什么唯独不做「自动刷新额度」？** 自动刷新额度需要读取 OAuth Token 并用同 IP / 同设备指纹并发轮询 Google 后端，极易触发 `VALIDATION_REQUIRED` / `TOS_VIOLATION` 封控。AGY Switch 坚守 **100% 本地只读边界**，绝不碰 Token 或后台刷接口。
+- 完整 IP 冲突、DoH 偷渡、多号同窗等风控复盘与已解决工程坑见：[docs/ANTI_RISK_AND_ROADMAP.md](docs/ANTI_RISK_AND_ROADMAP.md)。
 
 ## 目录结构
 
@@ -43,6 +52,8 @@ agy-switch/
 ├── tests/
 │   └── test_server.py        # 零副作用隔离单元测试
 ├── AGENTS.md                 # 工程架构与 oil-dev 快测规范
+├── docs/
+│   └── ANTI_RISK_AND_ROADMAP.md  # 多号防风控铁律、踩坑复盘与路线图
 └── CHANGELOG.md              # 版本演进记录
 ```
 

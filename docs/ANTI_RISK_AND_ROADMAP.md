@@ -15,7 +15,14 @@
 
 ---
 
-## 二、GitHub 社区防风控铁律（长期遵守）
+## 二、为什么唯独不做「自动刷新额度」？（零风控安全红线）
+
+- **高危根因**：自动刷新额度必须读取各账号 OAuth Token 并在后台轮询 Google / Antigravity 配额接口；同一出口 IP + 同一设备指纹在短时间内并发刷多个账号（例如 Cockpit Tools 用旧版 UA `antigravity/2.25.0` 定时轮询 10 号），会被 Google 风控判定为批量养号或非官方脚本，直接触发 `VALIDATION_REQUIRED` 或 `TOS_VIOLATION` 封控。
+- **AGY Switch 的硬边界**：坚守 **100% 本地只读边界**——绝不碰 OAuth Token、绝不后台轮询 Google 配额接口，改用本地只读统计（5h/7d 轮次、Token 吞吐）+ 人工按需校准/静态快照；宁可少一个自动刷新按钮，也不拿账号池冒险。
+
+---
+
+## 三、GitHub 社区防风控铁律（长期遵守）
 
 1. **严禁运行第三方反代/老旧封装**：绝不开 `Antigravity Tools`、`CLIProxyAPI` 等带非官方 UA 的反代网关；仅使用官方签名 `/Applications/Antigravity.app`（`EQHXZ8M8AV`）。
 2. **严格单入口切号**：100% 只用 **AGY Switch** 切号（1 个隔离目录 = 1 个固定邮箱 + 1 个唯一 `installation_id` / `pb_uuid`），绝不在 Cockpit Tools 点切号。
@@ -24,16 +31,19 @@
 
 ---
 
-## 三、AGY Switch 已完成版本基线（v7.4.0 → v7.5.2）
+## 四、已踩工程坑与解决记录（v7.4.0 → v7.5.2+）
 
 - **v7.4.0** (`8a0408c`)：`main` 主号追加 `--remote-debugging-port=9229` 自动注入中文、全池 `Orchestrator/Executor` 统一同步（`sync_orchestrator_model_settings`）、移除 221 个冗余 `~/.agents/skills`。
 - **v7.5.0** (`c59f433`)：`DIRTY_EXIT_IPS` 脏 IP 硬拦截 + Cockpit Tools 冲突/轮询哨兵。
 - **v7.5.1** (`3706850`)：账号池「运行中 → 主号 → G4 可用 → Flash 可用 → 冷却」置顶排序、`可用` 强视觉区分、总览 Bento「智能接力候选池」、`ViewThatFits` 响应式防重叠工具栏。
 - **v7.5.2** (`5b2e4ad`)：探测超时放宽至 `4.5s` 消除误报 `US 受限`、独立账号各自成池（不再误标 `共享·7号`）、无家庭组模式下自动显示 `首选接力`。
+- **模型配置路径修复** (`5550c3d` / `9da97e9`)：修复 `sync_orchestrator_model_settings()` 写入 `.gemini/config/config.json -> userSettings` 并统一使用 `HOME` 常量，全池同步 `Gemini 4 Neon Medium (M533)` + `Gemini 4 Hydrogen Low (M527)` + `useAiCredits: false`。
+- **Dock 双图标防误点修复** (`ed2b25b`)：隔离账号切号改由直接执行 `Contents/MacOS/launcher` 绕过 LaunchServices 写入 Recent Apps，并新增 `sync_dock_antigravity_icon()` 原地去重为单个 `/Applications/Antigravity.app`。
+- **实战池隔离落地**：3 个风控号物理移入 `~/.antigravity_multi_instances_standby/`；9 个隔离 `.app` 启动器补齐 `"$@"` 透传工作区；7 个健康账号同步至 Gemini App。
 
 ---
 
-## 四、后续迭代路线图（v7.6.0+）
+## 五、后续迭代路线图（v7.6.0+）
 
 1. **P0 · 美国家宽 IP 分池绑定 & 真实出口碰撞检测**（待 BiuBiu 流量重置后落地）
    - 在 Clash 唯一分组纳管 6~8 个不同运营商的美国家宽节点（ATT / Verizon / COX / Frontier / WAVE / RCN）。
