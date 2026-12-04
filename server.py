@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.3.1"
+APP_VERSION = "7.4.0"
 ZH_UI_CDP_PORT = 9229
 
 _raw_home = str(Path.home())
@@ -2788,12 +2788,104 @@ def unify_shared_assets() -> dict:
 
     skill_cnt = len([p for p in canon_skills.iterdir() if p.is_dir() and not p.name.startswith(".")])
     plugin_cnt = len([p for p in canon_plugins.iterdir() if p.is_dir() and not p.name.startswith(".")])
+    model_sync = sync_orchestrator_model_settings()
     return {
         "ok": True,
         "instances_synced": len(inst_dirs),
         "skills_count": skill_cnt,
         "plugins_count": plugin_cnt,
+        "model_sync": model_sync,
     }
+
+
+def sync_orchestrator_model_settings() -> dict:
+    """统一同步全池账号的 Orchestrator / Executor / Plugin / State 默认模型配置。"""
+    flash_only_ids = {"1-suyhghsum", "4-djgarbage77", "6-tomyi0705"}
+    roots = [("main", Path.home())]
+    if MULTI_DIR.exists():
+        for d in sorted(MULTI_DIR.iterdir()):
+            if d.is_dir() and not d.name.startswith("."):
+                roots.append((d.name, d))
+
+    synced = []
+    for acc_id, root in roots:
+        is_flash_only = acc_id in flash_only_ids
+        gemini_settings = root / ".gemini" / "settings.json"
+        try:
+            doc = {}
+            if gemini_settings.is_file():
+                loaded = json.loads(gemini_settings.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    doc = loaded
+            changed = False
+            if is_flash_only:
+                if doc.get("orchestratorModel") != "MODEL_PLACEHOLDER_M533":
+                    doc["orchestratorModel"] = "MODEL_PLACEHOLDER_M533"
+                    changed = True
+            else:
+                if doc.get("orchestratorModel") != "MODEL_PLACEHOLDER_M437":
+                    doc["orchestratorModel"] = "MODEL_PLACEHOLDER_M437"
+                    changed = True
+                if doc.get("executorModel") != "MODEL_PLACEHOLDER_M527":
+                    doc["executorModel"] = "MODEL_PLACEHOLDER_M527"
+                    changed = True
+            if doc.get("useAiCredits") is not False:
+                doc["useAiCredits"] = False
+                changed = True
+            if changed or not gemini_settings.exists():
+                gemini_settings.parent.mkdir(parents=True, exist_ok=True)
+                tmp = gemini_settings.parent / f".settings.json.{os.getpid()}.tmp"
+                tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, gemini_settings)
+        except Exception:
+            pass
+
+        cfg_path = root / ".gemini" / "config" / "config.json"
+        try:
+            cfg = {}
+            if cfg_path.is_file():
+                loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    cfg = loaded
+            plugins = cfg.get("plugins")
+            if not isinstance(plugins, dict):
+                plugins = {}
+                cfg["plugins"] = plugins
+            p_changed = False
+            if plugins.get("agy-switch-cockpit") != {"enabled": True}:
+                plugins["agy-switch-cockpit"] = {"enabled": True}
+                p_changed = True
+            if plugins.get("oh-my-antigravity") != {"enabled": False}:
+                plugins["oh-my-antigravity"] = {"enabled": False}
+                p_changed = True
+            if p_changed or not cfg_path.exists():
+                cfg_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = cfg_path.parent / f".config.json.{os.getpid()}.tmp"
+                tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, cfg_path)
+        except Exception:
+            pass
+
+        pbtxt_path = root / ".gemini" / "antigravity" / "antigravity_state.pbtxt"
+        if pbtxt_path.is_file():
+            try:
+                raw = pbtxt_path.read_text(encoding="utf-8")
+                target_model = "MODEL_PLACEHOLDER_M533" if is_flash_only else "MODEL_PLACEHOLDER_M537"
+                new_line = f"last_selected_agent_model: {target_model}"
+                if "last_selected_agent_model:" in raw:
+                    updated = re.sub(r"last_selected_agent_model:\s*\S+", new_line, raw)
+                else:
+                    updated = raw.rstrip("\n") + f"\n{new_line}\n"
+                if updated != raw:
+                    pbtxt_path.write_text(updated, encoding="utf-8")
+            except Exception:
+                pass
+
+        synced.append({"id": acc_id, "flash_only": is_flash_only})
+
+    return {"ok": True, "synced_count": len(synced), "accounts": synced}
 
 
 
@@ -3230,8 +3322,13 @@ def perform_switch(
 
     time.sleep(0.25)
     open_cmd = ["/usr/bin/open", "-n", target_app]
+    launch_args = []
     if workspace and not is_login and os.path.isdir(workspace):
-        open_cmd.extend(["--args", workspace])
+        launch_args.append(workspace)
+    if target_app == "/Applications/Antigravity.app":
+        launch_args.extend(["--remote-debugging-port=9229", "--remote-allow-origins=http://127.0.0.1:9229"])
+    if launch_args:
+        open_cmd.extend(["--args", *launch_args])
     subprocess.Popen(open_cmd)
     if is_login:
         notify_macos(f"已拉起 {target_label} 登录窗口，请完成 Google 授权登录")
@@ -4148,6 +4245,7 @@ def main():
     parser.add_argument("--cli-clear-cooldowns", action="store_true", help="一键解除全部账号冷却")
     parser.add_argument("--cli-restore-handoff", metavar="FILENAME", help="从 .handoff_history 恢复指定交接单")
     parser.add_argument("--cli-workspaces", nargs=2, metavar=("ACTION", "PATH"), help="管理常用工作区列表 (add|use|remove)")
+    parser.add_argument("--cli-sync-models", action="store_true", help="统一同步全池账号的 Orchestrator/Executor 默认模型与插件配置")
     args = parser.parse_args()
 
     try:
@@ -4255,6 +4353,10 @@ def main():
                     st["auto_paste"] = enabled
                     save_state(st)
                 print(json.dumps({"ok": True, "enabled": enabled}, ensure_ascii=False))
+            return
+
+        if args.cli_sync_models:
+            print(json.dumps(sync_orchestrator_model_settings(), ensure_ascii=False))
             return
 
         if args.cli_zh_ui:

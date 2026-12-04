@@ -375,7 +375,7 @@ struct MainRootView: View {
 
                     HStack {
                         Spacer()
-                        Text("AGY Switch v\(APP_VERSION)")
+                        Text("AGY Switch v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "7.4.0")")
                             .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                             .foregroundColor(.secondary.opacity(0.75))
                         Spacer()
@@ -513,12 +513,12 @@ struct MainRootView: View {
         .frame(minWidth: 780, minHeight: 580)
         .alert(item: $store.blockedSwitchAlert) { alertItem in
             Alert(
-                title: Text("代理节点异常，已拦截启动"),
+                title: Text(alertItem.title),
                 message: Text(alertItem.message),
                 primaryButton: .destructive(Text("仍要强制启动")) {
                     store.switchTo(alertItem.targetId, force: true)
                 },
-                secondaryButton: .cancel(Text("取消（去切节点）"))
+                secondaryButton: .cancel(Text(alertItem.cancelTitle))
             )
         }
     }

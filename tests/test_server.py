@@ -997,6 +997,47 @@ class TestAgySwitchEngine(unittest.TestCase):
         }
         self.assertEqual(server._pick_primary_clash_group(proxies), "🚀 节点选择")
 
+    def test_perform_switch_main_app_passes_cdp_port_args(self):
+        with tempfile.TemporaryDirectory() as ws:
+            with mock.patch.object(server, "detect_running_instance", return_value=("", 0)), \
+                 mock.patch.object(server, "unify_shared_assets"), \
+                 mock.patch.object(server, "sync_conversations"), \
+                 mock.patch.object(server, "notify_macos"), \
+                 mock.patch("time.sleep"), \
+                 mock.patch("subprocess.Popen") as popen_mock:
+                server.perform_switch("/Applications/Antigravity.app", "main", workspace=ws, is_login=False)
+                popen_mock.assert_called_once_with([
+                    "/usr/bin/open", "-n", "/Applications/Antigravity.app",
+                    "--args", ws, "--remote-debugging-port=9229", "--remote-allow-origins=http://127.0.0.1:9229"
+                ])
+
+    def test_sync_orchestrator_model_settings_g4_vs_flash(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / "home"
+            multi = Path(td) / "multi"
+            (home / ".gemini" / "antigravity").mkdir(parents=True)
+            (home / ".gemini" / "antigravity" / "antigravity_state.pbtxt").write_text("last_selected_agent_model: MODEL_OLD\n", encoding="utf-8")
+            (multi / "1-suyhghsum" / ".gemini" / "antigravity").mkdir(parents=True)
+            (multi / "1-suyhghsum" / ".gemini" / "antigravity" / "antigravity_state.pbtxt").write_text("last_selected_agent_model: MODEL_OLD\n", encoding="utf-8")
+            (multi / "2-djgarbage" / ".gemini" / "antigravity").mkdir(parents=True)
+            with mock.patch.object(server.Path, "home", return_value=home), \
+                 mock.patch.object(server, "MULTI_DIR", multi):
+                res = server.sync_orchestrator_model_settings()
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["synced_count"], 3)
+            main_settings = json.loads((home / ".gemini" / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(main_settings["orchestratorModel"], "MODEL_PLACEHOLDER_M437")
+            self.assertEqual(main_settings["executorModel"], "MODEL_PLACEHOLDER_M527")
+            self.assertIs(main_settings["useAiCredits"], False)
+            flash_settings = json.loads((multi / "1-suyhghsum" / ".gemini" / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(flash_settings["orchestratorModel"], "MODEL_PLACEHOLDER_M533")
+            self.assertNotIn("executorModel", flash_settings)
+            main_cfg = json.loads((home / ".gemini" / "config" / "config.json").read_text(encoding="utf-8"))
+            self.assertTrue(main_cfg["plugins"]["agy-switch-cockpit"]["enabled"])
+            self.assertFalse(main_cfg["plugins"]["oh-my-antigravity"]["enabled"])
+            self.assertIn("last_selected_agent_model: MODEL_PLACEHOLDER_M537", (home / ".gemini" / "antigravity" / "antigravity_state.pbtxt").read_text(encoding="utf-8"))
+            self.assertIn("last_selected_agent_model: MODEL_PLACEHOLDER_M533", (multi / "1-suyhghsum" / ".gemini" / "antigravity" / "antigravity_state.pbtxt").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

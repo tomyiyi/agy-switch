@@ -179,7 +179,9 @@ struct NetworkStatusInfo: Decodable {
 struct BlockedSwitchAlert: Identifiable {
     let id = UUID()
     let targetId: String
+    let title: String
     let message: String
+    let cancelTitle: String
 }
 
 struct StatusPayload: Decodable {

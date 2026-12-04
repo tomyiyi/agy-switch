@@ -653,21 +653,26 @@ final class SwitchStore: ObservableObject {
                         if code == "NETWORK_BLOCKED" {
                             self.probeNetwork(showFeedback: false)
                         }
+                        let alertTitle: String
+                        let cancelTitle: String
+                        if code == "ACTIVE_TURN_BLOCKED" {
+                            alertTitle = "当前账号正在执行对话，已拦截切号"
+                            cancelTitle = "取消（等它说完）"
+                        } else if code == "SWITCH_VELOCITY_BLOCKED" {
+                            alertTitle = "切号频率过高，已触发防风控保护"
+                            cancelTitle = "取消（稍后再切）"
+                        } else {
+                            alertTitle = "代理节点异常，已拦截启动"
+                            cancelTitle = "取消（去切节点）"
+                        }
                         let hasVisibleMain = NSApp.windows.contains { !($0 is HUDWindow) && $0.isVisible }
                         if hasVisibleMain {
-                            self.blockedSwitchAlert = BlockedSwitchAlert(targetId: blockedTarget, message: err)
+                            self.blockedSwitchAlert = BlockedSwitchAlert(targetId: blockedTarget, title: alertTitle, message: err, cancelTitle: cancelTitle)
                         } else {
                             let alert = NSAlert()
-                            if code == "ACTIVE_TURN_BLOCKED" {
-                                alert.messageText = "当前账号正在执行对话，已拦截切号"
-                            } else if code == "SWITCH_VELOCITY_BLOCKED" {
-                                alert.messageText = "切号频率过高，已触发防风控保护"
-                            } else {
-                                alert.messageText = "代理节点异常，已拦截启动"
-                            }
+                            alert.messageText = alertTitle
                             alert.informativeText = err
                             alert.alertStyle = .warning
-                            let cancelTitle = code == "ACTIVE_TURN_BLOCKED" ? "取消（等它说完）" : (code == "SWITCH_VELOCITY_BLOCKED" ? "取消（稍后再切）" : "取消（去切节点）")
                             alert.addButton(withTitle: cancelTitle)
                             alert.addButton(withTitle: "仍要强制启动")
                             NSApp.activate(ignoringOtherApps: true)
