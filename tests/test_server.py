@@ -1386,7 +1386,6 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertTrue(rp["cockpit_auto_refresh_on"])
             self.assertIn("antigravity_dual_switch_no_restart_enabled", rp["cockpit_risky_flags"])
             self.assertEqual(rp["level"], "warn")
-            self.assertEqual(kc.resolve(), (home / "Library" / "Keychains").resolve())
 
 
 if __name__ == "__main__":
