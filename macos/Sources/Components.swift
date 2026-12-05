@@ -145,6 +145,10 @@ struct CockpitStyleAccountCard: View {
     var onEditNote: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
     var onSetModelTier: ((String) -> Void)? = nil
+    var quotaLens: String = "5h"
+    var boundNode: String = ""
+    var clashCandidates: [String] = []
+    var onSetAccountNode: ((String) -> Void)? = nil
 
     @State private var isHovered: Bool = false
 
@@ -468,6 +472,20 @@ struct CockpitStyleAccountCard: View {
             }
 
             // 使用时段（切入 -> 结束）与额度复位时间对照
+            if !boundNode.isEmpty {
+                HStack(spacing: 4) {
+                    Image(systemName: "network")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text("专属节点：\(boundNode)")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .foregroundColor(DS.brandBlue)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.brandBlue.opacity(0.09)))
+            }
             sessionSpanBar
             resetStatusBar
 
@@ -479,10 +497,11 @@ struct CockpitStyleAccountCard: View {
                 let accent5h: Color = !acc.logged_in ? .secondary : (acc.paceCode == "exhaust" ? DS.brandRed : (acc.paceCode == "tight" ? DS.brandOrange : .primary))
                 VStack(alignment: .leading, spacing: 1.5) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(acc.logged_in ? "\(acc.turns_5h)" : "—")
+                        let show7d = (quotaLens == "7d")
+                        Text(acc.logged_in ? "\(show7d ? acc.turns_7d : acc.turns_5h)" : "—")
                             .font(.system(size: 16, weight: .bold, design: .monospaced))
                             .foregroundColor(accent5h)
-                        Text("轮 / 5h")
+                        Text(show7d ? "轮 / 7d (余\(acc.remain_7d_pct)%)" : "轮 / 5h")
                             .font(.system(size: 10))
                             .foregroundColor(.secondary)
                     }
@@ -586,6 +605,19 @@ struct CockpitStyleAccountCard: View {
             }
             if acc.logged_in {
                 Button(acc.health == "cooldown" ? "放回「待轮换」(解除冷却)" : "移入「已用」(冷却 5h)", action: onToggleCooldown)
+                if let onSetAccountNode = onSetAccountNode, !clashCandidates.isEmpty {
+                    Menu("🌐 绑定专属 Clash 节点") {
+                        ForEach(clashCandidates, id: \.self) { node in
+                            Button(boundNode == node ? "✓ \(node)" : node) {
+                                onSetAccountNode(node)
+                            }
+                        }
+                        if !boundNode.isEmpty {
+                            Divider()
+                            Button("解除专属节点绑定") { onSetAccountNode("") }
+                        }
+                    }
+                }
             }
             if let setTier = onSetModelTier {
                 Menu("标记模型版本（当前：\(acc.displayModelBadge)）") {

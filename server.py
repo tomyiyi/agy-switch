@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.7.0"
+APP_VERSION = "7.8.0"
 DIRTY_EXIT_IPS = {"38.114.92.97"}
 ZH_UI_CDP_PORT = 9229
 
@@ -110,6 +110,7 @@ def load_state() -> dict:
         "auto_paste": False,
         "zh_ui_enabled": False,
         "group_nodes": {},
+        "account_nodes": {},
         "workspace_groups": {},
         "sync_agy_cli": True,
     }
@@ -127,6 +128,8 @@ def load_state() -> dict:
                     base["calibrations"] = loaded["calibrations"]
                 if isinstance(loaded.get("group_nodes"), dict):
                     base["group_nodes"] = loaded["group_nodes"]
+                if isinstance(loaded.get("account_nodes"), dict):
+                    base["account_nodes"] = loaded["account_nodes"]
                 if isinstance(loaded.get("workspace_groups"), dict):
                     base["workspace_groups"] = loaded["workspace_groups"]
                 if "sync_agy_cli" in loaded:
@@ -4670,6 +4673,53 @@ def _should_auto_cooldown(src_acc: Optional[dict], state: dict) -> bool:
     return int(src_acc.get("turns_5h") or 0) >= 20
 
 
+def inspect_workspace_git(workspace_path: str) -> dict:
+    """只读探测当前工作区或一级子目录的 Git 分支、脏文件数与 Worktree 数量。"""
+    ws = Path(workspace_path)
+    if not ws.is_dir():
+        return {"is_repo": False, "repos": []}
+
+    def _probe_repo(repo_dir: Path) -> Optional[dict]:
+        try:
+            br = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"],
+                capture_output=True, text=True, timeout=1.5, check=False,
+            )
+            if br.returncode != 0:
+                return None
+            branch = br.stdout.strip() or "HEAD"
+            st = subprocess.run(
+                ["git", "-C", str(repo_dir), "status", "--porcelain"],
+                capture_output=True, text=True, timeout=1.5, check=False,
+            )
+            dirty = len([l for l in st.stdout.splitlines() if l.strip()]) if st.returncode == 0 else 0
+            wt = subprocess.run(
+                ["git", "-C", str(repo_dir), "worktree", "list", "--porcelain"],
+                capture_output=True, text=True, timeout=1.5, check=False,
+            )
+            worktrees = sum(1 for l in wt.stdout.splitlines() if l.startswith("worktree ")) if wt.returncode == 0 else 1
+            return {"name": repo_dir.name, "branch": branch, "dirty": dirty, "worktrees": max(1, worktrees)}
+        except Exception:
+            return None
+
+    if (ws / ".git").exists():
+        one = _probe_repo(ws)
+        return {"is_repo": True, "repos": [one] if one else []}
+
+    repos = []
+    try:
+        for sub in sorted(ws.iterdir()):
+            if sub.is_dir() and not sub.name.startswith(".") and (sub / ".git").exists():
+                info = _probe_repo(sub)
+                if info:
+                    repos.append(info)
+                if len(repos) >= 6:
+                    break
+    except Exception:
+        pass
+    return {"is_repo": False, "repos": repos}
+
+
 def _read_state_snapshot() -> dict:
     with state_lock(shared=True):
         return load_state()
@@ -4699,6 +4749,7 @@ def main():
     parser.add_argument("--cli-zh-ui-delayed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--cli-auto-paste-delayed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--cli-group-node", nargs=2, metavar=("GROUP", "NODE"), help="为指定家庭组绑定专属 Clash 节点（NODE 为空串则解绑）")
+    parser.add_argument("--cli-set-account-node", nargs=2, metavar=("ACC_ID", "NODE"), help="设置或清除账号专属绑定的 Clash 节点")
     parser.add_argument("--cli-archive-old", nargs="?", const=30, type=int, metavar="DAYS", help="将超过指定天数的旧会话归档到 3TB")
     parser.add_argument("--cli-check-upstream", action="store_true", help="并发检查反重力生态上游仓库最新版本")
     parser.add_argument("--cli-cache-audit", action="store_true", help="扫描全池 Brain/Browser/Electron 缓存体积")
@@ -5024,6 +5075,8 @@ def main():
                 "auto_paste": bool(state.get("auto_paste", False)),
                 "zh_ui_enabled": bool(state.get("zh_ui_enabled", False)),
                 "group_nodes": state.get("group_nodes") or {},
+                "account_nodes": state.get("account_nodes") or {},
+                "workspace_git": inspect_workspace_git(active_ws),
                 "workspace_groups": state.get("workspace_groups") or {},
                 "sync_agy_cli": bool(state.get("sync_agy_cli", True)),
                 "risk_posture": audit_antigravity_risk_posture(state),
@@ -5114,7 +5167,9 @@ def main():
             # 先切目标家庭组专属 Clash 节点（仅当节点存在于当前订阅时切换），再做健康探测与自愈
             if not is_login:
                 tgt_grp_upper = (target.get("family_group") or "").strip().upper()
-                bound_node = str((snap.get("group_nodes") or {}).get(tgt_grp_upper) or "").strip()
+                bound_node = str((snap.get("account_nodes") or {}).get(target["id"]) or "").strip()
+                if not bound_node:
+                    bound_node = str((snap.get("group_nodes") or {}).get(tgt_grp_upper) or "").strip()
                 if bound_node:
                     try:
                         sock = detect_clash_socket()
@@ -5266,6 +5321,21 @@ def main():
                 state["group_nodes"] = gn
                 save_state(state)
                 print(json.dumps({"ok": True, "group_nodes": gn}, ensure_ascii=False))
+                return
+
+            if args.cli_set_account_node:
+                acc_key = (args.cli_set_account_node[0] or "").strip()
+                node_val = (args.cli_set_account_node[1] or "").strip()
+                if not acc_key:
+                    raise ValueError("账号 ID 不能为空")
+                an = dict(state.get("account_nodes") or {})
+                if node_val:
+                    an[acc_key] = node_val
+                else:
+                    an.pop(acc_key, None)
+                state["account_nodes"] = an
+                save_state(state)
+                print(json.dumps({"ok": True, "account_nodes": an}, ensure_ascii=False))
                 return
 
             if args.cli_workspace_group:

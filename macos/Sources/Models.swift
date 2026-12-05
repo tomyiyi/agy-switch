@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "7.7.0"
+let APP_VERSION = "7.8.0"
 
 enum ToastKind {
     case info, success, warning, error
@@ -209,6 +209,8 @@ struct StatusPayload: Decodable {
     let auto_paste: Bool?
     let zh_ui_enabled: Bool?
     let group_nodes: [String: String]?
+    let account_nodes: [String: String]?
+    let workspace_git: WorkspaceGitInfo?
     let workspace_groups: [String: String]?
     let sync_agy_cli: Bool?
     let family_pools: [FamilyPoolInfo]?
@@ -216,6 +218,19 @@ struct StatusPayload: Decodable {
     let tb3_mount: String?
     let network: NetworkStatusInfo?
     let clash: ClashStatusInfo?
+}
+
+struct WorkspaceGitRepoInfo: Decodable, Identifiable {
+    var id: String { name + ":" + branch }
+    let name: String
+    let branch: String
+    let dirty: Int
+    let worktrees: Int
+}
+
+struct WorkspaceGitInfo: Decodable {
+    let is_repo: Bool
+    let repos: [WorkspaceGitRepoInfo]
 }
 
 struct UpstreamRepoInfo: Decodable, Identifiable {

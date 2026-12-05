@@ -9,6 +9,7 @@ struct DashboardView: View {
     @State private var selectedRecId: String? = nil
     @State private var cal5h: Double = 80
     @State private var cal7d: Double = 95
+    @AppStorage("agy_quota_lens") private var quotaLens: String = "5h"
 
     var body: some View {
         let accounts = store.status?.accounts ?? []
@@ -539,6 +540,20 @@ struct DashboardView: View {
 
                         Spacer(minLength: 8)
 
+                        HStack(spacing: 2) {
+                            ForEach([("5h", "5H"), ("7d", "7D")], id: \.0) { key, label in
+                                Button(label) { quotaLens = key }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(quotaLens == key ? .white : .secondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(quotaLens == key ? DS.brandBlue : Color.clear))
+                            }
+                        }
+                        .padding(2)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
+
                         if let topAcc = recommended.first, !topAcc.running, topAcc.app_exists {
                             Button {
                                 store.switchTo(topAcc.id)
@@ -579,7 +594,11 @@ struct DashboardView: View {
                                     },
                                     onSwitch: { store.switchTo(acc.id) },
                                     onToggleCooldown: { store.setCooldown(acc.id, hours: 5) },
-                                    onSetModelTier: { tier in store.setModelTier(acc.id, tier: tier) }
+                                    onSetModelTier: { tier in store.setModelTier(acc.id, tier: tier) },
+                                    quotaLens: quotaLens,
+                                    boundNode: store.status?.account_nodes?[acc.id] ?? "",
+                                    clashCandidates: (store.clashStatus ?? store.status?.clash)?.candidates.map { $0.name } ?? [],
+                                    onSetAccountNode: { node in store.setAccountNode(acc.id, node: node) }
                                 )
                             }
                         }
@@ -653,7 +672,11 @@ struct DashboardView: View {
                                     },
                                     onSwitch: { store.switchTo(acc.id) },
                                     onToggleCooldown: { store.setCooldown(acc.id, hours: 5) },
-                                    onSetModelTier: { tier in store.setModelTier(acc.id, tier: tier) }
+                                    onSetModelTier: { tier in store.setModelTier(acc.id, tier: tier) },
+                                    quotaLens: quotaLens,
+                                    boundNode: store.status?.account_nodes?[acc.id] ?? "",
+                                    clashCandidates: (store.clashStatus ?? store.status?.clash)?.candidates.map { $0.name } ?? [],
+                                    onSetAccountNode: { node in store.setAccountNode(acc.id, node: node) }
                                 )
                             }
                         }
@@ -1157,6 +1180,37 @@ struct HandoffView: View {
                 }
                 TextField("可选：给下一个号的特别交代（例如：先完成 test_server.py 单测，不要改数据库）", text: $extraNote)
                     .textFieldStyle(.roundedBorder)
+
+                if let gitRepos = store.status?.workspace_git?.repos, !gitRepos.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(DS.brandPurple)
+                            ForEach(gitRepos) { r in
+                                HStack(spacing: 4) {
+                                    Text(r.name).font(.system(size: 10.5, weight: .semibold))
+                                    Text(r.branch)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundColor(DS.brandBlue)
+                                    if r.dirty > 0 {
+                                        Text("*\(r.dirty)")
+                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .foregroundColor(DS.brandOrange)
+                                    }
+                                    if r.worktrees > 1 {
+                                        Text("wt:\(r.worktrees)")
+                                            .font(.system(size: 9.5, design: .monospaced))
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.primary.opacity(0.055)))
+                            }
+                        }
+                    }
+                }
             }
             .padding(16)
             .background(RoundedRectangle(cornerRadius: 13).fill(DS.cardBg).shadow(color: .black.opacity(0.04), radius: 6, y: 2))

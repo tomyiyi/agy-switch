@@ -715,6 +715,10 @@ final class SwitchStore: ObservableObject {
         runMutation(["--cli-delete", accId], successToast: "已将 \(accId) 安全移入废纸篓")
     }
 
+    func setAccountNode(_ accId: String, node: String) {
+        runMutation(["--cli-set-account-node", accId, node], successToast: node.isEmpty ? "已解除账号专属节点绑定" : "已绑定专属节点：\(node)")
+    }
+
     func updateNote(_ accId: String, note: String) {
         runMutation(["--cli-note", accId, note], successToast: "已更新 \(accId) 分组与备注")
     }

@@ -1387,6 +1387,34 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertIn("antigravity_dual_switch_no_restart_enabled", rp["cockpit_risky_flags"])
             self.assertEqual(rp["level"], "warn")
 
+    def test_account_nodes_persisted_in_state(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_dir = root / ".agy-switch"
+            state_file = state_dir / "state.json"
+            with mock.patch.object(server, "STATE_DIR", state_dir), mock.patch.object(server, "STATE_FILE", state_file):
+                server.save_state({"account_nodes": {"7-tomyi0702": "美国 B09 IPv6双栈 Gemini"}})
+                loaded = server.load_state()
+            self.assertEqual(loaded["account_nodes"].get("7-tomyi0702"), "美国 B09 IPv6双栈 Gemini")
+
+    def test_inspect_workspace_git_detects_branch_dirty_and_worktrees(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "demo"
+            repo.mkdir()
+            subprocess.run(["git", "init"], cwd=repo, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.email", "a@b.c"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=repo, check=True)
+            (repo / "a.txt").write_text("hi", encoding="utf-8")
+            subprocess.run(["git", "add", "a.txt"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            (repo / "dirty.txt").write_text("x", encoding="utf-8")
+
+            res = server.inspect_workspace_git(str(repo))
+            self.assertTrue(res["is_repo"])
+            self.assertEqual(len(res["repos"]), 1)
+            self.assertEqual(res["repos"][0]["dirty"], 1)
+            self.assertGreaterEqual(res["repos"][0]["worktrees"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
