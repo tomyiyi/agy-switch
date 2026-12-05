@@ -663,6 +663,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private var menuBarMetric: String {
+        get { UserDefaults.standard.string(forKey: "agy_menubar_metric") ?? "account_ready" }
+        set { UserDefaults.standard.set(newValue, forKey: "agy_menubar_metric") }
+    }
+
     private func updateStatusIndicator() {
         guard let button = statusItem.button else { return }
         let runningId = store.status?.running_id ?? ""
@@ -671,16 +676,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
-        let grp = activeAcc.groupLetter
-        let tag = grp.isEmpty ? "" : " · \(grp)组"
-        if activeAcc.calibrated {
-            let pct = activeAcc.remain_5h_pct
-            let icon = pct >= 60 ? "🟢" : (pct >= 20 ? "🟡" : "🔴")
-            button.title = "\(icon) ⚡ \(pct)%\(tag)"
-        } else {
+        let icon: String = {
+            if activeAcc.calibrated {
+                let pct = activeAcc.remain_5h_pct
+                return pct >= 60 ? "🟢" : (pct >= 20 ? "🟡" : "🔴")
+            }
             let turns = activeAcc.turns_5h
-            let icon = turns < 100 ? "🟢" : (turns < 160 ? "🟡" : "🔴")
-            button.title = "\(icon) ⚡ \(turns)轮\(tag)"
+            return turns < 100 ? "🟢" : (turns < 160 ? "🟡" : "🔴")
+        }()
+
+        switch menuBarMetric {
+        case "minimal":
+            button.title = "⚡"
+        case "duration":
+            let dur = activeAcc.sessionDurationMin
+            let durTxt = dur >= 60 ? "\(dur / 60)h\(dur % 60)m" : "\(max(1, dur))m"
+            button.title = "\(icon) \(activeAcc.shortTitle) · \(durTxt)"
+        case "turns":
+            let grp = activeAcc.groupLetter
+            let tag = grp.isEmpty ? "" : " · \(grp)组"
+            if activeAcc.calibrated {
+                button.title = "\(icon) ⚡ \(activeAcc.remain_5h_pct)%\(tag)"
+            } else {
+                button.title = "\(icon) ⚡ \(activeAcc.turns_5h)轮\(tag)"
+            }
+        default: // "account_ready"
+            let readyCnt = (store.status?.accounts ?? []).filter {
+                !$0.running && $0.logged_in && $0.health != "cooldown" && $0.app_exists && !$0.isFlagged
+            }.count
+            button.title = "\(icon) \(activeAcc.shortTitle) · 余\(readyCnt)"
         }
     }
 
@@ -718,6 +742,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let hudItem = NSMenuItem(title: "呼出极简切号浮窗 (⌃⌥A)", action: #selector(toggleHUD), keyEquivalent: "")
         hudItem.target = self
         menu.addItem(hudItem)
+
+        let metricParent = NSMenuItem(title: "📊 状态栏显示指标", action: nil, keyEquivalent: "")
+        let metricSub = NSMenu()
+        let metricChoices: [(String, String)] = [
+            ("account_ready", "当前账号 + 待轮换数 (默认)"),
+            ("duration", "当前账号 + 已跑时长"),
+            ("turns", "5h 剩余百分比 / 轮次"),
+            ("minimal", "极简图标 (⚡)"),
+        ]
+        for (key, label) in metricChoices {
+            let mi = NSMenuItem(title: label, action: #selector(menuSelectBarMetric(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = key
+            mi.state = (menuBarMetric == key) ? .on : .off
+            metricSub.addItem(mi)
+        }
+        metricParent.submenu = metricSub
+        menu.addItem(metricParent)
 
         if let net = store.networkStatus ?? store.status?.network {
             let netItem = NSMenuItem(title: "节点状态：\(net.badgeTitle)（点击重测）", action: #selector(menuProbeNetwork), keyEquivalent: "")
@@ -808,6 +850,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func menuQuickRelay() {
         store.switchTo("")
+    }
+
+    @objc private func menuSelectBarMetric(_ sender: NSMenuItem) {
+        if let key = sender.representedObject as? String {
+            menuBarMetric = key
+            updateStatusIndicator()
+        }
     }
 
     @objc private func menuSwitchAccount(_ sender: NSMenuItem) {

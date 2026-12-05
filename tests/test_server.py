@@ -1351,6 +1351,41 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertTrue(res["ok"])
             kc = g_multi / "10-sutftdywy" / "Library" / "Keychains"
             self.assertTrue(kc.is_symlink())
+
+    def test_auto_backup_state_creates_daily_snapshot_and_prunes_old(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_dir = root / ".agy-switch"
+            state_file = state_dir / "state.json"
+            bdir = state_dir / "backups"
+            bdir.mkdir(parents=True)
+            old_file = bdir / "state_2020-01-01.json"
+            old_file.write_text("{}", encoding="utf-8")
+            os.utime(old_file, (1577836800, 1577836800))
+
+            with mock.patch.object(server, "STATE_DIR", state_dir), mock.patch.object(server, "STATE_FILE", state_file):
+                server.save_state({"notes": {"main": "ok"}})
+                today_name = f"state_{server.datetime.now().strftime('%Y-%m-%d')}.json"
+                self.assertTrue((bdir / today_name).is_file())
+                self.assertFalse(old_file.exists())
+
+    def test_audit_risk_posture_detects_cockpit_risky_flags_and_any_auto_refresh(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            ct = home / ".cockpit_tools"
+            ct.mkdir(parents=True)
+            (ct / "config.json").write_text(json.dumps({
+                "auto_refresh_minutes": -1,
+                "gemini_desktop_auto_refresh_minutes": 10,
+                "antigravity_dual_switch_no_restart_enabled": True,
+            }), encoding="utf-8")
+
+            with mock.patch.object(server, "HOME", home):
+                rp = server.audit_antigravity_risk_posture({"switch_history": []})
+
+            self.assertTrue(rp["cockpit_auto_refresh_on"])
+            self.assertIn("antigravity_dual_switch_no_restart_enabled", rp["cockpit_risky_flags"])
+            self.assertEqual(rp["level"], "warn")
             self.assertEqual(kc.resolve(), (home / "Library" / "Keychains").resolve())
 
 

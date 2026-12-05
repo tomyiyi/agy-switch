@@ -75,3 +75,16 @@
 5. **v7.6.1 → v7.6.4 已落地工程修复**：
    - **工作区与左侧栏同步**（`7497af9` / `29f7d2c`）：切号自动同步 `.gemini/config/projects/*.json`（保留独立 sidecar）及 `app_storage.json` 的 `projectsGroupBy="project"` 与 `projectsOrder`。
    - **会话与视图升级**（`4430b70` / `791543f` / `6b547ee`）：`main` 统一展示为 `1-busmusbrw`；总览页拆分为 **「待轮换 · 可立即接力」** 与 **「已用 · 休息 / 冷却中」** 双区隔，高亮展示 `用过 HH:MM → 退出 HH:MM · 用时 XhYm`，支持右键一键调配；内置每日 09:30 `--cli-doctor` 自动巡检。
+
+---
+
+## 六、坚决不学的 Cockpit 高危雷区与全场景防风控红线
+
+1. **坚决不学的 3 个 Cockpit 高危功能（已纳入 `--cli-doctor` 自动扫描拦截）**：
+   - **无重启热切号（`antigravity_dual_switch_no_restart_enabled`）**：热覆盖运行中客户端的登录态，极易串号或损坏 `state.vscdb`。
+   - **定时 / 启动自动唤醒（`antigravity_startup_wakeup_enabled`）**：脚本批量给休眠号发假请求，属于典型非人类自动化特征，极易触发自拍验证。
+   - **桌面额度胶囊注入（`antigravity_desktop_quota_capsule_enabled`）**：向官方签名客户端注入代码，破坏官方原版签名隔离。
+2. **多账号、多地区与多端全场景防风控红线**：
+   - **禁止短时高频连切**：不要 10 分钟内连续空切多个号，按实际工作消耗节奏轮换。
+   - **地区与家庭组统一**：全池走独立号（不碰收紧后的家庭组）；切换前确保节点出口与账号归属区一致，避开假美区节点与脏 IP。
+   - **浏览器与跨端隔离**：Mac + Windows 全浏览器锁死 `DnsOverHttpsMode = off` + `QuicAllowed = 0`；不跨系统强搬 Cookie；第三方体验卡勿在 24h 内反复绑卡，用后必改密码与备用码。

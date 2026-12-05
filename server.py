@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.6.4"
+APP_VERSION = "7.7.0"
 DIRTY_EXIT_IPS = {"38.114.92.97"}
 ZH_UI_CDP_PORT = 9229
 
@@ -156,6 +156,30 @@ def load_state() -> dict:
     return base
 
 
+def auto_backup_state(retention_days: int = 15) -> Optional[Path]:
+    """每日首次保存状态时自动备份至 STATE_DIR/backups/state_YYYY-MM-DD.json，并清理超期旧备份。"""
+    try:
+        if not STATE_FILE.is_file():
+            return None
+        bdir = STATE_DIR / "backups"
+        bdir.mkdir(parents=True, exist_ok=True)
+        today_file = bdir / f"state_{datetime.now().strftime('%Y-%m-%d')}.json"
+        if not today_file.exists():
+            tmp = bdir / f".state_{os.getpid()}.tmp"
+            tmp.write_text(STATE_FILE.read_text(encoding="utf-8"), encoding="utf-8")
+            os.replace(tmp, today_file)
+        cutoff = time.time() - max(1, retention_days) * 86400
+        for old in bdir.glob("state_*.json"):
+            try:
+                if old != today_file and old.is_file() and old.stat().st_mtime < cutoff:
+                    old.unlink()
+            except Exception:
+                pass
+        return today_file
+    except Exception:
+        return None
+
+
 def save_state(state: dict) -> None:
     """使用临时文件 + os.replace 原子落盘，避免写入中断损坏 JSON"""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -163,6 +187,7 @@ def save_state(state: dict) -> None:
     payload = json.dumps(state, ensure_ascii=False, indent=2)
     tmp.write_text(payload, encoding="utf-8")
     os.replace(tmp, STATE_FILE)
+    auto_backup_state()
 
 
 def notify_macos(message: str, title: str = "AGY Switch") -> None:
@@ -4264,11 +4289,26 @@ def audit_antigravity_risk_posture(state: dict) -> dict:
             pass
 
     cockpit_auto_refresh_on = False
+    cockpit_risky_flags = []
     try:
         ct_cfg = HOME / ".cockpit_tools" / "config.json"
         if ct_cfg.is_file():
             cfg_data = json.loads(ct_cfg.read_text(encoding="utf-8"))
-            cockpit_auto_refresh_on = bool(int(cfg_data.get("auto_refresh_minutes", -1)) > 0)
+            if isinstance(cfg_data, dict):
+                cockpit_auto_refresh_on = any(
+                    k.endswith("auto_refresh_minutes") and int(v) > 0
+                    for k, v in cfg_data.items()
+                    if isinstance(v, (int, float)) and not isinstance(v, bool)
+                )
+                for rk in (
+                    "antigravity_dual_switch_no_restart_enabled",
+                    "antigravity_startup_wakeup_enabled",
+                    "antigravity_desktop_quota_capsule_enabled",
+                    "auto_switch_enabled",
+                    "auto_import_from_local_enabled",
+                ):
+                    if cfg_data.get(rk) is True:
+                        cockpit_risky_flags.append(rk)
     except Exception:
         pass
 
@@ -4279,7 +4319,7 @@ def audit_antigravity_risk_posture(state: dict) -> dict:
 
     if not official_signed or active_proxy_procs:
         level = "risk"
-    elif dormant_proxy_dirs or cockpit_recently_active or cockpit_running or cockpit_auto_refresh_on or s1h >= 4:
+    elif dormant_proxy_dirs or cockpit_recently_active or cockpit_running or cockpit_auto_refresh_on or cockpit_risky_flags or s1h >= 4:
         level = "warn"
     else:
         level = "ok"
@@ -4291,6 +4331,7 @@ def audit_antigravity_risk_posture(state: dict) -> dict:
         "cockpit_recently_active": cockpit_recently_active,
         "cockpit_running": cockpit_running,
         "cockpit_auto_refresh_on": cockpit_auto_refresh_on,
+        "cockpit_risky_flags": cockpit_risky_flags,
         "switches_10m": s10m,
         "switches_1h": s1h,
         "switches_24h": s24h,
@@ -4530,12 +4571,14 @@ def run_doctor(state: dict) -> dict:
             "detail": "无第三方反代进程或残留目录，纯官方原生运行",
         })
 
-    if rp["cockpit_recently_active"] or rp.get("cockpit_running") or rp.get("cockpit_auto_refresh_on") or rp["switches_1h"] >= 4:
+    if rp["cockpit_recently_active"] or rp.get("cockpit_running") or rp.get("cockpit_auto_refresh_on") or rp.get("cockpit_risky_flags") or rp["switches_1h"] >= 4:
         reasons = []
         if rp.get("cockpit_running"):
             reasons.append("Cockpit Tools 正在运行（切号务必仅用 AGY Switch）")
         if rp.get("cockpit_auto_refresh_on"):
             reasons.append("Cockpit Tools 后台自动刷新未关闭（建议设为 -1）")
+        if rp.get("cockpit_risky_flags"):
+            reasons.append(f"Cockpit 开启高危项: {', '.join(rp['cockpit_risky_flags'])}")
         if rp["cockpit_recently_active"]:
             reasons.append("Cockpit Tools 近 10 分钟有活跃写入（建议关闭自动唤醒/高频轮询）")
         if rp["switches_1h"] >= 4:
