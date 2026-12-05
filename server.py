@@ -4725,22 +4725,30 @@ def inspect_workspace_git(workspace_path: str) -> dict:
         except Exception:
             return None
 
-    if (ws / ".git").exists():
-        one = _probe_repo(ws)
-        return {"is_repo": True, "repos": [one] if one else []}
-
+    is_repo = (ws / ".git").exists()
     repos = []
+    if is_repo:
+        one = _probe_repo(ws)
+        if one:
+            repos.append(one)
+
+    skip_dirs = {"archive", "node_modules"}
     try:
         for sub in sorted(ws.iterdir()):
-            if sub.is_dir() and not sub.name.startswith(".") and (sub / ".git").exists():
+            if (
+                sub.is_dir()
+                and not sub.name.startswith(".")
+                and sub.name not in skip_dirs
+                and (sub / ".git").exists()
+            ):
                 info = _probe_repo(sub)
                 if info:
                     repos.append(info)
-                if len(repos) >= 6:
+                if len(repos) >= 8:
                     break
     except Exception:
         pass
-    return {"is_repo": False, "repos": repos}
+    return {"is_repo": is_repo, "repos": repos}
 
 
 def _read_state_snapshot() -> dict:

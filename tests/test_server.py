@@ -1416,6 +1416,37 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertEqual(res["repos"][0]["dirty"], 1)
             self.assertGreaterEqual(res["repos"][0]["worktrees"], 1)
 
+    def test_inspect_workspace_git_includes_nested_subrepos_when_root_is_repo(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "root_ws"
+            root.mkdir()
+            subprocess.run(["git", "init"], cwd=root, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.email", "a@b.c"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=root, check=True)
+            (root / "root.txt").write_text("hi", encoding="utf-8")
+            subprocess.run(["git", "add", "root.txt"], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            sub = root / "sub_repo"
+            sub.mkdir()
+            subprocess.run(["git", "init"], cwd=sub, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.email", "a@b.c"], cwd=sub, check=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=sub, check=True)
+            (sub / "s.txt").write_text("sub", encoding="utf-8")
+            subprocess.run(["git", "add", "s.txt"], cwd=sub, check=True)
+            subprocess.run(["git", "commit", "-m", "init sub"], cwd=sub, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            (sub / "dirty_sub.txt").write_text("x", encoding="utf-8")
+
+            res = server.inspect_workspace_git(str(root))
+            self.assertTrue(res["is_repo"])
+            self.assertEqual(len(res["repos"]), 2)
+            by_name = {r["name"]: r for r in res["repos"]}
+            self.assertIn("root_ws", by_name)
+            self.assertIn("sub_repo", by_name)
+            self.assertEqual(by_name["sub_repo"]["dirty"], 1)
+            self.assertTrue(by_name["sub_repo"]["branch"])
+
     def test_gemini_slot_change_auto_triggers_handoff_and_notify(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
