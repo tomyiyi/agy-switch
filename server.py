@@ -111,6 +111,7 @@ def load_state() -> dict:
         "zh_ui_enabled": False,
         "group_nodes": {},
         "account_nodes": {},
+        "last_gemini_active_slot": "",
         "workspace_groups": {},
         "sync_agy_cli": True,
     }
@@ -4048,6 +4049,26 @@ def generate_gemini_handoff(workspace: str, note: str = "") -> dict:
     }
 
 
+def check_and_handle_gemini_slot_change(workspace: str, active_slot: str) -> dict:
+    """检测 Gemini App 原生槽位变化（如 user5 -> user2），自动刷新交接单、复制续接词并弹通知。"""
+    slot = (active_slot or "").strip()
+    if not slot:
+        return {"changed": False}
+    prev = ""
+    with state_lock(shared=False):
+        st = load_state()
+        prev = str(st.get("last_gemini_active_slot") or "").strip()
+        if prev == slot:
+            return {"changed": False, "slot": slot}
+        st["last_gemini_active_slot"] = slot
+        save_state(st)
+    if prev:
+        generate_gemini_handoff(workspace, note=f"自动感应到 Gemini App 原生切号：{prev} → {slot}")
+        notify_macos(f"已感应切号 {prev} → {slot}，交接单与续接词已复制到剪贴板", title="Gemini App 自动接力")
+        return {"changed": True, "from": prev, "to": slot}
+    return {"changed": False, "slot": slot}
+
+
 def list_gemini_accounts(state: dict):
     """列出 Gemini App 主账号与全部隔离实例池状态"""
     app_info = detect_gemini_app()
@@ -4787,6 +4808,7 @@ def main():
             app_info, g_accounts, g_running = list_gemini_accounts(state)
             native_info = inspect_gemini_native_state()
             ws = state.get("workspace", DEFAULT_WORKSPACE)
+            check_and_handle_gemini_slot_change(ws, native_info["active_slot"])
             gh_file = Path(ws) / "HANDOFF_GEMINI.md"
             gh_updated = (
                 datetime.fromtimestamp(gh_file.stat().st_mtime).strftime("%m-%d %H:%M")

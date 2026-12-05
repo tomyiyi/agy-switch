@@ -1416,6 +1416,28 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertEqual(res["repos"][0]["dirty"], 1)
             self.assertGreaterEqual(res["repos"][0]["worktrees"], 1)
 
+    def test_gemini_slot_change_auto_triggers_handoff_and_notify(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_dir = root / ".agy-switch"
+            state_file = state_dir / "state.json"
+            ws = root / "ws"
+            ws.mkdir()
+            with mock.patch.object(server, "STATE_DIR", state_dir), \
+                 mock.patch.object(server, "STATE_FILE", state_file), \
+                 mock.patch.object(server, "generate_gemini_handoff") as m_hf, \
+                 mock.patch.object(server, "notify_macos") as m_nt:
+                r1 = server.check_and_handle_gemini_slot_change(str(ws), "user5")
+                self.assertFalse(r1["changed"])
+                m_hf.assert_not_called()
+
+                r2 = server.check_and_handle_gemini_slot_change(str(ws), "user2")
+                self.assertTrue(r2["changed"])
+                self.assertEqual(r2["from"], "user5")
+                self.assertEqual(r2["to"], "user2")
+                m_hf.assert_called_once()
+                m_nt.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
