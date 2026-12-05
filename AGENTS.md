@@ -11,3 +11,21 @@
 - **局部快测命令**：`python3 -m unittest discover -s tests -v`
 - **完整构建与打包门禁**：`./build.sh`（须 0 错误、0 编译警告通过）
 - **高风险模块**：`server.py`（进程退出编排、SQLite 跨号备份、`state.json` 并发锁）、`build.sh`（签名与应用包结构）
+
+## 防风控硬红线（严禁触碰）
+
+1. **绝不做云端 OAuth 轮询与反代**：严禁后台自动刷新额度、提取 `refresh_token`、无重启热切号（`dual_switch_no_restart`）、定时/启动自动唤醒（`startup_wakeup`）、向官方客户端注入插件（`quota_capsule`）或搭建第三方反代网关。
+2. **绝不在 Cockpit Tools 切号或常驻**：切号 100% 只走 AGY Switch；Cockpit 全部 `*_auto_refresh_minutes` 必须为 `-1`，仅需查额度时手动刷完即 `Cmd + Q` 退出。
+3. **禁止破坏隔离与高频空切**：每个隔离实例独享 `brain` 日志、`installation_id` 与 `sidecar` UUID，绝不软链 `projects/` 或 `brain/`；禁止 10 分钟内连续空切多号，禁止跨 macOS↔Windows 强搬加密 Cookie。
+4. **网络与浏览器硬门禁**：Clash 仅用清洗后的单组美区节点 + 拦截 QUIC (`UDP 443 REJECT`)，避开脏 IP 与加拿大 OVH 假美区节点；Mac/Windows 全浏览器锁死 `DnsOverHttpsMode = off` 与 `QuicAllowed = 0`。
+
+## 已踩关键工程坑（改动前必看）
+
+- **切号后看不到「工作」目录**：根因是 `app_storage.json` 的 `projectsGroupBy` 默认 `"status"`；`sync_projects()` 必须同时同步非 sidecar `projects/*.json` 与 `projectsGroupBy="project"`（绝不碰 `agy.onboarding.lastLoginUsername`）。
+- **Dock 双图标**：隔离 `.app` 必须直接执行 `Contents/MacOS/launcher`，绝不用 `open -n` 写入 LaunchServices Recent Apps。
+- **macOS 原生 Gemini.app**：无视 `$HOME` 隔离，原生槽位存于 `~/Library/Application Support/com.google.GeminiMacOS/Data/user1..4`，切勿重建无效 `$HOME` 沙盒。
+- **单测与推送**：始终用 `/usr/bin/python3 -m unittest discover -s tests -v`（macOS Python 3.9），推送用 `HOME=/Users/tom GIT_TERMINAL_PROMPT=0 git push origin main`。
+
+## 开源参考边界（每周定期跟踪，详见 `docs/ANTI_RISK_AND_ROADMAP.md`）
+
+- 仅借鉴 **CC-Switch**（热力图下钻/托盘轻量/本地加密备份）、**Cockpit Tools**（账号级独立代理/多入口路径记忆）、**Antigravity-Manager**（5H/7D 双透镜/精确进程收敛）、**T3 Code**（Git Worktree 交接联动）的**纯本地零风控能力**；一律拒绝其云端轮询/热切/注入/反代特性。
