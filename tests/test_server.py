@@ -1398,6 +1398,7 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertEqual(loaded["account_nodes"].get("7-tomyi0702"), "美国 B09 IPv6双栈 Gemini")
 
     def test_inspect_workspace_git_detects_branch_dirty_and_worktrees(self):
+        import subprocess
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td) / "demo"
             repo.mkdir()
