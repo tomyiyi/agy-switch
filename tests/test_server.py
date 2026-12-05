@@ -1302,6 +1302,40 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertFalse((dst_proj / "sidecar_src.json").exists())
             self.assertTrue((dst_proj / "sidecar_dst.json").is_file())
 
+    def test_sync_projects_syncs_project_group_by_and_preserves_login(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            multi = root / "multi"
+            src_proj = home / ".gemini" / "config" / "projects"
+            dst_proj = multi / "10-sutftdywy" / ".gemini" / "config" / "projects"
+            src_proj.mkdir(parents=True)
+            dst_proj.mkdir(parents=True)
+
+            src_app = home / "Library" / "Application Support" / "Antigravity" / "app_storage.json"
+            dst_app = multi / "10-sutftdywy" / "data" / "app_storage.json"
+            src_app.parent.mkdir(parents=True)
+            dst_app.parent.mkdir(parents=True)
+
+            src_app.write_text(json.dumps({
+                "projectsGroupBy": "project",
+                "projectsOrder": json.dumps(["proj-a", "proj-b"]),
+                "agy.onboarding.lastLoginUsername": "main@gmail.com",
+            }), encoding="utf-8")
+            dst_app.write_text(json.dumps({
+                "projectsGroupBy": "status",
+                "projectsOrder": json.dumps(["proj-b", "proj-c"]),
+                "agy.onboarding.lastLoginUsername": "sut@gmail.com",
+            }), encoding="utf-8")
+
+            with mock.patch.object(server, "HOME", home), mock.patch.object(server, "MULTI_DIR", multi):
+                server.sync_projects("main", "10-sutftdywy")
+
+            updated = json.loads(dst_app.read_text(encoding="utf-8"))
+            self.assertEqual(updated["projectsGroupBy"], "project")
+            self.assertEqual(json.loads(updated["projectsOrder"]), ["proj-a", "proj-b", "proj-c"])
+            self.assertEqual(updated["agy.onboarding.lastLoginUsername"], "sut@gmail.com")
+
     def test_sync_gemini_shared_assets_links_keychains(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

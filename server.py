@@ -2727,6 +2727,63 @@ def _account_projects_dir(acc_id: str) -> Path:
     return base / ".gemini" / "config" / "projects"
 
 
+def _account_app_storage_path(acc_id: str) -> Path:
+    if acc_id == "main":
+        return HOME / "Library" / "Application Support" / "Antigravity" / "app_storage.json"
+    return MULTI_DIR / acc_id / "data" / "app_storage.json"
+
+
+def sync_project_view_prefs(source_id: str, target_id: str) -> bool:
+    """跨账号同步 app_storage.json 中的左侧栏项目分组偏好（projectsGroupBy / projectsOrder），绝不触碰登录态。"""
+    src_path = _account_app_storage_path(source_id or "main")
+    dst_path = _account_app_storage_path(target_id)
+    if not src_path.is_file() or not dst_path.is_file():
+        return False
+    try:
+        if src_path.resolve() == dst_path.resolve():
+            return False
+    except OSError:
+        pass
+    try:
+        src_obj = json.loads(src_path.read_text(encoding="utf-8"))
+        dst_obj = json.loads(dst_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(src_obj, dict) or not isinstance(dst_obj, dict):
+        return False
+
+    changed = False
+    if src_obj.get("projectsGroupBy") == "project" and dst_obj.get("projectsGroupBy") != "project":
+        dst_obj["projectsGroupBy"] = "project"
+        changed = True
+
+    src_order_raw = src_obj.get("projectsOrder")
+    if isinstance(src_order_raw, str):
+        try:
+            src_order = json.loads(src_order_raw)
+            dst_order = json.loads(dst_obj.get("projectsOrder") or "[]")
+            if isinstance(src_order, list) and isinstance(dst_order, list):
+                merged = []
+                seen = set()
+                for item in src_order + dst_order:
+                    if isinstance(item, str) and item not in seen:
+                        seen.add(item)
+                        merged.append(item)
+                merged_raw = json.dumps(merged, ensure_ascii=False, separators=(",", ":"))
+                if dst_obj.get("projectsOrder") != merged_raw:
+                    dst_obj["projectsOrder"] = merged_raw
+                    changed = True
+        except Exception:
+            pass
+
+    if not changed:
+        return False
+    tmp = dst_path.parent / f".{dst_path.name}.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(dst_obj, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, dst_path)
+    return True
+
+
 def sync_projects(source_id: str, target_id: str) -> int:
     """跨账号同步 .gemini/config/projects/ 下的非 sidecar 工作区配置，保留各账号独立 sidecar。"""
     src_dir = _account_projects_dir(source_id or "main")
@@ -2760,6 +2817,7 @@ def sync_projects(source_id: str, target_id: str) -> int:
         tmp.write_text(raw, encoding="utf-8")
         os.replace(tmp, dst_file)
         updated += 1
+    sync_project_view_prefs(source_id or "main", target_id)
     return updated
 
 
