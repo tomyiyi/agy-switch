@@ -489,8 +489,15 @@ struct DashboardView: View {
                     }
                 }
 
-                // 跨家庭 / 全池账号接力总览（Bento 容器：展示全部非运行账号，不遗漏冷却/Flash 号）
+                // 跨家庭 / 全池账号接力总览（双区隔：待轮换 vs 已用·冷却中）
                 let hasFamilyGroups = (store.status?.accounts ?? []).contains { !$0.groupLetter.isEmpty }
+                let usedAccounts = otherAccounts.filter {
+                    $0.health == "cooldown" || $0.cooldown_remaining_min > 0 || $0.turns_5h > 0 || $0.remain_5h_pct < 100
+                }
+                let readyToRotate = otherAccounts.filter { acc in
+                    !usedAccounts.contains(where: { $0.id == acc.id })
+                }
+
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
                         ZStack {
@@ -510,30 +517,22 @@ struct DashboardView: View {
 
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(hasFamilyGroups ? "跨家庭接力总览" : "全池账号接力总览")
+                                Text(hasFamilyGroups ? "待轮换 · 跨家庭接力" : "待轮换 · 可立即接力")
                                     .font(.system(size: 14, weight: .bold))
-                                Text("可接力 \(relayReadyCount)/\(otherAccounts.count)")
+                                Text("待轮换 \(readyToRotate.count)")
                                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                    .foregroundColor(relayReadyCount > 0 ? DS.brandGreen : .secondary)
+                                    .foregroundColor(readyToRotate.count > 0 ? DS.brandGreen : .secondary)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
-                                    .background(Capsule().fill((relayReadyCount > 0 ? DS.brandGreen : Color.secondary).opacity(0.12)))
+                                    .background(Capsule().fill((readyToRotate.count > 0 ? DS.brandGreen : Color.secondary).opacity(0.12)))
                                 Text("支持 G4 \(g4ReadyCount)/\(accounts.count)")
                                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                     .foregroundColor(DS.brandPurple)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
                                     .background(Capsule().fill(DS.brandPurple.opacity(0.12)))
-                                if cooldownCount > 0 {
-                                    Text("冷却中 \(cooldownCount)")
-                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                        .foregroundColor(DS.brandOrange)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(DS.brandOrange.opacity(0.12)))
-                                }
                             }
-                            Text(hasFamilyGroups ? "自动避开当前家庭组 · 独享与 G4 账号优先" : "按可用性、G4 模型与 5h 剩余轮次智能排序 · 含冷却与备用号完整状态")
+                            Text(hasFamilyGroups ? "自动避开当前家庭组 · 满血与 G4 账号优先" : "满血空闲账号 · 按 G4 模型与可用性智能排序")
                                 .font(.system(size: 11))
                                 .foregroundColor(.secondary)
                         }
@@ -552,11 +551,11 @@ struct DashboardView: View {
                         }
                     }
 
-                    if otherAccounts.isEmpty {
+                    if readyToRotate.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "checkmark.seal")
                                 .foregroundColor(.secondary)
-                            Text("暂无其他可接力候选账号，可在「账号池」查看全部账号状态。")
+                            Text("当前暂无满血待轮换账号，可在下方「已用」区查看冷却复位时间。")
                                 .font(.system(size: 12))
                                 .foregroundColor(.secondary)
                         }
@@ -565,7 +564,7 @@ struct DashboardView: View {
                         .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(DS.insetBg))
                     } else {
                         LazyVGrid(columns: DS.cardGridColumns, spacing: DS.gridSpacing) {
-                            ForEach(otherAccounts) { acc in
+                            ForEach(readyToRotate) { acc in
                                 CockpitStyleAccountCard(
                                     acc: acc,
                                     isBusy: store.isBusy,
@@ -594,6 +593,80 @@ struct DashboardView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: DS.cardRadius, style: .continuous)
                         .stroke(DS.border, lineWidth: 1)
+                )
+
+                // 已用 · 刚切出 / 冷却中（独立暖琥珀区隔）
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(DS.brandOrange.opacity(0.18))
+                                .frame(width: 28, height: 28)
+                            Image(systemName: "clock.badge.checkmark")
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundColor(DS.brandOrange)
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("已用 · 休息 / 冷却中")
+                                    .font(.system(size: 14, weight: .bold))
+                                Text("已用 \(usedAccounts.count)")
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(DS.brandOrange)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(DS.brandOrange.opacity(0.15)))
+                            }
+                            Text("近 5 小时内使用过或冷却中 · 展示切入→退出时间与用时 · 窗口复位后自动回到待轮换，也可右键提前放回")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    if usedAccounts.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "sparkles")
+                                .foregroundColor(DS.brandTeal)
+                            Text("当前暂无已用账号，全池满血可轮换")
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(DS.insetBg))
+                    } else {
+                        LazyVGrid(columns: DS.cardGridColumns, spacing: DS.gridSpacing) {
+                            ForEach(usedAccounts) { acc in
+                                CockpitStyleAccountCard(
+                                    acc: acc,
+                                    isBusy: store.isBusy,
+                                    activeGroupKey: activeGroupKey,
+                                    isTopRecommended: false,
+                                    isSelected: selectedRecId == acc.id || store.inspectedAccountId == acc.id,
+                                    onSelect: {
+                                        withAnimation(.easeOut(duration: 0.15)) {
+                                            selectedRecId = (selectedRecId == acc.id) ? nil : acc.id
+                                            store.inspectedAccountId = acc.id
+                                        }
+                                    },
+                                    onSwitch: { store.switchTo(acc.id) },
+                                    onToggleCooldown: { store.setCooldown(acc.id, hours: 5) },
+                                    onSetModelTier: { tier in store.setModelTier(acc.id, tier: tier) }
+                                )
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+                .background(
+                    RoundedRectangle(cornerRadius: DS.cardRadius, style: .continuous)
+                        .fill(DS.brandOrange.opacity(0.055))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: DS.cardRadius, style: .continuous)
+                        .stroke(DS.brandOrange.opacity(0.28), lineWidth: 1)
                 )
 
                 // 最近接力轨迹 + 3 步引导合并底栏

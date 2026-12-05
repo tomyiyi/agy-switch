@@ -181,10 +181,11 @@ struct CockpitStyleAccountCard: View {
             .padding(.vertical, 3.5)
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.brandGreen.opacity(0.09)))
         } else if !sin.isEmpty && !sout.isEmpty && sout != "进行中" {
+            let isUsed = acc.health == "cooldown" || acc.cooldown_remaining_min > 0 || acc.turns_5h > 0
             HStack(spacing: 6) {
                 Image(systemName: "clock.badge.checkmark")
                     .font(.system(size: 10, weight: .semibold))
-                Text("上次 \(sin) → \(sout)")
+                Text("用过 \(sin) → 退出 \(sout)")
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .lineLimit(1)
                 Spacer(minLength: 4)
@@ -193,10 +194,10 @@ struct CockpitStyleAccountCard: View {
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                 }
             }
-            .foregroundColor(.primary.opacity(0.78))
+            .foregroundColor(isUsed ? DS.brandOrange : .primary.opacity(0.78))
             .padding(.horizontal, 8)
             .padding(.vertical, 3.5)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.05)))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isUsed ? DS.brandOrange.opacity(0.10) : Color.primary.opacity(0.05)))
         } else if !sout.isEmpty && sout != "进行中" {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.uturn.left.circle")
@@ -584,7 +585,7 @@ struct CockpitStyleAccountCard: View {
                 Button("编辑家庭组与备注...", action: edit)
             }
             if acc.logged_in {
-                Button(acc.health == "cooldown" ? "解除冷却" : "标记冷却 5 小时", action: onToggleCooldown)
+                Button(acc.health == "cooldown" ? "放回「待轮换」(解除冷却)" : "移入「已用」(冷却 5h)", action: onToggleCooldown)
             }
             if let setTier = onSetModelTier {
                 Menu("标记模型版本（当前：\(acc.displayModelBadge)）") {
