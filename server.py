@@ -5076,7 +5076,7 @@ def main():
                 "zh_ui_enabled": bool(state.get("zh_ui_enabled", False)),
                 "group_nodes": state.get("group_nodes") or {},
                 "account_nodes": state.get("account_nodes") or {},
-                "workspace_git": inspect_workspace_git(active_ws),
+                "workspace_git": inspect_workspace_git(ws),
                 "workspace_groups": state.get("workspace_groups") or {},
                 "sync_agy_cli": bool(state.get("sync_agy_cli", True)),
                 "risk_posture": audit_antigravity_risk_posture(state),
