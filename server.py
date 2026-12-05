@@ -131,6 +131,8 @@ def load_state() -> dict:
                     base["group_nodes"] = loaded["group_nodes"]
                 if isinstance(loaded.get("account_nodes"), dict):
                     base["account_nodes"] = loaded["account_nodes"]
+                if isinstance(loaded.get("last_gemini_active_slot"), str):
+                    base["last_gemini_active_slot"] = loaded["last_gemini_active_slot"]
                 if isinstance(loaded.get("workspace_groups"), dict):
                     base["workspace_groups"] = loaded["workspace_groups"]
                 if "sync_agy_cli" in loaded:
