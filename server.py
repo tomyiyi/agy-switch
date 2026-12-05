@@ -1568,7 +1568,9 @@ def list_accounts(state: dict):
 
     main_metrics = scan_account_metrics(HOME / ".gemini")
     main_email = get_instance_real_email("main")
-    candidates = [("main", "主账号 (~/.gemini)", "/Applications/Antigravity.app", main_metrics, main_email)]
+    main_prefix = main_email.split("@", 1)[0].strip() if main_email and "@" in main_email else ""
+    main_label = f"1-{main_prefix}" if main_prefix else "1-主账号"
+    candidates = [("main", main_label, "/Applications/Antigravity.app", main_metrics, main_email)]
 
     if MULTI_DIR.exists():
         dirs = [d for d in MULTI_DIR.iterdir() if d.is_dir()]

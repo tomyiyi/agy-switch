@@ -83,7 +83,7 @@ struct AccountInfo: Decodable, Identifiable {
     var shortTitle: String {
         if id == "main" && !displayEmail.isEmpty {
             let prefix = displayEmail.split(separator: "@").first.map(String.init) ?? ""
-            if !prefix.isEmpty { return "主账号 · \(prefix)" }
+            if !prefix.isEmpty { return "1-\(prefix)" }
         }
         return label
     }
