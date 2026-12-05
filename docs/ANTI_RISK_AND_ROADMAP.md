@@ -54,3 +54,24 @@
    - 在 `Gemini App` 总览页直接展示 `native_slots`（`user1 / user2`）状态并支持一键切换与 7 号池同步状态校验。
 4. **P2 · 定期防风控一键体检（`--cli-doctor` 扩展）**
    - 自动校验：3 个浏览器 `DnsOverHttpsMode == off`、Cockpit `auto_refresh_minutes == -1`、Clash 单组无 `URLTest`、10 实例 UUID 唯一性。
+
+
+---
+
+## 五、2026-12-05 全链路实战踩坑与配置基线（v7.6.1 → v7.6.4）
+
+1. **AGY Switch + Cockpit Tools 9 号协同红线**：
+   - 先在 **AGY Switch** 建立并隔离独立实例（`~/.antigravity_multi_instances/`），再按需把对应邮箱加进 **Cockpit Tools** 仅作手动刷新额度缓存使用。
+   - **严禁在 Cockpit Tools 点切号/启动客户端**；关闭所有后台自动刷新（`*_auto_refresh_minutes = -1`），手动刷完额度立刻 `Cmd + Q` 退出 Cockpit Tools。
+2. **Clash Verge 防风控硬规范（Mac & Windows 通用）**：
+   - **统一清洗脚本**：仅保留 `🚀 节点选择` 单一策略组与 6 个干净美区节点，强制注入 `AND,((NETWORK,UDP),(DST-PORT,443)),REJECT` 屏蔽 QUIC 漏流量，同时保留国内高频服务（微信/腾讯/百度/字节/Apple）直连。
+   - **避开假美区节点**：部分标注「美国东部」的节点实际出口落在加拿大 OVH 机房（`148.113.144.107`），切勿用于 Google 鉴权或敏感账号；同时注意多入口可能共用同一机房落地 IP（`142.252.100.108`），避免同 IP 并发切号。
+   - **Windows 服务模式兜底**：若 `clash_verge_service` 报 `code 1001` 导致核心无法拉起，停用服务改用原生 Sidecar 模式即可稳定监听 `7897`。
+3. **浏览器与多端隔离规范**：
+   - **Mac + Windows 全浏览器锁死**：Chrome / Edge / Tabbit / ego lite 统一写入 `DnsOverHttpsMode = off` 与 `QuicAllowed = 0`。
+   - **独立 Profile 对应**：`ego lite` 精简为 10 个独立 Profile 按编号对应，不保留重复旧壳；macOS 与 Windows 加密机制不同（钥匙串 vs DPAPI），绝不跨系统强搬 Cookie，避免触发 Session 劫持风控。
+4. **第三方体验卡 / 代充防风控红线**：
+   - Google 按账号 UID 记录试用与家庭组资格，历史领过试用或 24 小时内高频绑卡失败会锁定支付通道并触发严重安全警报；若提交过密码/备用码，事后务必立即修改登录密码并刷新 8 位备用码。
+5. **v7.6.1 → v7.6.4 已落地工程修复**：
+   - **工作区与左侧栏同步**（`7497af9` / `29f7d2c`）：切号自动同步 `.gemini/config/projects/*.json`（保留独立 sidecar）及 `app_storage.json` 的 `projectsGroupBy="project"` 与 `projectsOrder`。
+   - **会话与视图升级**（`4430b70` / `791543f` / `6b547ee`）：`main` 统一展示为 `1-busmusbrw`；总览页拆分为 **「待轮换 · 可立即接力」** 与 **「已用 · 休息 / 冷却中」** 双区隔，高亮展示 `用过 HH:MM → 退出 HH:MM · 用时 XhYm`，支持右键一键调配；内置每日 09:30 `--cli-doctor` 自动巡检。
