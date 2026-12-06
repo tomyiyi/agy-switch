@@ -429,14 +429,18 @@ struct CockpitStyleAccountCard: View {
                     } else {
                         let tierColor: Color = acc.hasGemini4 ? DS.brandPurple : (acc.modelTierCode == "g38" ? DS.brandOrange : .secondary)
                         HStack(spacing: 4) {
-                            Circle().fill(tierColor).frame(width: 5, height: 5)
+                            if acc.hasGemini4 {
+                                Image(systemName: "sparkles").font(.system(size: 8.5, weight: .bold))
+                            } else {
+                                Circle().fill(tierColor).frame(width: 5, height: 5)
+                            }
                             Text(acc.displayModelBadge)
-                                .font(.system(size: 9.5, weight: acc.hasGemini4 ? .semibold : .medium))
+                                .font(.system(size: 9.5, weight: acc.hasGemini4 ? .bold : .medium))
                         }
-                        .foregroundColor(tierColor)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(tierColor.opacity(acc.hasGemini4 ? 0.12 : 0.07)))
+                        .foregroundColor(acc.hasGemini4 ? .white : tierColor)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(acc.hasGemini4 ? DS.brandPurple : tierColor.opacity(0.08)))
                         .fixedSize(horizontal: true, vertical: false)
                     }
                 }
@@ -785,6 +789,25 @@ struct AccountListRow: View {
                             .padding(.vertical, 1.5)
                             .background(Capsule().fill(rec.color.opacity(0.12)))
                             .fixedSize(horizontal: true, vertical: false)
+                        if acc.logged_in && acc.hasGemini4 {
+                            HStack(spacing: 2.5) {
+                                Image(systemName: "sparkles").font(.system(size: 8, weight: .bold))
+                                Text(acc.displayModelBadge).font(.system(size: 9.5, weight: .bold))
+                            }
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(DS.brandPurple))
+                            .fixedSize(horizontal: true, vertical: false)
+                        } else if acc.logged_in && acc.modelTierCode == "g38" {
+                            Text("G3.8")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(DS.brandOrange)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(DS.brandOrange.opacity(0.12)))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                         if !fam.shortBadge.isEmpty {
                             Text("\(fam.shortBadge)·\(fam.isManager ? "主账号" : "成员")")
                                 .font(.system(size: 9.5, weight: .semibold))
