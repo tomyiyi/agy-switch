@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.9.2"
+APP_VERSION = "7.9.3"
 DIRTY_EXIT_IPS = {
     "38.114.92.97",    # CNIX 16 个普通美区节点共用风控脏 IP
     "142.252.100.67",  # CNIX 2.4TB 21 个美区节点共用 EGIHosting 机房 IP（高延迟丢包）
@@ -1590,15 +1590,55 @@ def compute_account_session_spans(state: dict, running_id: str, now_ts: Optional
     for acc_id in set(starts.keys()) | set(ends.keys()):
         st_ts = starts.get(acc_id, 0)
         en_ts = ends.get(acc_id, 0)
+        last_sw = max(st_ts, en_ts)
         if acc_id == running_id and st_ts > 0:
             dur = max(1, int((now - st_ts) // 60))
-            result[acc_id] = {"last_switch_in": _fmt(st_ts), "last_switch_out": "进行中", "last_session_min": dur}
+            result[acc_id] = {"last_switch_in": _fmt(st_ts), "last_switch_out": "进行中", "last_session_min": dur, "last_switch_ts": last_sw}
         elif st_ts > 0 and en_ts >= st_ts:
             dur = max(1, int((en_ts - st_ts) // 60))
-            result[acc_id] = {"last_switch_in": _fmt(st_ts), "last_switch_out": _fmt(en_ts), "last_session_min": dur}
+            result[acc_id] = {"last_switch_in": _fmt(st_ts), "last_switch_out": _fmt(en_ts), "last_session_min": dur, "last_switch_ts": last_sw}
         else:
-            result[acc_id] = {"last_switch_in": _fmt(st_ts), "last_switch_out": _fmt(en_ts), "last_session_min": 0}
+            result[acc_id] = {"last_switch_in": _fmt(st_ts), "last_switch_out": _fmt(en_ts), "last_session_min": 0, "last_switch_ts": last_sw}
     return result
+
+
+def classify_account_recency(
+    logged_in: bool,
+    running: bool,
+    health: str,
+    cooldown_remaining_min: int,
+    turns_5h: int,
+    latest_mtime: float,
+    last_switch_ts: float,
+    now_ts: Optional[float] = None,
+) -> dict:
+    """计算账号最近使用新鲜度分层与展示标签，便于账号池一目了然区分近期已用号与满血号。"""
+    now = now_ts if now_ts is not None else time.time()
+    last_used_ts = int(max(float(latest_mtime or 0), float(last_switch_ts or 0)))
+    age_sec = max(0, int(now - last_used_ts)) if last_used_ts > 0 else 0
+
+    if not logged_in:
+        return {"recency_tier": "unlogged", "recency_label": "待登录", "last_used_ts": 0}
+    if running:
+        return {"recency_tier": "running", "recency_label": "使用中", "last_used_ts": last_used_ts}
+    if health == "cooldown" or cooldown_remaining_min > 0:
+        return {"recency_tier": "cooldown", "recency_label": f"冷却中 · {cooldown_remaining_min}m", "last_used_ts": last_used_ts}
+    if turns_5h > 0 or (last_used_ts > 0 and age_sec < 5 * 3600):
+        if last_used_ts > 0 and age_sec < 3600:
+            lbl = f"刚用过 · {max(1, age_sec // 60)}m前"
+        elif last_used_ts > 0:
+            lbl = f"5h内用过 · {datetime.fromtimestamp(last_used_ts).strftime('%H:%M')}"
+        else:
+            lbl = f"5h内用过 · {turns_5h}轮"
+        return {"recency_tier": "recent_5h", "recency_label": lbl, "last_used_ts": last_used_ts}
+    if last_used_ts > 0 and age_sec < 24 * 3600:
+        dt_used = datetime.fromtimestamp(last_used_ts)
+        prefix = "今日用过" if dt_used.strftime("%Y-%m-%d") == datetime.fromtimestamp(now).strftime("%Y-%m-%d") else "昨日用过"
+        return {"recency_tier": "today_24h", "recency_label": f"{prefix} · {dt_used.strftime('%H:%M')}", "last_used_ts": last_used_ts}
+    if last_used_ts > 0:
+        days = max(1, age_sec // 86400)
+        return {"recency_tier": "idle_ready", "recency_label": f"满血 · {days}天前", "last_used_ts": last_used_ts}
+    return {"recency_tier": "idle_ready", "recency_label": "全新满血", "last_used_ts": 0}
 
 
 def list_accounts(state: dict):
@@ -1795,6 +1835,15 @@ def list_accounts(state: dict):
             "last_switch_in": session_spans.get(acc_id, {}).get("last_switch_in", ""),
             "last_switch_out": session_spans.get(acc_id, {}).get("last_switch_out", ""),
             "last_session_min": session_spans.get(acc_id, {}).get("last_session_min", 0),
+            **classify_account_recency(
+                logged_in=logged_in,
+                running=(running_id == acc_id),
+                health=health,
+                cooldown_remaining_min=remaining_min,
+                turns_5h=metrics["turns_5h"],
+                latest_mtime=metrics["latest_mtime"],
+                last_switch_ts=session_spans.get(acc_id, {}).get("last_switch_ts", 0),
+            ),
             "cooldown_remaining_min": remaining_min,
             "duplicate_of": "",
         })

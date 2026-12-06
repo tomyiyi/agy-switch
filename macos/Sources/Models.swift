@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "7.9.2"
+let APP_VERSION = "7.9.3"
 
 enum ToastKind {
     case info, success, warning, error
@@ -49,6 +49,9 @@ struct AccountInfo: Decodable, Identifiable {
     let last_switch_in: String?
     let last_switch_out: String?
     let last_session_min: Int?
+    let recency_tier: String?
+    let recency_label: String?
+    let last_used_ts: Int?
     let cooldown_remaining_min: Int
     let duplicate_of: String?
     let pace_5h: String?
@@ -79,6 +82,25 @@ struct AccountInfo: Decodable, Identifiable {
     var displaySwitchIn: String { (last_switch_in ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var displaySwitchOut: String { (last_switch_out ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var sessionDurationMin: Int { last_session_min ?? 0 }
+    var recencyTier: String {
+        if let t = recency_tier, !t.isEmpty { return t }
+        if !logged_in { return "unlogged" }
+        if running { return "running" }
+        if health == "cooldown" || cooldown_remaining_min > 0 { return "cooldown" }
+        if turns_5h > 0 { return "recent_5h" }
+        return "idle_ready"
+    }
+    var recencyBadgeText: String {
+        let lbl = (recency_label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !lbl.isEmpty { return lbl }
+        switch recencyTier {
+        case "unlogged": return "待登录"
+        case "running": return "使用中"
+        case "cooldown": return "冷却中"
+        case "recent_5h": return "5h内用过"
+        default: return "可用"
+        }
+    }
     var detectedModelsList: [String] { detected_models ?? [] }
     var shortTitle: String {
         if id == "main" && !displayEmail.isEmpty {

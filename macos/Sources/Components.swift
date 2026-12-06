@@ -310,14 +310,15 @@ struct CockpitStyleAccountCard: View {
 
     var body: some View {
         let fam = FamilyVisual.from(acc)
+        let rec = recencyVisual(for: acc)
         let isSameGroupAsActive = !acc.running && fam.groupKey != "未分组" && fam.groupKey == activeGroupKey
         let isReady = acc.logged_in && acc.health != "cooldown" && !acc.isFlagged && !acc.isEmailMismatch
         let badgeColor: Color = acc.running
             ? DS.brandBlue
-            : (!acc.logged_in || acc.isEmailMismatch ? DS.brandOrange : (acc.health == "cooldown" ? DS.brandRed : (fam.isFlagged ? DS.brandOrange : DS.brandGreen)))
+            : (!acc.logged_in || acc.isEmailMismatch ? DS.brandOrange : (acc.health == "cooldown" ? DS.brandRed : (fam.isFlagged ? DS.brandOrange : rec.color)))
         let badgeText: String? = acc.running
             ? "当前运行"
-            : (!acc.logged_in ? "待登录" : (acc.isEmailMismatch ? "需重登" : (acc.health == "cooldown" ? "冷却 \(acc.cooldown_remaining_min)m" : (fam.isFlagged ? "待验证" : (isSameGroupAsActive ? nil : "可用")))))
+            : (!acc.logged_in ? "待登录" : (acc.isEmailMismatch ? "需重登" : (acc.health == "cooldown" ? "冷却 \(acc.cooldown_remaining_min)m" : (fam.isFlagged ? "待验证" : (isSameGroupAsActive ? nil : rec.label)))))
         let sub5h = !acc.logged_in
             ? "需先登录"
             : (acc.reset_5h_min > 0 ? "\(acc.reset_5h_min / 60)h\(acc.reset_5h_min % 60)m 后重置" : "空闲满血")
@@ -638,6 +639,24 @@ struct CockpitStyleAccountCard: View {
 }
 
 // MARK: - 紧凑小卡片（高密度模式）
+func recencyVisual(for acc: AccountInfo) -> (color: Color, label: String, tintBg: Color, border: Color) {
+    let lbl = acc.recencyBadgeText
+    switch acc.recencyTier {
+    case "running":
+        return (DS.brandBlue, lbl, DS.cardBg, DS.brandBlue.opacity(0.65))
+    case "cooldown":
+        return (DS.brandRed, lbl, DS.brandRed.opacity(0.03), DS.brandRed.opacity(0.35))
+    case "recent_5h":
+        return (DS.brandOrange, lbl, DS.brandOrange.opacity(0.035), DS.brandOrange.opacity(0.48))
+    case "today_24h":
+        return (DS.brandPurple, lbl, DS.brandPurple.opacity(0.025), DS.brandPurple.opacity(0.35))
+    case "unlogged":
+        return (.secondary, lbl, DS.cardBg, DS.border)
+    default:
+        return (DS.brandGreen, lbl, DS.cardBg, DS.border)
+    }
+}
+
 struct CompactMiniAccountCard: View {
     let acc: AccountInfo
     let isBusy: Bool
@@ -647,7 +666,8 @@ struct CompactMiniAccountCard: View {
 
     var body: some View {
         let fam = FamilyVisual.from(acc)
-        let dotColor: Color = acc.running ? DS.brandBlue : (!acc.logged_in ? DS.brandOrange : (acc.health == "cooldown" ? DS.brandRed : DS.brandGreen))
+        let rec = recencyVisual(for: acc)
+        let dotColor: Color = rec.color
 
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 5) {
@@ -713,10 +733,10 @@ struct CompactMiniAccountCard: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(DS.cardBg).shadow(color: .black.opacity(0.03), radius: 4, y: 1))
+        .background(RoundedRectangle(cornerRadius: 10).fill(rec.tintBg).shadow(color: .black.opacity(0.03), radius: 4, y: 1))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(acc.running ? DS.brandBlue.opacity(0.65) : (fam.isManager ? fam.tint.opacity(0.4) : DS.border), lineWidth: (acc.running || fam.isManager) ? 1.4 : 1)
+                .stroke(acc.running ? DS.brandBlue.opacity(0.65) : (acc.recencyTier == "recent_5h" || acc.recencyTier == "today_24h" ? rec.border : (fam.isManager ? fam.tint.opacity(0.4) : DS.border)), lineWidth: (acc.running || acc.recencyTier == "recent_5h" || fam.isManager) ? 1.4 : 1)
         )
         .contextMenu {
             if let edit = onEditNote { Button("编辑家庭组与备注...", action: edit) }
@@ -745,7 +765,8 @@ struct AccountListRow: View {
 
     var body: some View {
         let fam = FamilyVisual.from(acc)
-        let dotColor: Color = acc.running ? DS.brandBlue : (!acc.logged_in ? DS.brandOrange : (acc.health == "cooldown" ? DS.brandRed : DS.brandGreen))
+        let rec = recencyVisual(for: acc)
+        let dotColor: Color = rec.color
 
         HStack(spacing: 14) {
             HStack(spacing: 8) {
@@ -757,6 +778,13 @@ struct AccountListRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(acc.label).font(.system(size: fam.isManager ? 13.5 : 13, weight: fam.isManager ? .bold : .semibold)).lineLimit(1)
+                        Text(rec.label)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(rec.color)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(rec.color.opacity(0.12)))
+                            .fixedSize(horizontal: true, vertical: false)
                         if !fam.shortBadge.isEmpty {
                             Text("\(fam.shortBadge)·\(fam.isManager ? "主账号" : "成员")")
                                 .font(.system(size: 9.5, weight: .semibold))
@@ -782,7 +810,7 @@ struct AccountListRow: View {
                         .truncationMode(.middle)
                 }
             }
-            .frame(minWidth: 165, maxWidth: 230, alignment: .leading)
+            .frame(minWidth: 195, maxWidth: 280, alignment: .leading)
             .layoutPriority(1)
 
             Spacer(minLength: 4)
@@ -825,10 +853,10 @@ struct AccountListRow: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 11).fill(DS.cardBg).shadow(color: .black.opacity(0.03), radius: 4, y: 1))
+        .background(RoundedRectangle(cornerRadius: 11).fill(rec.tintBg).shadow(color: .black.opacity(0.03), radius: 4, y: 1))
         .overlay(
             RoundedRectangle(cornerRadius: 11)
-                .stroke(acc.running ? DS.brandBlue.opacity(0.65) : (fam.isManager ? fam.tint.opacity(0.4) : DS.border), lineWidth: (acc.running || fam.isManager) ? 1.4 : 1)
+                .stroke(acc.running ? DS.brandBlue.opacity(0.65) : (acc.recencyTier == "recent_5h" || acc.recencyTier == "today_24h" ? rec.border : (fam.isManager ? fam.tint.opacity(0.4) : DS.border)), lineWidth: (acc.running || acc.recencyTier == "recent_5h" || fam.isManager) ? 1.4 : 1)
         )
     }
 }

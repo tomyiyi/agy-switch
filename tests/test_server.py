@@ -1585,6 +1585,24 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertFalse(res["clean_for_antigravity"])
         self.assertIn("429", res["error_message"])
 
+    def test_classify_account_recency_tiers(self):
+        now_ts = 1796572800.0
+        self.assertEqual(server.classify_account_recency(False, False, "ok", 0, 0, 0, 0, now_ts)["recency_tier"], "unlogged")
+        self.assertEqual(server.classify_account_recency(True, True, "ok", 0, 0, now_ts, now_ts, now_ts)["recency_tier"], "running")
+        self.assertEqual(server.classify_account_recency(True, False, "cooldown", 90, 0, now_ts, now_ts, now_ts)["recency_tier"], "cooldown")
+        r_30m = server.classify_account_recency(True, False, "ok", 0, 0, now_ts - 1800, 0, now_ts)
+        self.assertEqual(r_30m["recency_tier"], "recent_5h")
+        self.assertIn("刚用过", r_30m["recency_label"])
+        r_3h = server.classify_account_recency(True, False, "ok", 0, 0, 0, now_ts - 3 * 3600, now_ts)
+        self.assertEqual(r_3h["recency_tier"], "recent_5h")
+        self.assertIn("5h内用过", r_3h["recency_label"])
+        r_12h = server.classify_account_recency(True, False, "ok", 0, 0, now_ts - 12 * 3600, 0, now_ts)
+        self.assertEqual(r_12h["recency_tier"], "today_24h")
+        r_3d = server.classify_account_recency(True, False, "ok", 0, 0, now_ts - 3 * 86400, 0, now_ts)
+        self.assertEqual(r_3d["recency_tier"], "idle_ready")
+        self.assertEqual(r_3d["recency_label"], "满血 · 3天前")
+        self.assertEqual(server.classify_account_recency(True, False, "ok", 0, 0, 0, 0, now_ts)["recency_label"], "全新满血")
+
 
 if __name__ == "__main__":
     unittest.main()
