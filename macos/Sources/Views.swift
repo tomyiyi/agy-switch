@@ -769,10 +769,8 @@ struct AccountsView: View {
 
     private func sortAccountsForDisplay(_ items: [AccountInfo]) -> [AccountInfo] {
         items.sorted { a, b in
-            let ra = accountSortRank(a)
-            let rb = accountSortRank(b)
-            if ra != rb { return ra < rb }
-            if a.isGroupManager != b.isGroupManager { return a.isGroupManager }
+            if a.id == "main" && b.id != "main" { return true }
+            if b.id == "main" && a.id != "main" { return false }
             return a.label.localizedStandardCompare(b.label) == .orderedAscending
         }
     }

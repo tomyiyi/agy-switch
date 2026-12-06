@@ -782,7 +782,10 @@ struct AccountListRow: View {
                         .truncationMode(.middle)
                 }
             }
-            .frame(width: 245, alignment: .leading)
+            .frame(minWidth: 165, maxWidth: 230, alignment: .leading)
+            .layoutPriority(1)
+
+            Spacer(minLength: 4)
 
             RealUsageMetric(
                 title: "近 5 小时",
@@ -816,6 +819,7 @@ struct AccountListRow: View {
                 }
                 Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : "切换")) { onSwitch() }
                     .buttonStyle(PrimaryPillButtonStyle(compact: true))
+                    .fixedSize(horizontal: true, vertical: false)
                     .disabled(acc.running || !acc.app_exists || isBusy)
             }
         }
@@ -1242,7 +1246,8 @@ struct NetworkSentinelPopover: View {
                             .font(.system(size: 11))
                             .foregroundColor(.secondary)
                         Spacer()
-                        Text("\(n.exit_ip.isEmpty ? "未知" : n.exit_ip) · \(n.country.isEmpty ? "—" : n.country)")
+                        let typeSuffix = (n.ip_type_label?.isEmpty == false) ? " · \(n.ip_type_label!)" : ""
+                        Text("\(n.exit_ip.isEmpty ? "未知" : n.exit_ip) · \(n.country.isEmpty ? "—" : n.country)\(typeSuffix)")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     }
                     HStack {
@@ -1253,6 +1258,17 @@ struct NetworkSentinelPopover: View {
                         Text(n.clean_for_antigravity ? "畅通 (\(n.latency_ms)ms)" : (n.error_message.isEmpty ? "异常" : "受限/不可达"))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundColor(n.clean_for_antigravity ? DS.brandGreen : DS.brandRed)
+                    }
+                    if !n.clean_for_antigravity && !n.error_message.isEmpty {
+                        Text(n.error_message)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(DS.brandRed)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if n.clean_for_antigravity && n.ip_type == "vps_dedicated" {
+                        Text("独享 VPS 过渡模式：建议固定 1–2 个号，BiuBiu 重置后切回住宅 IP")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(10)

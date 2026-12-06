@@ -74,7 +74,7 @@
    - Google 按账号 UID 记录试用与家庭组资格，历史领过试用或 24 小时内高频绑卡失败会锁定支付通道并触发严重安全警报；若提交过密码/备用码，事后务必立即修改登录密码并刷新 8 位备用码。
 5. **v7.6.1 → v7.6.4 已落地工程修复**：
    - **工作区与左侧栏同步**（`7497af9` / `29f7d2c`）：切号自动同步 `.gemini/config/projects/*.json`（保留独立 sidecar）及 `app_storage.json` 的 `projectsGroupBy="project"` 与 `projectsOrder`。
-   - **会话与视图升级**（`4430b70` / `791543f` / `6b547ee`）：`main` 统一展示为 `1-busmusbrw`；总览页拆分为 **「待轮换 · 可立即接力」** 与 **「已用 · 休息 / 冷却中」** 双区隔，高亮展示 `用过 HH:MM → 退出 HH:MM · 用时 XhYm`，支持右键一键调配；内置每日 09:30 `--cli-doctor` 自动巡检。
+   - **会话与视图升级**（`4430b70` / `791543f` / `6b547ee`）：`main` 曾展示为 `1-busmusbrw`（`v7.9.1` 已改为 `0-busmusbrw` 以消除与 `1-suyhghsum` 序号撞车）；总览页拆分为 **「待轮换 · 可立即接力」** 与 **「已用 · 休息 / 冷却中」** 双区隔，高亮展示 `用过 HH:MM → 退出 HH:MM · 用时 XhYm`，支持右键一键调配；内置每日 09:30 `--cli-doctor` 自动巡检。
 
 ---
 
@@ -99,3 +99,58 @@
 | `jlcodes99/cockpit-tools` | 账号级独立代理绑定、Desktop/IDE/CLI 多入口路径记忆 | 热切号、启动唤醒、桌面胶囊注入、后台刷额度 |
 | `lbjlaq/Antigravity-Manager` | 5H/7D 双视角透镜、按 `--user-data-dir` 精确进程收敛 | 多协议反代网关、自动轮询/油门模式 |
 | `pingdotgg/t3code` | 交接中心联动 Git Worktree 分支状态、跨线程交接 | 非多号防风控隔离架构 |
+
+---
+
+## 八、2026-12-06 实战故障自检手册（v7.9.0 → v7.9.1）
+
+### 1. 6 大高频问题 → 根因 → 自检方法 → 解决/已落地防线
+
+| 现象 | 根因 | 自检方法 | 解决 / 已落地防线 |
+| --- | --- | --- | --- |
+| 哨兵报「受限/不可达」但节点有延迟 | 命中 `DIRTY_EXIT_IPS` 黑名单（`38.114.92.97` / `142.252.100.67` / `142.252.100.108`） | 看哨兵弹窗「出口 IP / 地区」右侧标签是否为 `风控脏IP` | 严禁使用脏 IP；`v7.9.0` 已在弹窗直接显示 `error_message` 拦截原因 |
+| 机场显示可用但反重力卡死/用不了 | `CNIX 2.4TB` 21 个美区节点全撞 `142.252.100.67`（EGIHosting 机房 IP + 760–1358ms 丢包） | 用 `probe_cnix_clean.py` 实测出口 IP 与延迟 | 已将该 IP 加入 `DIRTY_EXIT_IPS`；切回 `BiuBiu` 双源分流或独享 VPS 过渡 |
+| BiuBiu 30G 用完且冷连接偶发报红 | 住宅流量耗尽；VPS Hysteria2 首次 TLS 握手约 `5.5s`，超过旧版 `4.5s` 超时 | `probe_network_quality` 实测延迟与 `ip_type_label` | 临时走 `VPS-美国-LA-Hysteria2`（`107.150.27.20`，`独享VPS(过渡)`），超时放宽至 `8.0s`；固定 1–2 号，BiuBiu 重置后点回 `US 美国08 CenturyLink` |
+| 顶栏误报橙色横幅 `main · 误绑 xxx` | `detect_running_instance()` 只扫命令行参数，未读隔离进程 `HOME` 环境变量 | 运行 `ps eww -p <pid> \| tr ' ' '\n' \| grep '^HOME='` | `v7.9.1` 已在 `detect_running_instance()` 读取 `ps eww` 环境变量 `HOME`，彻底根治误判 |
+| 9 账号序号撞车、列表乱序、按钮被压扁 | `main` 与 `1-suyhghsum` 同为 `1-`；列表按 `hasGemini4` 劈成两段；列表行按钮未锁宽 | 打开账号池列表视图检查序号顺序与右侧按钮文字 | `v7.9.1` 将 `main` 改为 `0-busmusbrw`，列表严格自然序号升序（`0→1→3→4→5→6→7→8→10`），按钮加 `.fixedSize` |
+| 点击切号没有生效 | 当前窗口处于活跃 Agent 回合，被「活跃对话保护」拦截防打断 | 查 `~/.agy-switch/state.json` 的 `switch_history` 与 `agy-who` | 等当前对话回合结束后再切号，不强杀正在生成的任务 |
+
+### 2. 1 分钟一键自检命令清单
+
+```bash
+# 1. 全池 15 项防风控深度体检
+HOME=/Users/tom /usr/bin/python3 /Users/tom/Desktop/workspace/agy-switch/server.py --cli-doctor
+
+# 2. 核对终端作用域、桌面端运行实例与当前代理节点
+HOME=/Users/tom /Users/tom/Desktop/workspace/agy-switch/bin/agy-who
+
+# 3. 核验运行中 Antigravity 进程的真实 HOME 隔离目录
+for p in $(pgrep -f "Antigravity.app/Contents/MacOS/Antigravity"); do echo "PID $p:"; ps eww -p "$p" | tr ' ' '\n' | grep '^HOME='; done
+
+# 4. 核验当前 Clash 出口 IP 与 Antigravity 连通性
+curl -sS -m 8 -x http://127.0.0.1:7897 https://ipinfo.io/json
+```
+
+---
+
+## 九、2026-12-06 四大对标开源项目最新 Release 学习与下一阶段迭代清单
+
+| 对标项目 & 最新版本 | 值得借鉴（纯本地零风控） | 坚决拒绝（高危雷区） |
+| --- | --- | --- |
+| `farion1231/cc-switch` (`v4.0.48`, 2026-12-04) | **代理离线容错区分**：区分 Clash 未运行/端口未监听与远端节点超时，避免代理退出后误判全红 | 应用内 OAuth 托管 / 反向代理路由 |
+| `jlcodes99/cockpit-tools` (`v1.5.9`, 2026-12-05) | **切号/启动前出口国家与代理硬检查**；**总览常用功能模块可按需开关** | 后台静默刷新配额、OAuth 集中托管 |
+| `lbjlaq/Antigravity-Manager` (`v5.0.5`, 2026-12-03) | **macOS Keychain 防静默弹窗加固**；单行工具栏对齐与自适应进度条打磨 | `TextScheduler` 多号并发/RPM 反代网关 |
+| `pingdotgg/t3code` (`v0.1.14`, 2026-12-05) | **自然数字排序**（`v7.9.1` 已落地）；**交接中心多 Worktree 状态联动与归档预览** | 非多号防风控隔离架构 |
+
+### 下一阶段迭代路线图（P0 → P2）
+1. **P0 · 切号前置出口守卫 & 代理离线识别**（借鉴 `cockpit-tools v1.5.9` + `cc-switch v4.0.48`）：切号/启动前自动校验当前出口国家、是否命中 `DIRTY_EXIT_IPS`、以及 Clash 端口是否存活，区分「Clash 未启动」与「节点超时」。
+2. **P1 · 总览模块按需折叠与 Keychain 静默加固**（借鉴 `cockpit-tools v1.5.9` + `Antigravity-Manager v5.0.5`）：支持在通用设置开关总览卡片模块，排查隔离实例 Keychain 弹窗提示。
+3. **P2 · 交接中心 Worktree 联动增强**（借鉴 `t3code v0.1.14`）：在交接中心展示各 Worktree 分支状态与最近交接归档预览。
+
+---
+
+## 10. 24×7 零风控监控体系（v7.9.2 + VPS Gatus）
+- **VPS `Gatus`（`http://100.94.96.1:8088`）**：新增 2 条 30 分钟低频匿名探针（无 Cookie/Token）：`Google Auth 匿名连通 (204)` 与 `Antigravity 通道匿名连通 (200)`，M5 零常驻进程开销。
+- **匿名挑战检测（`probe_network_quality`）**：识别 `HTTP 429`/`403` 与 `sorry.google.com` 重定向，命中即拦截启动。
+- **本地日志被动风控雷达（`scan_instance_risk_signals`）**：`--cli-doctor` 第 16 项只读扫描当前实例近 30 分钟日志末尾，零网络请求捕获 `invalid_grant` / `PERMISSION_DENIED` / `account_suspended` / `sorry.google.com`。
+- **VPS 单出口 24h 账号数护盾（`check_vps_shared_ip_cap`）**：独享 VPS 过渡期 24h 内已用 ≥2 个账号时，切第 3 个新号前弹窗提醒（支持「仍要强制启动」）。

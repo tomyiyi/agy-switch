@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "7.8.0"
+let APP_VERSION = "7.9.2"
 
 enum ToastKind {
     case info, success, warning, error
@@ -83,7 +83,7 @@ struct AccountInfo: Decodable, Identifiable {
     var shortTitle: String {
         if id == "main" && !displayEmail.isEmpty {
             let prefix = displayEmail.split(separator: "@").first.map(String.init) ?? ""
-            if !prefix.isEmpty { return "1-\(prefix)" }
+            if !prefix.isEmpty { return "0-\(prefix)" }
         }
         return label
     }
@@ -163,7 +163,7 @@ struct NetworkStatusInfo: Decodable {
             return country.isEmpty ? "⚠️ 节点异常" : "⚠️ \(country) 受限"
         }
         let loc = country.isEmpty ? "已连通" : country
-        let ipTag = (ip_type == "residential") ? " · 住宅" : ((ip_type == "hosting") ? " · 机房" : "")
+        let ipTag = (ip_type == "residential") ? " · 住宅" : ((ip_type == "vps_dedicated") ? " · 独享VPS" : ((ip_type == "hosting") ? " · 机房" : ""))
         if let c = clash, c.available, !c.active_node.isEmpty {
             return "\(loc)\(ipTag) · \(c.active_node)"
         }

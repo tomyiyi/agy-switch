@@ -746,7 +746,64 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertEqual(server._classify_ip_type("Comcast Cable", hosting=False, proxy=False), ("residential", "住宅/纯净"))
         self.assertEqual(server._classify_ip_type("Amazon.com, Inc.", hosting=True, proxy=False), ("hosting", "机房/IDC"))
         self.assertEqual(server._classify_ip_type("DigitalOcean, LLC"), ("hosting", "机房/IDC"))
+        self.assertEqual(server._classify_ip_type("EGIHosting"), ("hosting", "机房/IDC"))
+        self.assertEqual(server._classify_ip_type("ColoCrossing"), ("hosting", "机房/IDC"))
         self.assertEqual(server._classify_ip_type("AT&T Services"), ("residential", "住宅/纯净"))
+
+    def test_probe_network_quality_dirty_and_dedicated_vps(self):
+        def _make_urlopen(ip: str, org: str, hosting: bool):
+            def _fake_urlopen(req, timeout=None):
+                url = req.full_url if hasattr(req, "full_url") else str(req)
+                resp = mock.MagicMock()
+                if "antigravity.google" in url:
+                    resp.status = 200
+                    resp.read.return_value = b""
+                elif "generate_204" in url:
+                    resp.status = 204
+                    resp.read.return_value = b""
+                else:
+                    resp.status = 200
+                    resp.read.return_value = json.dumps({
+                        "status": "success",
+                        "countryCode": "US",
+                        "regionName": "California",
+                        "city": "Los Angeles",
+                        "isp": org,
+                        "org": org,
+                        "hosting": hosting,
+                        "proxy": False,
+                        "query": ip,
+                    }).encode("utf-8")
+                resp.__enter__.return_value = resp
+                resp.__exit__.return_value = False
+                return resp
+            return _fake_urlopen
+
+        with mock.patch("urllib.request.urlopen", side_effect=_make_urlopen("142.252.100.67", "EGIHosting", True)):
+            dirty_res = server.probe_network_quality(save_cache=False)
+            self.assertEqual(dirty_res["ip_type"], "dirty")
+            self.assertEqual(dirty_res["ip_type_label"], "风控脏IP")
+            self.assertFalse(dirty_res["clean_for_antigravity"])
+            self.assertIn("142.252.100.67", dirty_res["error_message"])
+
+        with mock.patch("urllib.request.urlopen", side_effect=_make_urlopen("107.150.27.20", "AS36352 HostPapa", True)):
+            vps_res = server.probe_network_quality(save_cache=False)
+            self.assertEqual(vps_res["ip_type"], "vps_dedicated")
+            self.assertEqual(vps_res["ip_type_label"], "独享VPS(过渡)")
+            self.assertTrue(vps_res["clean_for_antigravity"])
+
+    def test_detect_running_instance_reads_home_env_for_isolated_app(self):
+        def _fake_check_output(cmd, text=True, stderr=None):
+            if cmd[:2] == ["ps", "-eo"]:
+                return "32256 /Applications/Antigravity.app/Contents/MacOS/Antigravity /Users/tom/Desktop/workspace\n"
+            if cmd[:3] == ["ps", "eww", "-p"]:
+                return "32256 ?? S 0:01 /Applications/Antigravity.app/Contents/MacOS/Antigravity HOME=/Users/tom/.antigravity_multi_instances/3-rewihbhsuh\n"
+            return ""
+
+        with mock.patch("subprocess.check_output", side_effect=_fake_check_output):
+            inst_id, pid = server.detect_running_instance()
+            self.assertEqual(inst_id, "3-rewihbhsuh")
+            self.assertEqual(pid, 32256)
 
     def test_pick_best_candidates_with_workspace_preferred_group(self):
         accounts = [
@@ -1468,6 +1525,65 @@ class TestAgySwitchEngine(unittest.TestCase):
                 self.assertEqual(r2["to"], "user2")
                 m_hf.assert_called_once()
                 m_nt.assert_called_once()
+
+    def test_scan_instance_risk_signals_and_vps_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            clean_log = log_dir / "main.log"
+            clean_log.write_text("2026-12-06 INFO started ok\n", encoding="utf-8")
+            r_clean = server.scan_instance_risk_signals("3-rewihbhsuh", base_dirs=[log_dir])
+            self.assertFalse(r_clean["has_risk"])
+            self.assertEqual(r_clean["scanned_files"], 1)
+
+            bad_log = log_dir / "auth.log"
+            bad_log.write_text("2026-12-06 ERROR oauth failed: invalid_grant for user\n", encoding="utf-8")
+            r_bad = server.scan_instance_risk_signals("3-rewihbhsuh", base_dirs=[log_dir])
+            self.assertTrue(r_bad["has_risk"])
+            self.assertEqual(r_bad["signals"][0]["signal"], "invalid_grant")
+
+        now_ts = int(time.time())
+        state = {
+            "account_exit_ips": {
+                "3-rewihbhsuh": {"ip": "107.150.27.20", "updated_ts": now_ts},
+                "4-djgarbage77": {"ip": "107.150.27.20", "updated_ts": now_ts},
+            }
+        }
+        self.assertTrue(server.check_vps_shared_ip_cap(state, "107.150.27.20", "5-tomyi0703")["blocked"])
+        self.assertFalse(server.check_vps_shared_ip_cap(state, "107.150.27.20", "3-rewihbhsuh")["blocked"])
+        self.assertFalse(server.check_vps_shared_ip_cap(state, "1.2.3.4", "5-tomyi0703")["blocked"])
+
+    def test_probe_network_quality_detects_google_429_challenge(self):
+        def fake_urlopen(req, timeout=8.0):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "generate_204" in url:
+                raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
+            if "ip-api.com" in url:
+                m = mock.MagicMock()
+                m.__enter__.return_value = m
+                m.read.return_value = json.dumps({
+                    "status": "success",
+                    "countryCode": "US",
+                    "city": "Los Angeles",
+                    "regionName": "California",
+                    "org": "RackNerd",
+                    "isp": "RackNerd",
+                    "hosting": True,
+                    "proxy": False,
+                    "query": "107.150.27.20",
+                }).encode()
+                return m
+            m = mock.MagicMock()
+            m.__enter__.return_value = m
+            m.status = 200
+            m.geturl.return_value = url
+            return m
+
+        with mock.patch.object(server.urllib.request, "urlopen", side_effect=fake_urlopen):
+            res = server.probe_network_quality(save_cache=False)
+        self.assertTrue(res["google_challenge"])
+        self.assertEqual(res["challenge_reason"], "HTTP 429")
+        self.assertFalse(res["clean_for_antigravity"])
+        self.assertIn("429", res["error_message"])
 
 
 if __name__ == "__main__":

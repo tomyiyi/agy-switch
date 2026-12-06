@@ -24,12 +24,20 @@ import time
 import urllib.parse
 import urllib.request
 import urllib.error
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.8.0"
-DIRTY_EXIT_IPS = {"38.114.92.97"}
+APP_VERSION = "7.9.2"
+DIRTY_EXIT_IPS = {
+    "38.114.92.97",    # CNIX 16 个普通美区节点共用风控脏 IP
+    "142.252.100.67",  # CNIX 2.4TB 21 个美区节点共用 EGIHosting 机房 IP（高延迟丢包）
+    "142.252.100.108", # CNIX 768G Gemini 节点共用 EGIHosting 机房 IP
+}
+DEDICATED_VPS_IPS = {
+    "107.150.27.20",   # 自建独享 RackNerd LA VPS（短期过渡可用，建议固定 1-2 个号）
+}
 ZH_UI_CDP_PORT = 9229
 
 _raw_home = str(Path.home())
@@ -264,6 +272,16 @@ def detect_running_instance():
             if m_app:
                 return m_app.group(1), pid
             if "/Applications/Antigravity.app" in line and found_main is None:
+                if pid > 0:
+                    try:
+                        env_out = subprocess.check_output(
+                            ["ps", "eww", "-p", str(pid)], text=True, stderr=subprocess.DEVNULL
+                        )
+                        m_env = re.search(r"HOME=[^\s]*\.antigravity_multi_instances/([^/\s\"']+)", env_out)
+                        if m_env:
+                            return m_env.group(1), pid
+                    except Exception:
+                        pass
                 found_main = ("main", pid)
     return found_main if found_main else ("", 0)
 
@@ -1600,7 +1618,7 @@ def list_accounts(state: dict):
     main_metrics = scan_account_metrics(HOME / ".gemini")
     main_email = get_instance_real_email("main")
     main_prefix = main_email.split("@", 1)[0].strip() if main_email and "@" in main_email else ""
-    main_label = f"1-{main_prefix}" if main_prefix else "1-主账号"
+    main_label = f"0-{main_prefix}" if main_prefix else "0-主账号"
     candidates = [("main", main_label, "/Applications/Antigravity.app", main_metrics, main_email)]
 
     if MULTI_DIR.exists():
@@ -3113,6 +3131,7 @@ def _classify_ip_type(org: str, hosting=None, proxy=None) -> Tuple[str, str]:
         "vultr", "hetzner", "ovh", "choopa", "cloudflare", "oracle", "microsoft",
         "azure", "alibaba", "tencent", "datacamp", "m247", "zenlayer", "cogent",
         "psychz", "leaseweb", "contabo", "racknerd", "bandwagon", "dmit", "xtom",
+        "egihosting", "colocrossing", "hostpapa",
         "server", "hosting", "cloud", "datacenter",
     )
     if any(k in low for k in idc_kw):
@@ -3141,21 +3160,41 @@ def probe_network_quality(save_cache: bool = True) -> dict:
         "latency_ms": 0,
         "antigravity_ok": False,
         "auth_ok": False,
+        "google_challenge": False,
+        "challenge_reason": "",
         "clean_for_antigravity": False,
         "error_message": "",
         "checked_ts": time.time(),
     }
 
+    def _is_sorry_url(url: str) -> bool:
+        low = str(url or "").lower()
+        return "sorry.google.com" in low or "/sorry/" in low
+
     def _check_ag():
         t0 = time.time()
         req = urllib.request.Request("https://antigravity.google/favicon.svg", headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=4.5) as resp:
-            return resp.status == 200, int((time.time() - t0) * 1000)
+        try:
+            with urllib.request.urlopen(req, timeout=8.0) as resp:
+                if _is_sorry_url(getattr(resp, "geturl", lambda: "")()):
+                    return False, int((time.time() - t0) * 1000), "sorry.google.com"
+                return resp.status == 200, int((time.time() - t0) * 1000), ""
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 429) or _is_sorry_url(getattr(e, "geturl", lambda: "")()):
+                return False, int((time.time() - t0) * 1000), f"HTTP {e.code}"
+            raise
 
     def _check_auth():
         req = urllib.request.Request("https://accounts.google.com/generate_204", headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=4.5) as resp:
-            return resp.status == 204
+        try:
+            with urllib.request.urlopen(req, timeout=8.0) as resp:
+                if _is_sorry_url(getattr(resp, "geturl", lambda: "")()):
+                    return False, "sorry.google.com"
+                return resp.status == 204, ""
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 429) or _is_sorry_url(getattr(e, "geturl", lambda: "")()):
+                return False, f"HTTP {e.code}"
+            raise
 
     def _check_ip():
         try:
@@ -3163,7 +3202,7 @@ def probe_network_quality(save_cache: bool = True) -> dict:
                 "http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,isp,org,as,hosting,proxy,query",
                 headers={"User-Agent": "curl/7.68.0"},
             )
-            with urllib.request.urlopen(req, timeout=4.5) as resp:
+            with urllib.request.urlopen(req, timeout=8.0) as resp:
                 data = json.loads(resp.read().decode())
                 if isinstance(data, dict) and data.get("status") == "success":
                     return {
@@ -3179,7 +3218,7 @@ def probe_network_quality(save_cache: bool = True) -> dict:
         except Exception:
             pass
         req = urllib.request.Request("https://ipinfo.io/json", headers={"User-Agent": "curl/7.68.0"})
-        with urllib.request.urlopen(req, timeout=4.5) as resp:
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
             return json.loads(resp.read().decode())
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
@@ -3188,20 +3227,27 @@ def probe_network_quality(save_cache: bool = True) -> dict:
         f_ip = ex.submit(_check_ip)
 
         try:
-            ag_ok, lat = f_ag.result(timeout=5.0)
+            ag_ok, lat, ag_ch = f_ag.result(timeout=9.0)
             result["antigravity_ok"] = ag_ok
             result["latency_ms"] = lat
+            if ag_ch:
+                result["google_challenge"] = True
+                result["challenge_reason"] = ag_ch
         except Exception as e:
             result["error_message"] = f"反重力鉴权连接失败: {e}"
 
         try:
-            result["auth_ok"] = bool(f_auth.result(timeout=5.0))
+            auth_ok, auth_ch = f_auth.result(timeout=9.0)
+            result["auth_ok"] = bool(auth_ok)
+            if auth_ch and not result["google_challenge"]:
+                result["google_challenge"] = True
+                result["challenge_reason"] = auth_ch
         except Exception as e:
             if not result["error_message"]:
                 result["error_message"] = f"Google 登录通道不可达: {e}"
 
         try:
-            ip_data = f_ip.result(timeout=5.0)
+            ip_data = f_ip.result(timeout=9.0)
             if isinstance(ip_data, dict):
                 result["exit_ip"] = str(ip_data.get("ip", "") or "")
                 result["country"] = str(ip_data.get("country", "") or "").upper()
@@ -3217,14 +3263,20 @@ def probe_network_quality(save_cache: bool = True) -> dict:
     blocked_regions = {"HK", "CN", "RU", "IR"}
     is_blocked = result["country"] in blocked_regions
     is_dirty_ip = bool(result["exit_ip"] and result["exit_ip"] in DIRTY_EXIT_IPS)
-    if is_dirty_ip:
+    is_dedicated_vps = bool(result["exit_ip"] and result["exit_ip"] in DEDICATED_VPS_IPS)
+    if result["google_challenge"]:
+        result["error_message"] = f"出口 IP 触发 Google 限流/人机验证 ({result['challenge_reason']})，已拦截启动，请切换其他干净节点"
+    elif is_dirty_ip:
         result["ip_type"] = "dirty"
         result["ip_type_label"] = "风控脏IP"
         result["error_message"] = f"命中已知风控脏 IP ({result['exit_ip']})，已拦截启动，请切换其他干净美区节点"
+    elif is_dedicated_vps:
+        result["ip_type"] = "vps_dedicated"
+        result["ip_type_label"] = "独享VPS(过渡)"
     elif is_blocked and not result["error_message"]:
         result["error_message"] = f"当前出口地区 ({result['country']}) 不支持 Antigravity，请切换美/日/台/新节点"
     result["ok"] = bool(result["antigravity_ok"] or result["auth_ok"])
-    result["clean_for_antigravity"] = bool(result["antigravity_ok"] and result["auth_ok"] and not is_blocked and not is_dirty_ip)
+    result["clean_for_antigravity"] = bool(result["antigravity_ok"] and result["auth_ok"] and not is_blocked and not is_dirty_ip and not result["google_challenge"])
     if save_cache:
         _save_network_cache(result)
     return result
@@ -4419,6 +4471,112 @@ def check_dock_single_antigravity() -> dict:
         return {"ok": False, "persistent_count": 0, "wrapper_count": 0, "error": str(e)}
 
 
+RISK_LOG_PATTERNS = [
+    ("invalid_grant", re.compile(r"invalid_grant", re.I)),
+    ("account_suspended", re.compile(r"account[\s_-]+suspended", re.I)),
+    ("account_disabled", re.compile(r"account[\s_-]+disabled", re.I)),
+    ("sorry.google.com", re.compile(r"sorry\.google\.com", re.I)),
+    ("captcha_required", re.compile(r"captcha[\s_-]+required", re.I)),
+    ("verify_identity", re.compile(r"verify your identity", re.I)),
+    ("PERMISSION_DENIED", re.compile(r"PERMISSION_DENIED")),
+    ("UNAUTHENTICATED", re.compile(r"UNAUTHENTICATED")),
+]
+
+VPS_SHARED_IP_ACCOUNT_CAP = 2
+
+
+def scan_instance_risk_signals(
+    instance_id: str,
+    window_minutes: int = 30,
+    max_files: int = 6,
+    tail_bytes: int = 32768,
+    base_dirs: Optional[list[Path]] = None,
+) -> dict:
+    """纯本地只读扫描当前实例近期日志末尾，捕获 Google 风控/鉴权异常信号（0 网络请求）。"""
+    if base_dirs is not None:
+        dirs = list(base_dirs)
+    elif instance_id == "main":
+        dirs = [HOME / "Library" / "Logs" / "Antigravity", HOME / ".gemini" / "antigravity" / "daemon"]
+    else:
+        inst_root = MULTI_DIR / instance_id
+        dirs = [inst_root / "Library" / "Logs" / "Antigravity", inst_root / ".gemini" / "antigravity" / "daemon"]
+
+    cutoff = time.time() - max(1, window_minutes) * 60
+    candidates = []
+    for d in dirs:
+        if not d.exists() or not d.is_dir():
+            continue
+        try:
+            for p in d.rglob("*"):
+                if not p.is_file() or p.suffix.lower() not in (".log", ".txt"):
+                    continue
+                try:
+                    st = p.stat()
+                except OSError:
+                    continue
+                if st.st_mtime >= cutoff:
+                    candidates.append((st.st_mtime, p))
+        except OSError:
+            continue
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    signals = []
+    scanned = 0
+    for mtime, p in candidates[:max_files]:
+        scanned += 1
+        try:
+            with p.open("rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+                fh.seek(max(0, size - tail_bytes), os.SEEK_SET)
+                text = fh.read().decode("utf-8", errors="ignore")
+        except OSError:
+            continue
+        for sig_name, pat in RISK_LOG_PATTERNS:
+            m = pat.search(text)
+            if m:
+                start = max(0, m.start() - 40)
+                end = min(len(text), m.end() + 80)
+                snippet = " ".join(text[start:end].splitlines()).strip()
+                signals.append({
+                    "signal": sig_name,
+                    "file": p.name,
+                    "snippet": snippet[:160],
+                    "mtime": int(mtime),
+                })
+                break
+
+    return {
+        "scanned_files": scanned,
+        "has_risk": bool(signals),
+        "signals": signals,
+    }
+
+
+def check_vps_shared_ip_cap(
+    state: dict,
+    exit_ip: str,
+    target_id: str,
+    window_hours: int = 24,
+    cap: int = VPS_SHARED_IP_ACCOUNT_CAP,
+) -> dict:
+    """独享 VPS 过渡期护盾：24h 内同一 VPS IP 已用过 >= cap 个账号时，拦截切第 3 个新号。"""
+    ip = str(exit_ip or "").strip()
+    if not ip or ip not in DEDICATED_VPS_IPS:
+        return {"blocked": False, "exit_ip": ip, "used_accounts": [], "cap": cap}
+    records = state.get("account_exit_ips") or {}
+    cutoff = int(time.time()) - window_hours * 3600
+    used = []
+    for acc_id, info in records.items():
+        if not isinstance(info, dict):
+            continue
+        if str(info.get("ip") or "").strip() == ip and int(info.get("updated_ts") or 0) >= cutoff:
+            used.append(str(acc_id))
+    used_sorted = sorted(set(used))
+    blocked = bool(target_id and target_id not in used_sorted and len(used_sorted) >= cap)
+    return {"blocked": blocked, "exit_ip": ip, "used_accounts": used_sorted, "cap": cap}
+
+
 def detect_exit_ip_collisions(state: dict, window_hours: int = 24) -> dict:
     """检测最近 window_hours 小时内是否有多个账号共用同一出口 IP。"""
     records = state.get("account_exit_ips") or {}
@@ -4663,6 +4821,29 @@ def run_doctor(state: dict) -> dict:
             "status": "ok",
             "detail": "近 24 小时未发现多账号共用同一出口 IP",
         })
+
+    rid_radar, _ = detect_running_instance()
+    if not rid_radar:
+        checks.append({
+            "name": "本地日志风控雷达",
+            "status": "ok",
+            "detail": "当前无运行实例，本地日志静默",
+        })
+    else:
+        radar = scan_instance_risk_signals(rid_radar)
+        if radar["has_risk"]:
+            sig_desc = "、".join(f"{s['signal']}({s['file']})" for s in radar["signals"][:3])
+            checks.append({
+                "name": "本地日志风控雷达",
+                "status": "error",
+                "detail": f"检测到风控/鉴权异常信号：{sig_desc}（请先排查账号状态与出口 IP）",
+            })
+        else:
+            checks.append({
+                "name": "本地日志风控雷达",
+                "status": "ok",
+                "detail": f"已扫描当前实例近 30 分钟本地日志 ({radar['scanned_files']} 个文件)，未发现 Google 风控或鉴权异常信号",
+            })
 
     return {
         "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -5231,6 +5412,16 @@ def main():
                         "network": net_status,
                     }, ensure_ascii=False))
                     return
+                vps_cap = check_vps_shared_ip_cap(snap, str(net_status.get("exit_ip") or ""), target["id"])
+                if vps_cap["blocked"]:
+                    used_txt = "、".join(vps_cap["used_accounts"])
+                    print(json.dumps({
+                        "error": f"独享 VPS ({vps_cap['exit_ip']}) 近 24h 已使用 {len(vps_cap['used_accounts'])} 个账号（{used_txt}），为防全池串 IP 风控已拦截启用第 {len(vps_cap['used_accounts']) + 1} 个新号 {target['id']}；建议仅轮换已用号或点「仍要强制启动」",
+                        "code": "VPS_SHARED_IP_CAP_BLOCKED",
+                        "target_id": target["id"],
+                        "used_accounts": vps_cap["used_accounts"],
+                    }, ensure_ascii=False))
+                    return
 
             ws = snap.get("workspace", DEFAULT_WORKSPACE)
             latest_tr = next(
@@ -5295,6 +5486,14 @@ def main():
                     "reason": reason_str,
                 })
                 state["switch_history"] = hist[:60]
+                cached_ip = str((load_network_cache() or {}).get("exit_ip") or "").strip()
+                cached_cc = str((load_network_cache() or {}).get("country") or "").strip()
+                if cached_ip:
+                    state.setdefault("account_exit_ips", {})[target["id"]] = {
+                        "ip": cached_ip,
+                        "country": cached_cc,
+                        "updated_ts": int(time.time()),
+                    }
                 save_state(state)
 
             print(json.dumps({

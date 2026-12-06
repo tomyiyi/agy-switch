@@ -649,7 +649,7 @@ final class SwitchStore: ObservableObject {
                     self.isBusy = false
                     self.showToast("切换未执行：\(err)")
                     self.sendSafeNotification(message: err, title: "AGY Switch · 启动已拦截")
-                    if code == "NETWORK_BLOCKED" || code == "ACTIVE_TURN_BLOCKED" || code == "SWITCH_VELOCITY_BLOCKED" {
+                    if code == "NETWORK_BLOCKED" || code == "ACTIVE_TURN_BLOCKED" || code == "SWITCH_VELOCITY_BLOCKED" || code == "VPS_SHARED_IP_CAP_BLOCKED" {
                         if code == "NETWORK_BLOCKED" {
                             self.probeNetwork(showFeedback: false)
                         }
@@ -661,6 +661,9 @@ final class SwitchStore: ObservableObject {
                         } else if code == "SWITCH_VELOCITY_BLOCKED" {
                             alertTitle = "切号频率过高，已触发防风控保护"
                             cancelTitle = "取消（稍后再切）"
+                        } else if code == "VPS_SHARED_IP_CAP_BLOCKED" {
+                            alertTitle = "独享 VPS 单出口账号数提醒"
+                            cancelTitle = "取消（仅轮换已用号）"
                         } else {
                             alertTitle = "代理节点异常，已拦截启动"
                             cancelTitle = "取消（去切节点）"
