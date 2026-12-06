@@ -1603,6 +1603,12 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertEqual(r_3d["recency_label"], "满血 · 3天前")
         self.assertEqual(server.classify_account_recency(True, False, "ok", 0, 0, 0, 0, now_ts)["recency_label"], "全新满血")
 
+    def test_detect_3tb_disabled_by_default(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGY_ENABLE_3TB", None)
+            with mock.patch("os.listdir", side_effect=AssertionError("should not probe /Volumes")):
+                self.assertIsNone(server.detect_3tb_brain_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1891,7 +1891,9 @@ def _atomic_write_text(target: Path, content: str) -> None:
 
 
 def detect_3tb_brain_dir(timeout_sec: float = 0.8) -> Optional[Path]:
-    """探测本地挂载的黑苹果 3TB 知识库中心仓 (SSOT)，带超时保护防止 stale SMB 假死。"""
+    """探测本地挂载的黑苹果 3TB 知识库中心仓 (SSOT)，默认关闭以避免触发 macOS 网络宗卷权限弹窗。"""
+    if os.environ.get("AGY_ENABLE_3TB", "").strip().lower() not in ("1", "true", "yes"):
+        return None
     vol_root = Path("/Volumes")
     try:
         mounted_names = set(os.listdir(vol_root)) if vol_root.exists() else set()
@@ -4751,11 +4753,14 @@ def run_doctor(state: dict) -> dict:
     else:
         checks.append({"name": "agy-relay 接力脚本", "status": "warn", "detail": "未找到 ~/.local/bin/agy-relay（不影响本 App 内置接力）"})
 
-    tb3_dir = detect_3tb_brain_dir()
-    if tb3_dir:
-        checks.append({"name": "3TB 中心仓 (SSOT)", "status": "ok", "detail": f"已在线挂载 ({tb3_dir})，交接单自动原子镜像"})
+    if os.environ.get("AGY_ENABLE_3TB", "").strip().lower() not in ("1", "true", "yes"):
+        checks.append({"name": "3TB 中心仓 (SSOT)", "status": "ok", "detail": "已关闭 3TB 网络宗卷探测（仅本地交接单，免网络卷权限弹窗）"})
     else:
-        checks.append({"name": "3TB 中心仓 (SSOT)", "status": "warn", "detail": "未检测到 3TB SMB 挂载卷（交接单仍保存在本地，不影响切号）"})
+        tb3_dir = detect_3tb_brain_dir()
+        if tb3_dir:
+            checks.append({"name": "3TB 中心仓 (SSOT)", "status": "ok", "detail": f"已在线挂载 ({tb3_dir})，交接单自动原子镜像"})
+        else:
+            checks.append({"name": "3TB 中心仓 (SSOT)", "status": "warn", "detail": "未检测到 3TB SMB 挂载卷（交接单仍保存在本地，不影响切号）"})
 
     net = probe_network_quality(save_cache=True)
     exit_ip = str(net.get("exit_ip") or "").strip()
