@@ -430,16 +430,16 @@ struct CockpitStyleAccountCard: View {
                         let tierColor: Color = acc.hasGemini4 ? DS.brandPurple : (acc.modelTierCode == "g38" ? DS.brandOrange : .secondary)
                         HStack(spacing: 4) {
                             if acc.hasGemini4 {
-                                Image(systemName: "sparkles").font(.system(size: 8.5, weight: .bold))
+                                Image(systemName: "sparkles").font(.system(size: 10, weight: .bold))
                             } else {
-                                Circle().fill(tierColor).frame(width: 5, height: 5)
+                                Circle().fill(tierColor).frame(width: 5.5, height: 5.5)
                             }
                             Text(acc.displayModelBadge)
-                                .font(.system(size: 9.5, weight: acc.hasGemini4 ? .bold : .medium))
+                                .font(.system(size: 11.5, weight: acc.hasGemini4 ? .bold : .semibold))
                         }
                         .foregroundColor(acc.hasGemini4 ? .white : tierColor)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
                         .background(Capsule().fill(acc.hasGemini4 ? DS.brandPurple : tierColor.opacity(0.08)))
                         .fixedSize(horizontal: true, vertical: false)
                     }
@@ -686,17 +686,17 @@ struct CompactMiniAccountCard: View {
                 Spacer()
                 if acc.logged_in && acc.hasGemini4 {
                     Text(acc.displayModelBadge)
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.system(size: 10.5, weight: .bold))
                         .foregroundColor(.purple)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
                         .background(Capsule().fill(Color.purple.opacity(0.13)))
                 } else if acc.logged_in && acc.modelTierCode == "g38" {
                     Text("G3.8")
-                        .font(.system(size: 8.5, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundColor(DS.brandOrange)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
                         .background(Capsule().fill(DS.brandOrange.opacity(0.12)))
                 }
                 if !fam.shortBadge.isEmpty {
@@ -790,21 +790,21 @@ struct AccountListRow: View {
                             .background(Capsule().fill(rec.color.opacity(0.12)))
                             .fixedSize(horizontal: true, vertical: false)
                         if acc.logged_in && acc.hasGemini4 {
-                            HStack(spacing: 2.5) {
-                                Image(systemName: "sparkles").font(.system(size: 8, weight: .bold))
-                                Text(acc.displayModelBadge).font(.system(size: 9.5, weight: .bold))
+                            HStack(spacing: 3) {
+                                Image(systemName: "sparkles").font(.system(size: 10, weight: .bold))
+                                Text(acc.displayModelBadge).font(.system(size: 11.5, weight: .bold))
                             }
                             .foregroundColor(.white)
-                            .padding(.horizontal, 6.5)
-                            .padding(.vertical, 1.5)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
                             .background(Capsule().fill(DS.brandPurple))
                             .fixedSize(horizontal: true, vertical: false)
                         } else if acc.logged_in && acc.modelTierCode == "g38" {
                             Text("G3.8")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.system(size: 11.5, weight: .bold))
                                 .foregroundColor(DS.brandOrange)
-                                .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1.5)
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 2.5)
                                 .background(Capsule().fill(DS.brandOrange.opacity(0.12)))
                                 .fixedSize(horizontal: true, vertical: false)
                         }
@@ -833,7 +833,7 @@ struct AccountListRow: View {
                         .truncationMode(.middle)
                 }
             }
-            .frame(minWidth: 195, maxWidth: 280, alignment: .leading)
+            .frame(minWidth: 220, maxWidth: 330, alignment: .leading)
             .layoutPriority(1)
 
             Spacer(minLength: 4)
