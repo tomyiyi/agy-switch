@@ -38,6 +38,12 @@ enum DS {
     static let gridSpacing: CGFloat = 12
     static let cardGridColumns: [GridItem] = [GridItem(.adaptive(minimum: 260, maximum: 360), spacing: 12)]
     static let compactGridColumns: [GridItem] = [GridItem(.adaptive(minimum: 190, maximum: 250), spacing: 10)]
+
+    // 统一 3 档字号规范（消除碎片化小数点字号）
+    static let fontTitle = Font.system(size: 13, weight: .semibold)
+    static let fontBody = Font.system(size: 13, weight: .medium)
+    static let fontSub = Font.system(size: 12, weight: .medium)
+    static let fontCaption = Font.system(size: 11, weight: .regular)
 }
 
 // MARK: - 外观主题持久化与启动同步

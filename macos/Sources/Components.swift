@@ -769,118 +769,96 @@ struct AccountListRow: View {
 
     var body: some View {
         let fam = FamilyVisual.from(acc)
-        let rec = recencyVisual(for: acc)
-        let dotColor: Color = rec.color
+        let isCoolingOrRecent = acc.health == "cooldown" || acc.cooldown_remaining_min > 0 || acc.turns_5h > 0 || acc.recencyTier == "recent_5h"
+        let dotColor: Color = !acc.logged_in ? .secondary : (acc.running ? DS.brandBlue : (isCoolingOrRecent ? DS.brandOrange : DS.brandGreen))
+        let headlineColor: Color = !acc.logged_in ? .secondary : (acc.running ? DS.brandBlue : (isCoolingOrRecent ? DS.brandOrange : .primary))
 
-        HStack(spacing: 14) {
-            HStack(spacing: 8) {
-                if fam.isManager {
-                    Image(systemName: "crown.fill").font(.system(size: 11)).foregroundColor(fam.tint)
-                } else {
-                    Circle().fill(dotColor).frame(width: 8, height: 8)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(acc.label).font(.system(size: fam.isManager ? 13.5 : 13, weight: fam.isManager ? .bold : .semibold)).lineLimit(1)
-                        Text(rec.label)
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundColor(rec.color)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(rec.color.opacity(0.12)))
-                            .fixedSize(horizontal: true, vertical: false)
-                        if acc.logged_in && acc.hasGemini4 {
-                            HStack(spacing: 3) {
-                                Image(systemName: "sparkles").font(.system(size: 10, weight: .bold))
-                                Text(acc.displayModelBadge).font(.system(size: 11.5, weight: .bold))
-                            }
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2.5)
-                            .background(Capsule().fill(DS.brandPurple))
-                            .fixedSize(horizontal: true, vertical: false)
-                        } else if acc.logged_in && acc.modelTierCode == "g38" {
+        HStack(spacing: 16) {
+            HStack(spacing: 10) {
+                Circle().fill(dotColor).frame(width: 6, height: 6)
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 7) {
+                        Text(acc.label)
+                            .font(DS.fontTitle)
+                            .lineLimit(1)
+                        if acc.cleanModelTag == "G4" {
+                            Text("G4")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(
+                                    Capsule()
+                                        .fill(Color.primary.opacity(0.08))
+                                        .overlay(Capsule().stroke(Color.primary.opacity(0.14), lineWidth: 0.8))
+                                )
+                                .fixedSize(horizontal: true, vertical: false)
+                        } else if acc.cleanModelTag == "G3.8" {
                             Text("G3.8")
-                                .font(.system(size: 11.5, weight: .bold))
-                                .foregroundColor(DS.brandOrange)
-                                .padding(.horizontal, 7.5)
-                                .padding(.vertical, 2.5)
-                                .background(Capsule().fill(DS.brandOrange.opacity(0.12)))
+                                .font(DS.fontCaption)
+                                .foregroundColor(.secondary)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
-                        if !fam.shortBadge.isEmpty {
-                            Text("\(fam.shortBadge)·\(fam.isManager ? "主账号" : "成员")")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundColor(fam.isManager ? .white : fam.tint)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill(fam.isManager ? fam.tint : fam.tint.opacity(0.13)))
-                        }
                     }
-                    let subLine: String = {
-                        if !acc.logged_in && !acc.duplicateTarget.isEmpty {
-                            return "⚠️ 与 \(acc.duplicateTarget) 邮箱重复，无需再登"
-                        }
-                        if !acc.displayEmail.isEmpty {
-                            return fam.cleanNote.isEmpty ? acc.displayEmail : "\(acc.displayEmail) · \(fam.cleanNote)"
-                        }
-                        return fam.cleanNote.isEmpty ? "活跃 \(acc.latest_active)" : fam.cleanNote
-                    }()
-                    Text(subLine)
-                        .font(.system(size: 10.5))
-                        .foregroundColor((fam.isFlagged || (!acc.logged_in && !acc.duplicateTarget.isEmpty)) ? DS.brandOrange : .secondary)
+                    let subEmail = (!acc.logged_in && !acc.duplicateTarget.isEmpty)
+                        ? "与 \(acc.duplicateTarget) 邮箱重复"
+                        : (acc.displayEmail.isEmpty ? fam.cleanNote : acc.displayEmail)
+                    Text(subEmail)
+                        .font(DS.fontCaption)
+                        .foregroundColor(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
             }
-            .frame(minWidth: 220, maxWidth: 330, alignment: .leading)
+            .frame(minWidth: 190, maxWidth: 250, alignment: .leading)
             .layoutPriority(1)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 8)
 
-            RealUsageMetric(
-                title: "近 5 小时",
-                valueText: acc.logged_in ? "\(acc.turns_5h) 轮" : "—",
-                subtext: acc.logged_in ? (acc.turns_5h == 0 ? "空闲满血" : "活跃中") : "待登录",
-                accent: !acc.logged_in ? .secondary : (acc.turns_5h == 0 ? DS.brandGreen : .primary)
-            )
-            RealUsageMetric(
-                title: "近 7 天累计",
-                valueText: acc.logged_in ? "\(acc.turns_7d) 轮" : "—",
-                subtext: acc.logged_in ? "活跃 \(acc.latest_active)" : "无本地记录",
-                accent: !acc.logged_in ? .secondary : DS.brandBlue
-            )
-
-            HStack(spacing: 10) {
-                Button(action: onEditNote) {
-                    Image(systemName: "slider.horizontal.below.rectangle").foregroundColor(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("编辑家庭组与备注")
-
-                if acc.logged_in {
-                    Button(action: onToggleCooldown) {
-                        Image(systemName: acc.health == "cooldown" ? "bolt.heart" : "snowflake")
-                            .foregroundColor(acc.health == "cooldown" ? DS.brandGreen : .secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                if acc.id != "main" {
-                    Button(action: onDelete) { Image(systemName: "trash").foregroundColor(.secondary) }.buttonStyle(.plain)
-                }
-                Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : "切换")) { onSwitch() }
-                    .buttonStyle(PrimaryPillButtonStyle(compact: true))
-                    .fixedSize(horizontal: true, vertical: false)
-                    .disabled(acc.running || !acc.app_exists || isBusy)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(acc.recoveryHeadline)
+                    .font(DS.fontBody)
+                    .foregroundColor(headlineColor)
+                    .lineLimit(1)
+                Text(acc.recoverySubline)
+                    .font(DS.fontCaption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
             }
+            .frame(minWidth: 135, alignment: .leading)
+
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(acc.logged_in ? "\(acc.turns_5h) 轮" : "—")
+                    .font(DS.fontSub.monospacedDigit())
+                    .foregroundColor(acc.turns_5h > 0 ? .primary : .secondary)
+                Text(acc.logged_in ? "7d \(acc.turns_7d)" : "无记录")
+                    .font(DS.fontCaption.monospacedDigit())
+                    .foregroundColor(.secondary)
+            }
+            .frame(width: 72, alignment: .trailing)
+
+            Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : "切换")) { onSwitch() }
+                .buttonStyle(PrimaryPillButtonStyle(compact: true))
+                .fixedSize(horizontal: true, vertical: false)
+                .disabled(acc.running || !acc.app_exists || isBusy)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 11).fill(rec.tintBg).shadow(color: .black.opacity(0.03), radius: 4, y: 1))
+        .background(RoundedRectangle(cornerRadius: 10).fill(DS.cardBg))
         .overlay(
-            RoundedRectangle(cornerRadius: 11)
-                .stroke(acc.running ? DS.brandBlue.opacity(0.65) : (acc.recencyTier == "recent_5h" || acc.recencyTier == "today_24h" ? rec.border : (fam.isManager ? fam.tint.opacity(0.4) : DS.border)), lineWidth: (acc.running || acc.recencyTier == "recent_5h" || fam.isManager) ? 1.4 : 1)
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(acc.running ? DS.brandBlue.opacity(0.55) : DS.border, lineWidth: acc.running ? 1.4 : 1)
         )
+        .contextMenu {
+            Button("编辑家庭组与备注...", action: onEditNote)
+            if acc.logged_in {
+                Button(acc.health == "cooldown" ? "解除冷却" : "标记冷却 5h", action: onToggleCooldown)
+            }
+            if acc.id != "main" {
+                Divider()
+                Button("移入废纸篓...", role: .destructive, action: onDelete)
+            }
+        }
     }
 }
 

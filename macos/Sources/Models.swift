@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "7.9.5"
+let APP_VERSION = "7.9.8"
 
 enum ToastKind {
     case info, success, warning, error
@@ -100,6 +100,57 @@ struct AccountInfo: Decodable, Identifiable {
         case "recent_5h": return "5h内用过"
         default: return "可用"
         }
+    }
+    var cleanModelTag: String {
+        if hasGemini4 { return "G4" }
+        if modelTierCode == "g38" { return "G3.8" }
+        return ""
+    }
+    var estimatedResetMin: Int {
+        if cooldown_remaining_min > 0 { return cooldown_remaining_min }
+        if reset_5h_min > 0 { return reset_5h_min }
+        if let ts = last_used_ts, ts > 0 {
+            let rem = Int((Double(ts) + 5.0 * 3600.0 - Date().timeIntervalSince1970) / 60.0)
+            if rem > 0 { return rem }
+        }
+        return 0
+    }
+    private static func formatETA(minutesFromNow mins: Int) -> String {
+        let target = Date().addingTimeInterval(Double(max(1, mins)) * 60.0)
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: target)
+    }
+    var recoveryHeadline: String {
+        if !logged_in { return "待登录" }
+        if running { return "当前使用中" }
+        if health == "cooldown" || cooldown_remaining_min > 0 {
+            let m = max(1, cooldown_remaining_min)
+            return "约 \(m / 60)h\(m % 60)m 恢复"
+        }
+        if turns_5h > 0 || recencyTier == "recent_5h" {
+            let m = estimatedResetMin
+            return m > 0 ? "约 \(m / 60)h\(m % 60)m 恢复" : "5h 内已用"
+        }
+        if recencyBadgeText.hasPrefix("今日用过") {
+            return "已恢复 · 可再用"
+        }
+        return "今日未用 · 可用"
+    }
+    var recoverySubline: String {
+        if !logged_in { return "需先登录" }
+        if running { return turns_5h > 0 ? "近 5h 已跑 \(turns_5h) 轮" : "活跃中" }
+        if health == "cooldown" || cooldown_remaining_min > 0 {
+            return "预计 \(Self.formatETA(minutesFromNow: cooldown_remaining_min)) 解除冷却"
+        }
+        if turns_5h > 0 || recencyTier == "recent_5h" {
+            let m = estimatedResetMin
+            return m > 0 ? "预计 \(Self.formatETA(minutesFromNow: m)) 满血" : "等待 5h 窗口重置"
+        }
+        if recencyBadgeText.hasPrefix("今日用过") {
+            return "今日 \(latest_active.suffix(5)) 用过"
+        }
+        return latest_active == "从未" ? "全新满血" : "上次 \(latest_active)"
     }
     var detectedModelsList: [String] { detected_models ?? [] }
     var shortTitle: String {

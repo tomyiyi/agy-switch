@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
-APP_VERSION = "7.9.5"
+APP_VERSION = "7.9.8"
 DIRTY_EXIT_IPS = {
     "38.114.92.97",    # CNIX 16 个普通美区节点共用风控脏 IP
     "142.252.100.67",  # CNIX 2.4TB 21 个美区节点共用 EGIHosting 机房 IP（高延迟丢包）

@@ -742,6 +742,7 @@ struct AccountsView: View {
     @State private var onlyGemini4: Bool = false
     @State private var layoutMode: String = UserDefaults.standard.string(forKey: "agy_layout") ?? "grid"
     @State private var groupByFamily: Bool = UserDefaults.standard.object(forKey: "agy_group_family") == nil ? true : UserDefaults.standard.bool(forKey: "agy_group_family")
+    @State private var sinkUsedToday: Bool = UserDefaults.standard.object(forKey: "agy_sink_used_today") == nil ? true : UserDefaults.standard.bool(forKey: "agy_sink_used_today")
     @State private var collapsedGroups: Set<String> = []
     @State private var searchText: String = ""
 
@@ -765,6 +766,51 @@ struct AccountsView: View {
         }
         if acc.health == "cooldown" { return 4 }
         return 5
+    }
+
+    private func isUsedToday(_ acc: AccountInfo) -> Bool {
+        acc.running || acc.health == "cooldown" || acc.recencyTier == "recent_5h" || acc.recencyBadgeText.hasPrefix("今日用过")
+    }
+
+    private func nextRelaySuggestions(_ items: [AccountInfo]) -> [AccountInfo] {
+        let candidates = sortAccountsForDisplay(items.filter {
+            !$0.running && $0.logged_in && $0.health != "cooldown" && !$0.isFlagged && !$0.isEmailMismatch
+        })
+        let tier1 = candidates.filter { $0.hasGemini4 && !isUsedToday($0) }
+        let tier2 = candidates.filter { $0.hasGemini4 && isUsedToday($0) && $0.recencyTier != "recent_5h" }
+        let tier3 = candidates.filter { !$0.hasGemini4 && !isUsedToday($0) }
+        return Array((tier1 + tier2 + tier3).prefix(2))
+    }
+
+    @ViewBuilder
+    private func renderPartitionedAccounts(_ items: [AccountInfo], activeGroupKey: String?, topRecId: String?) -> some View {
+        let fresh = items.filter { !isUsedToday($0) }
+        let usedToday = items.filter { isUsedToday($0) }.sorted { a, b in
+            if a.running != b.running { return !a.running }
+            let aDone = (a.turns_5h == 0 && a.recencyTier != "recent_5h" && a.health != "cooldown" && a.cooldown_remaining_min == 0)
+            let bDone = (b.turns_5h == 0 && b.recencyTier != "recent_5h" && b.health != "cooldown" && b.cooldown_remaining_min == 0)
+            if aDone != bDone { return aDone }
+            if a.estimatedResetMin != b.estimatedResetMin { return a.estimatedResetMin < b.estimatedResetMin }
+            return a.label.localizedStandardCompare(b.label) == .orderedAscending
+        }
+        if sinkUsedToday && !fresh.isEmpty && !usedToday.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("今日未用 · 可直接选 (\(fresh.count))")
+                        .font(DS.fontSub)
+                        .foregroundColor(.secondary)
+                    renderAccounts(fresh, activeGroupKey: activeGroupKey, topRecId: topRecId)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("今日已用 · 按恢复时间排序 (\(usedToday.count))")
+                        .font(DS.fontSub)
+                        .foregroundColor(.secondary)
+                    renderAccounts(usedToday, activeGroupKey: activeGroupKey, topRecId: topRecId)
+                }
+            }
+        } else {
+            renderAccounts(items, activeGroupKey: activeGroupKey, topRecId: topRecId)
+        }
     }
 
     private func sortAccountsForDisplay(_ items: [AccountInfo]) -> [AccountInfo] {
@@ -860,9 +906,9 @@ struct AccountsView: View {
         let topRecId = store.topRecommendedAccount?.id
         let filtered = sortAccountsForDisplay(all.filter { acc in
             let matchFilter = (filter == "all")
-                || (filter == "ready" && acc.logged_in && acc.health != "cooldown" && !acc.isFlagged && !acc.isEmailMismatch)
-                || (filter == "cooldown" && acc.health == "cooldown")
-                || (filter == "pending" && (!acc.logged_in || acc.isFlagged || acc.isEmailMismatch))
+                || (filter == "fresh" && !isUsedToday(acc) && acc.logged_in && !acc.isFlagged && !acc.isEmailMismatch)
+                || (filter == "used" && isUsedToday(acc))
+                || (filter == "pending" && (!acc.logged_in || acc.isFlagged || acc.isEmailMismatch || acc.health == "cooldown"))
             let matchG4 = !onlyGemini4 || acc.hasGemini4
             let q = searchText.trimmingCharacters(in: .whitespaces)
             let matchSearch = q.isEmpty
@@ -914,11 +960,14 @@ struct AccountsView: View {
 
                 // 第 2 行：自适应状态筛选 + G4 专属过滤 + 分组/布局视图控制（窄窗自动换行绝不重叠）
                 let g4Count = all.filter { $0.hasGemini4 }.count
+                let pendingCount = all.filter { !$0.logged_in || $0.isFlagged || $0.isEmailMismatch || $0.health == "cooldown" }.count
                 let statusPicker = Picker("", selection: $filter) {
                     Text("全部 (\(all.count))").tag("all")
-                    Text("可用 (\(all.filter { $0.logged_in && $0.health != "cooldown" && !$0.isFlagged && !$0.isEmailMismatch }.count))").tag("ready")
-                    Text("待处理 (\(all.filter { !$0.logged_in || $0.isFlagged || $0.isEmailMismatch }.count))").tag("pending")
-                    Text("冷却 (\(all.filter { $0.health == "cooldown" }.count))").tag("cooldown")
+                    Text("今日未用 (\(all.filter { !isUsedToday($0) && $0.logged_in && !$0.isFlagged && !$0.isEmailMismatch }.count))").tag("fresh")
+                    Text("今日已用 (\(all.filter { isUsedToday($0) }.count))").tag("used")
+                    if pendingCount > 0 {
+                        Text("异常 (\(pendingCount))").tag("pending")
+                    }
                 }
                 .pickerStyle(.segmented)
                 .fixedSize(horizontal: true, vertical: false)
@@ -926,17 +975,17 @@ struct AccountsView: View {
                 let g4ToggleBtn = Button(action: { onlyGemini4.toggle() }) {
                     HStack(spacing: 4) {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 10.5, weight: .bold))
-                        Text("仅看 G4 (\(g4Count))")
                             .font(.system(size: 11, weight: .semibold))
+                        Text("仅看 G4 (\(g4Count))")
+                            .font(DS.fontSub)
                     }
-                    .foregroundColor(onlyGemini4 ? .white : .purple)
-                    .padding(.horizontal, 9)
+                    .foregroundColor(onlyGemini4 ? DS.brandBlue : .primary)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(
                         Capsule()
-                            .fill(onlyGemini4 ? Color.purple : Color.purple.opacity(0.11))
-                            .overlay(Capsule().stroke(Color.purple.opacity(0.32), lineWidth: 1))
+                            .fill(onlyGemini4 ? DS.brandBlue.opacity(0.10) : DS.cardBg)
+                            .overlay(Capsule().stroke(onlyGemini4 ? DS.brandBlue.opacity(0.35) : DS.border, lineWidth: 1))
                     )
                 }
                 .buttonStyle(.plain)
@@ -944,6 +993,29 @@ struct AccountsView: View {
                 .help("只显示已升级 Gemini 4 的账号（可在卡片右键手动标记 G4 / G3.8）")
 
                 let rightControls = HStack(spacing: 8) {
+                    Button(action: {
+                        sinkUsedToday.toggle()
+                        UserDefaults.standard.set(sinkUsedToday, forKey: "agy_sink_used_today")
+                    }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.down.to.line")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("已用沉底")
+                                .font(DS.fontSub)
+                        }
+                        .foregroundColor(sinkUsedToday ? DS.brandBlue : .primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule()
+                                .fill(sinkUsedToday ? DS.brandBlue.opacity(0.10) : DS.cardBg)
+                                .overlay(Capsule().stroke(sinkUsedToday ? DS.brandBlue.opacity(0.35) : DS.border, lineWidth: 1))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("开启后将今日已用/使用中的账号沉底分区，组内仍按序号排列")
+
                     Button(action: {
                         groupByFamily.toggle()
                         UserDefaults.standard.set(groupByFamily, forKey: "agy_group_family")
@@ -1003,7 +1075,7 @@ struct AccountsView: View {
             .padding(.top, 14)
 
             ScrollView {
-                if groupByFamily {
+                if groupByFamily && sections.contains(where: { $0.key != "未分组" }) {
                     VStack(alignment: .leading, spacing: 18) {
                         ForEach(sections, id: \.key) { sec in
                             let loggedCount = sec.items.filter { $0.logged_in }.count
@@ -1045,7 +1117,7 @@ struct AccountsView: View {
                                 .buttonStyle(.plain)
 
                                 if !isCollapsed {
-                                    renderAccounts(sec.items, activeGroupKey: activeGroupKey, topRecId: topRecId)
+                                    renderPartitionedAccounts(sec.items, activeGroupKey: activeGroupKey, topRecId: topRecId)
                                 }
                             }
                         }
@@ -1053,7 +1125,7 @@ struct AccountsView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 24)
                 } else {
-                    renderAccounts(filtered, activeGroupKey: activeGroupKey, topRecId: topRecId)
+                    renderPartitionedAccounts(filtered, activeGroupKey: activeGroupKey, topRecId: topRecId)
                         .padding(.horizontal, 20)
                         .padding(.bottom, 24)
                 }
