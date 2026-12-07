@@ -2,6 +2,7 @@ import Cocoa
 import Combine
 import SwiftUI
 import Carbon
+import UserNotifications
 
 // MARK: - 全局原生快捷键管理器 (Carbon RegisterEventHotKey)
 final class GlobalHotKeyManager {
@@ -534,6 +535,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusPopover = NSPopover()
     private let store = SwitchStore()
     private var cancellables = Set<AnyCancellable>()
+    private var lastCooldownIds: Set<String>? = nil
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ThemeManager.applySavedTheme()
@@ -559,6 +561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateStatusIndicator()
+                self?.checkAndNotifyRecoveredAccounts()
             }
             .store(in: &cancellables)
         updateStatusIndicator()
@@ -688,6 +691,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch menuBarMetric {
         case "minimal":
             button.title = "⚡"
+        case "recovery_5h":
+            let readyCnt = (store.status?.accounts ?? []).filter {
+                !$0.running && $0.logged_in && $0.health != "cooldown" && $0.app_exists && !$0.isFlagged
+            }.count
+            let recTxt = activeAcc.recoveryHeadline.isEmpty ? "满血" : activeAcc.recoveryHeadline
+            button.title = "\(icon) \(activeAcc.shortTitle) · \(recTxt) · 余\(readyCnt)"
         case "duration":
             let dur = activeAcc.sessionDurationMin
             let durTxt = dur >= 60 ? "\(dur / 60)h\(dur % 60)m" : "\(max(1, dur))m"
@@ -705,6 +714,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 !$0.running && $0.logged_in && $0.health != "cooldown" && $0.app_exists && !$0.isFlagged
             }.count
             button.title = "\(icon) \(activeAcc.shortTitle) · 余\(readyCnt)"
+        }
+    }
+
+    private func checkAndNotifyRecoveredAccounts() {
+        guard let accounts = store.status?.accounts else { return }
+        let currentCooldown = Set(accounts.filter { $0.health == "cooldown" }.map { $0.id })
+        guard let previous = lastCooldownIds else {
+            lastCooldownIds = currentCooldown
+            return
+        }
+        let recovered = accounts.filter {
+            previous.contains($0.id) && $0.health != "cooldown" && $0.logged_in && !$0.isFlagged
+        }
+        lastCooldownIds = currentCooldown
+        guard !recovered.isEmpty else { return }
+
+        let names = recovered.prefix(3).map { $0.label }.joined(separator: "、")
+        let suffix = recovered.count > 3 ? " 等 \(recovered.count) 个账号" : ""
+        let content = UNMutableNotificationContent()
+        content.title = "AGY Switch · 账号冷却恢复"
+        content.body = "\(names)\(suffix) 已恢复可用，可随时接力。"
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: "agy-switch-recovery-aggregate", content: content, trigger: nil)
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            center.add(req, withCompletionHandler: nil)
         }
     }
 
@@ -747,6 +783,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let metricSub = NSMenu()
         let metricChoices: [(String, String)] = [
             ("account_ready", "当前账号 + 待轮换数 (默认)"),
+            ("recovery_5h", "5h 恢复倒计时 + 待轮换数"),
             ("duration", "当前账号 + 已跑时长"),
             ("turns", "5h 剩余百分比 / 轮次"),
             ("minimal", "极简图标 (⚡)"),

@@ -1090,9 +1090,13 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertEqual(main_cfg["userSettings"]["orchestratorModel"], "MODEL_PLACEHOLDER_M533")
             self.assertEqual(main_cfg["userSettings"]["orchestratorExecutorModel"], "MODEL_PLACEHOLDER_M527")
             self.assertIs(main_cfg["userSettings"]["useAiCredits"], False)
+            self.assertIs(main_cfg["userSettings"]["contextUsageIndicatorEnabled"], True)
+            self.assertIs(main_cfg["userSettings"]["screenReaderMode"], True)
             flash_cfg = json.loads((multi / "1-suyhghsum" / ".gemini" / "config" / "config.json").read_text(encoding="utf-8"))
             self.assertEqual(flash_cfg["userSettings"]["orchestratorModel"], "MODEL_PLACEHOLDER_M533")
             self.assertNotIn("orchestratorExecutorModel", flash_cfg["userSettings"])
+            self.assertIs(flash_cfg["userSettings"]["contextUsageIndicatorEnabled"], True)
+            self.assertIs(flash_cfg["userSettings"]["screenReaderMode"], True)
             self.assertTrue(main_cfg["plugins"]["agy-switch-cockpit"]["enabled"])
             self.assertFalse(main_cfg["plugins"]["oh-my-antigravity"]["enabled"])
             self.assertIn("last_selected_agent_model: MODEL_PLACEHOLDER_M537", (home / ".gemini" / "antigravity" / "antigravity_state.pbtxt").read_text(encoding="utf-8"))
@@ -1556,7 +1560,7 @@ class TestAgySwitchEngine(unittest.TestCase):
         def fake_urlopen(req, timeout=8.0):
             url = req.full_url if hasattr(req, "full_url") else str(req)
             if "generate_204" in url:
-                raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
+                raise server.urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
             if "ip-api.com" in url:
                 m = mock.MagicMock()
                 m.__enter__.return_value = m
@@ -1608,6 +1612,38 @@ class TestAgySwitchEngine(unittest.TestCase):
             os.environ.pop("AGY_ENABLE_3TB", None)
             with mock.patch("os.listdir", side_effect=AssertionError("should not probe /Volumes")):
                 self.assertIsNone(server.detect_3tb_brain_dir())
+
+    def test_resolve_macos_system_proxy_info_pac_and_http(self):
+        pac_raw = "<dictionary> {\n  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString : http://127.0.0.1:7897/pac\n  ExceptionsList : <array> {\n    0 : localhost\n    1 : 127.0.0.1\n  }\n}\n"
+        res_pac = server.resolve_macos_system_proxy_info(raw_output=pac_raw)
+        self.assertEqual(res_pac["mode"], "pac")
+        self.assertEqual(res_pac["pac_url"], "http://127.0.0.1:7897/pac")
+        self.assertEqual(res_pac["exceptions_count"], 2)
+
+        http_raw = "<dictionary> {\n  HTTPEnable : 1\n  HTTPProxy : 127.0.0.1\n  HTTPPort : 7897\n}\n"
+        res_http = server.resolve_macos_system_proxy_info(raw_output=http_raw)
+        self.assertEqual(res_http["mode"], "http")
+        self.assertEqual(res_http["endpoint"], "http://127.0.0.1:7897")
+
+    def test_check_account_country_guard(self):
+        st = {"account_expected_countries": {"7-tomyi0702": "US"}}
+        self.assertFalse(server.check_account_country_guard(st, "US", "7-tomyi0702")["blocked"])
+        mismatch = server.check_account_country_guard(st, "JP", "7-tomyi0702")
+        self.assertTrue(mismatch["blocked"])
+        self.assertEqual(mismatch["expected_country"], "US")
+        self.assertEqual(mismatch["actual_country"], "JP")
+        self.assertFalse(server.check_account_country_guard(st, "JP", "8-tomyi0701")["blocked"])
+
+    def test_format_statusline_output(self):
+        out = server.format_statusline_output({
+            "running_id": "7-tomyi0702",
+            "accounts": [
+                {"id": "7-tomyi0702", "running": True, "logged_in": True, "health": "ok"},
+                {"id": "8-tomyi0701", "running": False, "logged_in": True, "health": "ok"},
+                {"id": "1-suyhghsum", "running": False, "logged_in": True, "health": "cooldown"},
+            ],
+        })
+        self.assertEqual(out, "AGY: 7-tomyi0702 · 余1")
 
 
 if __name__ == "__main__":

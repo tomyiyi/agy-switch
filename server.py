@@ -3066,7 +3066,7 @@ def unify_shared_assets() -> dict:
 
 
 def sync_orchestrator_model_settings() -> dict:
-    """统一同步全池账号的 .gemini/config/config.json -> userSettings（规划模型=Gemini 4 Neon Medium, 执行模型=Gemini 4 Hydrogen Low）。"""
+    """统一同步全池账号的 .gemini/config/config.json -> userSettings（规划模型=Gemini 4 Neon Medium, 执行模型=Gemini 4 Hydrogen Low, contextUsageIndicatorEnabled=true, screenReaderMode=true）。"""
     flash_only_ids = {"1-suyhghsum", "4-djgarbage77", "6-tomyi0705"}
     roots = [("main", HOME)]
     if MULTI_DIR.exists():
@@ -3112,6 +3112,12 @@ def sync_orchestrator_model_settings() -> dict:
                     changed = True
             if us.get("useAiCredits") is not False:
                 us["useAiCredits"] = False
+                changed = True
+            if us.get("contextUsageIndicatorEnabled") is not True:
+                us["contextUsageIndicatorEnabled"] = True
+                changed = True
+            if us.get("screenReaderMode") is not True:
+                us["screenReaderMode"] = True
                 changed = True
 
             if changed or not cfg_path.exists():
@@ -3192,6 +3198,34 @@ def _classify_ip_type(org: str, hosting=None, proxy=None) -> Tuple[str, str]:
     return ("unknown", "未知")
 
 
+def resolve_macos_system_proxy_info(raw_output: Optional[str] = None) -> dict:
+    """只读解析 macOS 系统代理与 PAC 配置（scutil --proxy），零网络请求。"""
+    text = raw_output
+    if text is None:
+        try:
+            text = subprocess.check_output(["/usr/sbin/scutil", "--proxy"], text=True, stderr=subprocess.DEVNULL, timeout=2.0)
+        except Exception:
+            return {"mode": "unknown", "endpoint": "", "pac_url": "", "exceptions_count": 0}
+
+    def _val(key: str) -> str:
+        m = re.search(rf"^\s*{re.escape(key)}\s*:\s*(.+)$", text, re.MULTILINE)
+        return m.group(1).strip() if m else ""
+
+    exc_count = len(re.findall(r"^\s*\d+\s*:\s*.+$", text, re.MULTILINE))
+    if _val("ProxyAutoConfigEnable") == "1":
+        pac_url = _val("ProxyAutoConfigURLString")
+        return {"mode": "pac", "endpoint": pac_url, "pac_url": pac_url, "exceptions_count": exc_count}
+    if _val("HTTPEnable") == "1":
+        host, port = _val("HTTPProxy"), _val("HTTPPort")
+        ep = f"http://{host}:{port}" if host and port else host
+        return {"mode": "http", "endpoint": ep, "pac_url": "", "exceptions_count": exc_count}
+    if _val("SOCKSEnable") == "1":
+        host, port = _val("SOCKSProxy"), _val("SOCKSPort")
+        ep = f"socks5://{host}:{port}" if host and port else host
+        return {"mode": "socks", "endpoint": ep, "pac_url": "", "exceptions_count": exc_count}
+    return {"mode": "direct", "endpoint": "", "pac_url": "", "exceptions_count": exc_count}
+
+
 def probe_network_quality(save_cache: bool = True) -> dict:
     """
     并发探测当前代理与出口网络质量（3 路并发，单路超时 2s，总耗时通常 < 0.8s）：
@@ -3214,6 +3248,7 @@ def probe_network_quality(save_cache: bool = True) -> dict:
         "google_challenge": False,
         "challenge_reason": "",
         "clean_for_antigravity": False,
+        "system_proxy": resolve_macos_system_proxy_info(),
         "error_message": "",
         "checked_ts": time.time(),
     }
@@ -3825,6 +3860,10 @@ exec "/Applications/Antigravity.app/Contents/MacOS/Antigravity" --user-data-dir=
     if note.strip():
         state.setdefault("notes", {})[acc_id] = note.strip()
         save_state(state)
+    try:
+        sync_orchestrator_model_settings()
+    except Exception:
+        pass
     return {"ok": True, "id": acc_id, "app_path": str(app_bundle)}
 
 
@@ -4628,6 +4667,34 @@ def check_vps_shared_ip_cap(
     return {"blocked": blocked, "exit_ip": ip, "used_accounts": used_sorted, "cap": cap}
 
 
+def check_account_country_guard(state: dict, actual_country: str, target_id: str) -> dict:
+    """账号级预期出口国家门禁：若账号绑定了 expected_country 且实际出口不匹配，则拦截启动。"""
+    countries = state.get("account_expected_countries") or {}
+    expected = str(countries.get(target_id) or "").strip().upper()
+    actual = str(actual_country or "").strip().upper()
+    if len(expected) != 2 or not expected.isalpha() or not actual:
+        return {"blocked": False, "expected_country": expected, "actual_country": actual, "target_id": target_id}
+    return {
+        "blocked": actual != expected,
+        "expected_country": expected,
+        "actual_country": actual,
+        "target_id": target_id,
+    }
+
+
+def format_statusline_output(status_data: dict) -> str:
+    """生成极短单行终端状态（借鉴 CodexBar + ccusage），纯本地只读。"""
+    running_id = str(status_data.get("running_id") or "")
+    accounts = status_data.get("accounts") or []
+    ready_cnt = sum(
+        1 for a in accounts
+        if not a.get("running") and a.get("logged_in") and a.get("health") != "cooldown"
+        and a.get("app_exists", True) and not a.get("is_flagged")
+    )
+    active_lbl = running_id or "idle"
+    return f"AGY: {active_lbl} · 余{ready_cnt}"
+
+
 def detect_exit_ip_collisions(state: dict, window_hours: int = 24) -> dict:
     """检测最近 window_hours 小时内是否有多个账号共用同一出口 IP。"""
     records = state.get("account_exit_ips") or {}
@@ -5016,6 +5083,8 @@ def main():
     parser.add_argument("--cli-auto-paste-delayed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--cli-group-node", nargs=2, metavar=("GROUP", "NODE"), help="为指定家庭组绑定专属 Clash 节点（NODE 为空串则解绑）")
     parser.add_argument("--cli-set-account-node", nargs=2, metavar=("ACC_ID", "NODE"), help="设置或清除账号专属绑定的 Clash 节点")
+    parser.add_argument("--cli-set-country", nargs=2, metavar=("ACC_ID", "COUNTRY"), help="设置或清除账号预期出口国家（2位ISO码，clear清除）")
+    parser.add_argument("--cli-statusline", action="store_true", help="输出极短单行终端状态（纯本地只读）")
     parser.add_argument("--cli-archive-old", nargs="?", const=30, type=int, metavar="DAYS", help="将超过指定天数的旧会话归档到 3TB")
     parser.add_argument("--cli-check-upstream", action="store_true", help="并发检查反重力生态上游仓库最新版本")
     parser.add_argument("--cli-cache-audit", action="store_true", help="扫描全池 Brain/Browser/Electron 缓存体积")
@@ -5157,6 +5226,29 @@ def main():
 
         if args.cli_sync_dock:
             print(json.dumps(sync_dock_antigravity_icon(), ensure_ascii=False))
+            return
+
+        if args.cli_statusline:
+            print(format_statusline_output(build_status()))
+            return
+
+        if args.cli_set_country:
+            acc_id, raw_country = args.cli_set_country
+            c = raw_country.strip().upper()
+            with state_lock(shared=False):
+                st = load_state()
+                mapping = st.setdefault("account_expected_countries", {})
+                if c in ("", "CLEAR", "NONE", "-"):
+                    mapping.pop(acc_id, None)
+                    c_saved = ""
+                else:
+                    if len(c) != 2 or not c.isalpha():
+                        print(json.dumps({"ok": False, "error": f"无效国家码: {raw_country}（需2位字母如 US/JP，或 clear）"}, ensure_ascii=False))
+                        return
+                    mapping[acc_id] = c
+                    c_saved = c
+                save_state(st)
+            print(json.dumps({"ok": True, "account_id": acc_id, "expected_country": c_saved}, ensure_ascii=False))
             return
 
         if args.cli_sync_projects:
@@ -5474,6 +5566,16 @@ def main():
                         "code": "VPS_SHARED_IP_CAP_BLOCKED",
                         "target_id": target["id"],
                         "used_accounts": vps_cap["used_accounts"],
+                    }, ensure_ascii=False))
+                    return
+                country_guard = check_account_country_guard(snap, str(net_status.get("country") or ""), target["id"])
+                if country_guard["blocked"]:
+                    print(json.dumps({
+                        "error": f"账号 {target['id']} 绑定预期出口国家为 {country_guard['expected_country']}，当前节点实际出口为 {country_guard['actual_country']}，已拦截启动，请切换对应国家节点后重试",
+                        "code": "COUNTRY_MISMATCH_BLOCKED",
+                        "target_id": target["id"],
+                        "expected_country": country_guard["expected_country"],
+                        "actual_country": country_guard["actual_country"],
                     }, ensure_ascii=False))
                     return
 
