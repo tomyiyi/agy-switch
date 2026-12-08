@@ -119,6 +119,7 @@ def load_state() -> dict:
         "zh_ui_enabled": False,
         "group_nodes": {},
         "account_nodes": {},
+        "account_expected_countries": {},
         "last_gemini_active_slot": "",
         "workspace_groups": {},
         "sync_agy_cli": True,
@@ -139,6 +140,8 @@ def load_state() -> dict:
                     base["group_nodes"] = loaded["group_nodes"]
                 if isinstance(loaded.get("account_nodes"), dict):
                     base["account_nodes"] = loaded["account_nodes"]
+                if isinstance(loaded.get("account_expected_countries"), dict):
+                    base["account_expected_countries"] = loaded["account_expected_countries"]
                 if isinstance(loaded.get("last_gemini_active_slot"), str):
                     base["last_gemini_active_slot"] = loaded["last_gemini_active_slot"]
                 if isinstance(loaded.get("workspace_groups"), dict):
