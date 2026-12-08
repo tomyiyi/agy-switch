@@ -1557,10 +1557,11 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertFalse(server.check_vps_shared_ip_cap(state, "1.2.3.4", "5-tomyi0703")["blocked"])
 
     def test_probe_network_quality_detects_google_429_challenge(self):
+        import io
         def fake_urlopen(req, timeout=8.0):
             url = req.full_url if hasattr(req, "full_url") else str(req)
             if "generate_204" in url:
-                raise server.urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
+                raise server.urllib.error.HTTPError(url, 429, "Too Many Requests", {}, io.BytesIO(b""))
             if "ip-api.com" in url:
                 m = mock.MagicMock()
                 m.__enter__.return_value = m
@@ -1644,6 +1645,29 @@ class TestAgySwitchEngine(unittest.TestCase):
             ],
         })
         self.assertEqual(out, "AGY: 7-tomyi0702 · 余1")
+
+    def test_cli_statusline_exits_cleanly(self):
+        import subprocess
+        proc = subprocess.run(
+            [sys.executable, str(Path(server.__file__).resolve()), "--cli-statusline"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.strip().startswith("AGY:"), proc.stdout)
+        self.assertNotIn("error", proc.stdout.lower())
+
+    def test_scan_instance_risk_signals_falls_back_to_latest_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            old_log = log_dir / "main.log"
+            old_log.write_text("normal startup\n", encoding="utf-8")
+            old_ts = time.time() - 86400
+            os.utime(old_log, (old_ts, old_ts))
+            res = server.scan_instance_risk_signals("main", window_minutes=30, base_dirs=[log_dir])
+            self.assertEqual(res["scanned_files"], 1)
+            self.assertFalse(res["has_risk"])
 
 
 if __name__ == "__main__":

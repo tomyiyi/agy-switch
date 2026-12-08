@@ -4577,7 +4577,7 @@ VPS_SHARED_IP_ACCOUNT_CAP = 2
 
 def scan_instance_risk_signals(
     instance_id: str,
-    window_minutes: int = 30,
+    window_minutes: int = 180,
     max_files: int = 6,
     tail_bytes: int = 32768,
     base_dirs: Optional[list[Path]] = None,
@@ -4586,13 +4586,22 @@ def scan_instance_risk_signals(
     if base_dirs is not None:
         dirs = list(base_dirs)
     elif instance_id == "main":
-        dirs = [HOME / "Library" / "Logs" / "Antigravity", HOME / ".gemini" / "antigravity" / "daemon"]
+        dirs = [
+            HOME / "Library" / "Logs" / "Antigravity",
+            HOME / ".gemini" / "antigravity" / "daemon",
+            HOME / ".gemini" / "antigravity" / "crashes",
+        ]
     else:
         inst_root = MULTI_DIR / instance_id
-        dirs = [inst_root / "Library" / "Logs" / "Antigravity", inst_root / ".gemini" / "antigravity" / "daemon"]
+        dirs = [
+            inst_root / "Library" / "Logs" / "Antigravity",
+            inst_root / ".gemini" / "antigravity" / "daemon",
+            inst_root / ".gemini" / "antigravity" / "crashes",
+        ]
 
     cutoff = time.time() - max(1, window_minutes) * 60
     candidates = []
+    all_logs = []
     for d in dirs:
         if not d.exists() or not d.is_dir():
             continue
@@ -4604,10 +4613,15 @@ def scan_instance_risk_signals(
                     st = p.stat()
                 except OSError:
                     continue
+                all_logs.append((st.st_mtime, p))
                 if st.st_mtime >= cutoff:
                     candidates.append((st.st_mtime, p))
         except OSError:
             continue
+
+    if not candidates and all_logs:
+        all_logs.sort(key=lambda x: x[0], reverse=True)
+        candidates = all_logs[:2]
 
     candidates.sort(key=lambda x: x[0], reverse=True)
     signals = []
@@ -4963,7 +4977,7 @@ def run_doctor(state: dict) -> dict:
             checks.append({
                 "name": "本地日志风控雷达",
                 "status": "ok",
-                "detail": f"已扫描当前实例近 30 分钟本地日志 ({radar['scanned_files']} 个文件)，未发现 Google 风控或鉴权异常信号",
+                "detail": f"已扫描当前实例本地日志 ({radar['scanned_files']} 个文件)，未发现 Google 风控或鉴权异常信号",
             })
 
     return {
@@ -5229,7 +5243,9 @@ def main():
             return
 
         if args.cli_statusline:
-            print(format_statusline_output(build_status()))
+            st_sl = _read_state_snapshot()
+            accs_sl, _, run_sl, _ = list_accounts(st_sl)
+            print(format_statusline_output({"running_id": run_sl, "accounts": accs_sl}))
             return
 
         if args.cli_set_country:
