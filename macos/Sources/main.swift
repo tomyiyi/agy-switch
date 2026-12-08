@@ -562,6 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .sink { [weak self] _ in
                 self?.updateStatusIndicator()
                 self?.checkAndNotifyRecoveredAccounts()
+                self?.checkAndNotifyLongSession()
             }
             .store(in: &cancellables)
         updateStatusIndicator()
@@ -714,6 +715,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 !$0.running && $0.logged_in && $0.health != "cooldown" && $0.app_exists && !$0.isFlagged
             }.count
             button.title = "\(icon) \(activeAcc.shortTitle) · 余\(readyCnt)"
+        }
+    }
+
+    private var lastLongSessionAlertKey: String = ""
+
+    private func checkAndNotifyLongSession() {
+        guard let g = store.status?.long_session_guard, g.should_warn else { return }
+        let bucket = g.turns / 5
+        let alertKey = "\(g.conv_id):\(bucket)"
+        guard alertKey != lastLongSessionAlertKey else { return }
+        lastLongSessionAlertKey = alertKey
+
+        let content = UNMutableNotificationContent()
+        content.title = "AGY Switch · 长对话提醒"
+        content.body = "当前对话（\(g.reason)），已自动备好 HANDOFF_AUTO.md，建议输入 /compact 或新开会话说「继续」。"
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: "agy-switch-long-session", content: content, trigger: nil)
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            center.add(req, withCompletionHandler: nil)
         }
     }
 

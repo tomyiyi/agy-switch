@@ -1669,6 +1669,24 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertEqual(res["scanned_files"], 1)
             self.assertFalse(res["has_risk"])
 
+    def test_check_long_session_guard_triggers_and_generates_handoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            tr = ws / "transcript.jsonl"
+            tr.write_text('{"type":"USER_INPUT"}\n', encoding="utf-8")
+            sessions = [{"account_id": "8-tomyi0701", "path": str(tr)}]
+            with mock.patch.object(
+                server,
+                "_parse_transcript_usage",
+                return_value={"turns": 16, "latest_context_tokens": 160000, "conv_id": "conv-123"},
+            ):
+                with mock.patch.object(server, "generate_handoff") as m_hf:
+                    res = server.check_long_session_guard("8-tomyi0701", str(ws), sessions)
+            self.assertTrue(res["should_warn"])
+            self.assertTrue(res["handoff_refreshed"])
+            self.assertEqual(res["conv_id"], "conv-123")
+            m_hf.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -263,6 +263,15 @@ struct BlockedSwitchAlert: Identifiable {
     let cancelTitle: String
 }
 
+struct LongSessionGuard: Decodable {
+    let should_warn: Bool
+    let conv_id: String
+    let turns: Int
+    let context_tokens: Int
+    let handoff_refreshed: Bool
+    let reason: String
+}
+
 struct StatusPayload: Decodable {
     let version: String?
     let relay_prompt: String?
@@ -291,6 +300,7 @@ struct StatusPayload: Decodable {
     let tb3_mount: String?
     let network: NetworkStatusInfo?
     let clash: ClashStatusInfo?
+    let long_session_guard: LongSessionGuard?
 }
 
 struct WorkspaceGitRepoInfo: Decodable, Identifiable {

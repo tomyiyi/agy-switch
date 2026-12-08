@@ -4712,6 +4712,74 @@ def format_statusline_output(status_data: dict) -> str:
     return f"AGY: {active_lbl} · 余{ready_cnt}"
 
 
+def check_long_session_guard(
+    running_id: str,
+    workspace: str,
+    sessions: list,
+    context_limit: int = 150000,
+    turn_limit: int = 15,
+    auto_handoff: bool = True,
+) -> dict:
+    """检查当前运行实例最近会话是否超过 150k token 或 15 轮，必要时自动刷新 HANDOFF_AUTO.md。"""
+    empty = {
+        "should_warn": False,
+        "conv_id": "",
+        "turns": 0,
+        "context_tokens": 0,
+        "handoff_refreshed": False,
+        "reason": "",
+    }
+    if not running_id or not sessions:
+        return empty
+    now = time.time()
+    target_tr = ""
+    for s in sessions:
+        if s.get("account_id") != running_id:
+            continue
+        p = str(s.get("path") or "")
+        if not p or not os.path.isfile(p):
+            continue
+        try:
+            if (now - os.path.getmtime(p)) <= 1800:
+                target_tr = p
+                break
+        except OSError:
+            continue
+    if not target_tr:
+        return empty
+    try:
+        usage = _parse_transcript_usage(target_tr)
+    except Exception:
+        return empty
+    turns = int(usage.get("turns") or 0)
+    ctx = int(usage.get("latest_context_tokens") or 0)
+    conv_id = str(usage.get("conv_id") or "")
+    reasons = []
+    if ctx >= context_limit:
+        reasons.append(f"上下文约 {ctx // 1000}k")
+    if turns >= turn_limit:
+        reasons.append(f"已聊 {turns} 轮")
+    should_warn = bool(reasons)
+    refreshed = False
+    if should_warn and auto_handoff and workspace:
+        hf_path = Path(workspace) / "HANDOFF_AUTO.md"
+        try:
+            need_refresh = (not hf_path.exists()) or ((now - hf_path.stat().st_mtime) > 300)
+            if need_refresh:
+                generate_handoff(workspace, transcript_path=target_tr)
+                refreshed = True
+        except Exception:
+            pass
+    return {
+        "should_warn": should_warn,
+        "conv_id": conv_id,
+        "turns": turns,
+        "context_tokens": ctx,
+        "handoff_refreshed": refreshed,
+        "reason": "、".join(reasons),
+    }
+
+
 def detect_exit_ip_collisions(state: dict, window_hours: int = 24) -> dict:
     """检测最近 window_hours 小时内是否有多个账号共用同一出口 IP。"""
     records = state.get("account_exit_ips") or {}
@@ -5463,6 +5531,7 @@ def main():
                 "tb3_mount": str(tb3_dir or ""),
                 "network": cached_net,
                 "clash": get_clash_status(),
+                "long_session_guard": check_long_session_guard(running_id, ws, sessions),
             }, ensure_ascii=False))
             return
 
