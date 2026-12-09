@@ -1,6 +1,24 @@
 import Cocoa
 import SwiftUI
 
+private final class LockedDataBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = Data()
+
+    func set(_ data: Data) {
+        lock.lock()
+        storage = data
+        lock.unlock()
+    }
+
+    func get() -> Data {
+        lock.lock()
+        let copy = storage
+        lock.unlock()
+        return copy
+    }
+}
+
 final class SwitchStore: ObservableObject {
     @Published var status: StatusPayload?
     @Published var geminiStatus: GeminiStatusPayload?
@@ -76,6 +94,10 @@ final class SwitchStore: ObservableObject {
         }
     }
 
+    deinit {
+        pollTimer?.invalidate()
+    }
+
     func setLowQuotaThreshold(_ val: Int) {
         let clamped = max(5, min(50, val))
         lowQuotaThreshold = clamped
@@ -96,6 +118,24 @@ final class SwitchStore: ObservableObject {
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         proc.arguments = ["-e", "display notification \"\(safeMsg)\" with title \"\(safeTitle)\""]
         try? proc.run()
+    }
+
+    private func appendCLIDiagnosticLog(_ message: String) {
+        let dir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".agy-switch")
+        let logURL = dir.appendingPathComponent("ui_cli_errors.log")
+        let fmt = ISO8601DateFormatter()
+        let line = "[\(fmt.string(from: Date()))] \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: logURL.path) {
+            if let fh = try? FileHandle(forWritingTo: logURL) {
+                defer { try? fh.close() }
+                _ = try? fh.seekToEnd()
+                try? fh.write(contentsOf: data)
+            }
+        } else {
+            try? data.write(to: logURL, options: .atomic)
+        }
     }
 
     private func checkLowQuotaNotification(_ decoded: StatusPayload) {
@@ -160,7 +200,7 @@ final class SwitchStore: ObservableObject {
                 UserDefaults.standard.set(nowTs, forKey: "agy_last_auto_archive_ts")
                 netQueue.async { [weak self] in
                     guard let self = self else { return }
-                    let res = self.runCLISync(["--cli-archive-old", "30"])
+                    let res = self.runCLISync(["--cli-archive-old", "30"], timeoutSec: 25.0)
                     if res.exitCode == 0,
                        let data = res.data,
                        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -181,7 +221,7 @@ final class SwitchStore: ObservableObject {
             UserDefaults.standard.set(nowTs, forKey: "agy_last_auto_upstream_ts")
             netQueue.async { [weak self] in
                 guard let self = self else { return }
-                let res = self.runCLISync(["--cli-check-upstream"])
+                let res = self.runCLISync(["--cli-check-upstream"], timeoutSec: 20.0)
                 guard res.exitCode == 0,
                       let data = res.data,
                       let decodedUp = try? JSONDecoder().decode(UpstreamPayload.self, from: data) else {
@@ -225,7 +265,8 @@ final class SwitchStore: ObservableObject {
         }
     }
 
-    private func runCLISync(_ args: [String]) -> (data: Data?, exitCode: Int32) {
+    /// 带超时熔断与 stderr 诊断捕获的子进程调用，彻底防止 cliQueue 永久死锁
+    private func runCLISync(_ args: [String], timeoutSec: TimeInterval = 15.0) -> (data: Data?, exitCode: Int32) {
         let proc = Process()
         let py = pythonPath
         if py == "/usr/bin/env" {
@@ -235,30 +276,85 @@ final class SwitchStore: ObservableObject {
             proc.executableURL = URL(fileURLWithPath: py)
             proc.arguments = [scriptPath] + args
         }
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        proc.standardOutput = stdoutPipe
+        proc.standardError = stderrPipe
+
+        let outBox = LockedDataBuffer()
+        let errBox = LockedDataBuffer()
+        let ioGroup = DispatchGroup()
+        let exitSem = DispatchSemaphore(value: 0)
+
+        proc.terminationHandler = { _ in
+            exitSem.signal()
+        }
+
         do {
             try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            return (data, proc.terminationStatus)
         } catch {
+            appendCLIDiagnosticLog("launch failed args=\(args.joined(separator: " ")) err=\(error.localizedDescription)")
             return (nil, -1)
         }
+
+        ioGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outBox.set(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
+            ioGroup.leave()
+        }
+
+        ioGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errBox.set(stderrPipe.fileHandleForReading.readDataToEndOfFile())
+            ioGroup.leave()
+        }
+
+        let waitResult = exitSem.wait(timeout: .now() + max(2.0, timeoutSec))
+        if waitResult == .timedOut {
+            if proc.isRunning {
+                proc.terminate()
+            }
+            _ = exitSem.wait(timeout: .now() + 1.0)
+            let errTail = String(data: errBox.get().suffix(400), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let msg = "CLI timeout (\(Int(timeoutSec))s) args=\(args.joined(separator: " ")) stderr=\(errTail)"
+            NSLog("[AGY Switch] %@", msg)
+            appendCLIDiagnosticLog(msg)
+            return (nil, -15)
+        }
+
+        _ = ioGroup.wait(timeout: .now() + 2.0)
+        let data = outBox.get()
+        let status = proc.terminationStatus
+        if status != 0 {
+            let errTail = String(data: errBox.get().suffix(400), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !errTail.isEmpty {
+                let msg = "CLI exit=\(status) args=\(args.joined(separator: " ")) stderr=\(errTail)"
+                NSLog("[AGY Switch] %@", msg)
+                appendCLIDiagnosticLog(msg)
+            }
+        }
+        return (data, status)
     }
 
     /// 统一校验退出码与 JSON {"error": ...}，杜绝写操作静默吞错假报成功
-    private func runMutation(_ args: [String], successToast: String, onSuccess: (([String: Any]) -> Void)? = nil) {
+    private func runMutation(
+        _ args: [String],
+        successToast: String,
+        timeoutSec: TimeInterval = 15.0,
+        onSuccess: (([String: Any]) -> Void)? = nil
+    ) {
         cliQueue.async { [weak self] in
             guard let self = self else { return }
-            let res = self.runCLISync(args)
+            let res = self.runCLISync(args, timeoutSec: timeoutSec)
             guard res.exitCode == 0,
                   let data = res.data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 DispatchQueue.main.async {
                     self.isBusy = false
-                    self.showToast("操作失败：后端执行异常 (code \(res.exitCode))", kind: .error)
+                    let reason = res.exitCode == -15 ? "操作超时已自动熔断，请重试" : "后端执行异常 (code \(res.exitCode))"
+                    self.showToast("操作失败：\(reason)", kind: .error)
                 }
                 return
             }
@@ -271,7 +367,9 @@ final class SwitchStore: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.isBusy = false
-                self.showToast(successToast, kind: .success)
+                if !successToast.isEmpty {
+                    self.showToast(successToast, kind: .success)
+                }
                 onSuccess?(obj)
                 self.refresh()
             }
@@ -297,11 +395,11 @@ final class SwitchStore: ObservableObject {
     func runDoctor() {
         cliQueue.async { [weak self] in
             guard let self = self else { return }
-            let res = self.runCLISync(["--cli-doctor"])
+            let res = self.runCLISync(["--cli-doctor"], timeoutSec: 25.0)
             guard res.exitCode == 0,
                   let data = res.data,
                   let decoded = try? JSONDecoder().decode(DoctorPayload.self, from: data) else {
-                DispatchQueue.main.async { self.showToast("体检读取失败") }
+                DispatchQueue.main.async { self.showToast("体检读取失败", kind: .error) }
                 return
             }
             DispatchQueue.main.async { self.doctor = decoded }
@@ -312,14 +410,14 @@ final class SwitchStore: ObservableObject {
         DispatchQueue.main.async { self.isBusy = true }
         cliQueue.async { [weak self] in
             guard let self = self else { return }
-            let res = self.runCLISync(["--cli-sync-assets"])
+            let res = self.runCLISync(["--cli-sync-assets"], timeoutSec: 20.0)
             guard res.exitCode == 0,
                   let data = res.data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   obj["error"] == nil else {
                 DispatchQueue.main.async {
                     self.isBusy = false
-                    self.showToast("对齐失败，请检查目录权限")
+                    self.showToast("对齐失败，请检查目录权限", kind: .error)
                 }
                 return
             }
@@ -328,7 +426,7 @@ final class SwitchStore: ObservableObject {
             let ic = obj["instances_synced"] as? Int ?? 0
             DispatchQueue.main.async {
                 self.isBusy = false
-                self.showToast("已全池打通：\(ic) 个隔离号共享 \(sc) 个 Skills 与 \(pc) 个插件")
+                self.showToast("已全池打通：\(ic) 个隔离号共享 \(sc) 个 Skills 与 \(pc) 个插件", kind: .success)
                 self.runDoctor()
                 self.refresh()
             }
@@ -339,12 +437,13 @@ final class SwitchStore: ObservableObject {
         DispatchQueue.main.async { self.isRefreshing = true }
         cliQueue.async { [weak self] in
             guard let self = self else { return }
-            let res = self.runCLISync(["--cli-status"])
+            let res = self.runCLISync(["--cli-status"], timeoutSec: 15.0)
             guard res.exitCode == 0, let data = res.data else {
                 DispatchQueue.main.async {
                     self.isRefreshing = false
-                    self.lastDecodeError = "后端引擎退出异常 (exit \(res.exitCode))，请检查 /usr/bin/python3 或运行体检"
-                    if showFeedback { self.showToast("刷新失败：后端退出码 \(res.exitCode)", kind: .error) }
+                    let detail = res.exitCode == -15 ? "状态读取超时已熔断" : "后端引擎退出异常 (exit \(res.exitCode))"
+                    self.lastDecodeError = "\(detail)，请检查 ~/.agy-switch/ui_cli_errors.log 或运行体检"
+                    if showFeedback { self.showToast("刷新失败：\(detail)", kind: .error) }
                 }
                 return
             }
@@ -397,7 +496,7 @@ final class SwitchStore: ObservableObject {
         DispatchQueue.main.async { self.isProbingNetwork = true }
         netQueue.async { [weak self] in
             guard let self = self else { return }
-            let res = self.runCLISync(["--cli-network"])
+            let res = self.runCLISync(["--cli-network"], timeoutSec: 18.0)
             guard res.exitCode == 0,
                   let data = res.data,
                   let decoded = try? JSONDecoder().decode(NetworkStatusInfo.self, from: data) else {
@@ -429,7 +528,7 @@ final class SwitchStore: ObservableObject {
         DispatchQueue.main.async { self.isSwitchingClash = true }
         netQueue.async { [weak self] in
             guard let self = self else { return }
-            let res = self.runCLISync(["--cli-clash-switch", group, node])
+            let res = self.runCLISync(["--cli-clash-switch", group, node], timeoutSec: 18.0)
             self.handleClashActionResult(res, fallbackPrefix: "切节点")
         }
     }
@@ -438,7 +537,7 @@ final class SwitchStore: ObservableObject {
         DispatchQueue.main.async { self.isSwitchingClash = true }
         netQueue.async { [weak self] in
             guard let self = self else { return }
-            let res = self.runCLISync(["--cli-clash-auto", group])
+            let res = self.runCLISync(["--cli-clash-auto", group], timeoutSec: 20.0)
             self.handleClashActionResult(res, fallbackPrefix: "自动优选")
         }
     }
@@ -513,7 +612,7 @@ final class SwitchStore: ObservableObject {
         DispatchQueue.main.async { self.isAuditingCache = true }
         netQueue.async { [weak self] in
             guard let self = self else { return }
-            let res = self.runCLISync(["--cli-cache-audit"])
+            let res = self.runCLISync(["--cli-cache-audit"], timeoutSec: 25.0)
             DispatchQueue.main.async {
                 self.isAuditingCache = false
                 if res.exitCode == 0,
@@ -531,7 +630,7 @@ final class SwitchStore: ObservableObject {
     }
 
     func cleanSafeCaches() {
-        runMutation(["--cli-cache-clean"], successToast: "已完成安全缓存清理") { [weak self] obj in
+        runMutation(["--cli-cache-clean"], successToast: "", timeoutSec: 25.0) { [weak self] obj in
             let mb = obj["freed_mb"] as? Double ?? 0.0
             self?.showToast("已安全释放 \(String(format: "%.1f", mb)) MB 可再生缓存", kind: .success)
             self?.auditCache(showFeedback: false)
@@ -539,7 +638,7 @@ final class SwitchStore: ObservableObject {
     }
 
     func archiveOldSessions(days: Int = 30) {
-        runMutation(["--cli-archive-old", "\(days)"], successToast: "已完成 \(days) 天前旧会话归档") { [weak self] obj in
+        runMutation(["--cli-archive-old", "\(days)"], successToast: "", timeoutSec: 25.0) { [weak self] obj in
             let cnt = obj["moved_count"] as? Int ?? 0
             let mb = obj["freed_mb"] as? Double ?? 0.0
             self?.showToast("已归档 \(cnt) 个旧会话到 3TB（释放 \(String(format: "%.1f", mb)) MB）", kind: .success)
@@ -550,7 +649,7 @@ final class SwitchStore: ObservableObject {
         DispatchQueue.main.async { self.isCheckingUpstream = true }
         netQueue.async { [weak self] in
             guard let self = self else { return }
-            let res = self.runCLISync(["--cli-check-upstream"])
+            let res = self.runCLISync(["--cli-check-upstream"], timeoutSec: 20.0)
             DispatchQueue.main.async {
                 self.isCheckingUpstream = false
                 if res.exitCode == 0,
@@ -568,7 +667,7 @@ final class SwitchStore: ObservableObject {
     func applyZhUINow() {
         cliQueue.async { [weak self] in
             guard let self = self else { return }
-            let res = self.runCLISync(["--cli-zh-ui", "apply"])
+            let res = self.runCLISync(["--cli-zh-ui", "apply"], timeoutSec: 15.0)
             DispatchQueue.main.async {
                 if res.exitCode == 0,
                    let data = res.data,
@@ -631,14 +730,15 @@ final class SwitchStore: ObservableObject {
             guard let self = self else { return }
             var args = ["--cli-switch", targetId]
             if force { args.append("--force") }
-            let res = self.runCLISync(args)
+            let res = self.runCLISync(args, timeoutSec: 35.0)
             guard res.exitCode == 0,
                   let data = res.data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 DispatchQueue.main.async {
                     self.isBusy = false
-                    self.showToast("切换失败：后端异常退出")
-                    self.sendSafeNotification(message: "切换失败：后端异常退出", title: "AGY Switch")
+                    let msg = res.exitCode == -15 ? "切换超时已熔断，请检查进程状态" : "切换失败：后端异常退出"
+                    self.showToast(msg, kind: .error)
+                    self.sendSafeNotification(message: msg, title: "AGY Switch")
                 }
                 return
             }
@@ -647,7 +747,7 @@ final class SwitchStore: ObservableObject {
                 let blockedTarget = (obj["target_id"] as? String) ?? targetId
                 DispatchQueue.main.async {
                     self.isBusy = false
-                    self.showToast("切换未执行：\(err)")
+                    self.showToast("切换未执行：\(err)", kind: .warning)
                     self.sendSafeNotification(message: err, title: "AGY Switch · 启动已拦截")
                     if code == "NETWORK_BLOCKED" || code == "ACTIVE_TURN_BLOCKED" || code == "SWITCH_VELOCITY_BLOCKED" || code == "VPS_SHARED_IP_CAP_BLOCKED" {
                         if code == "NETWORK_BLOCKED" {
@@ -690,7 +790,7 @@ final class SwitchStore: ObservableObject {
             let switchedLabel = (obj["switched_to"] as? String) ?? targetId
             DispatchQueue.main.async {
                 self.isBusy = false
-                self.showToast("已切至 \(switchedLabel) · 新窗口直接 Cmd+V 继续")
+                self.showToast("已切至 \(switchedLabel) · 新窗口直接 Cmd+V 继续", kind: .success)
                 self.refresh()
             }
         }
@@ -764,11 +864,11 @@ final class SwitchStore: ObservableObject {
         return s.accounts.filter { $0.logged_in && !$0.running && $0.health != "cooldown" && $0.app_exists && !$0.isFlagged }
     }
 
-    // MARK: - Gemini App 独立多账号管理
+    // MARK: - Gemini App 原生槽位管理
     func refreshGemini(showFeedback: Bool = false) {
         cliQueue.async { [weak self] in
             guard let self = self else { return }
-            let res = self.runCLISync(["--cli-gemini-status"])
+            let res = self.runCLISync(["--cli-gemini-status"], timeoutSec: 15.0)
             guard res.exitCode == 0,
                   let data = res.data,
                   let decoded = try? JSONDecoder().decode(GeminiStatusPayload.self, from: data) else {
@@ -789,7 +889,7 @@ final class SwitchStore: ObservableObject {
 
     func addGeminiAccount(id: String, note: String, launchNow: Bool) {
         DispatchQueue.main.async { self.isBusy = true }
-        runMutation(["--cli-gemini-add", id, note], successToast: "已创建 Gemini App 隔离账号 \(id)") { [weak self] _ in
+        runMutation(["--cli-gemini-add", id, note], successToast: "已创建 Gemini App 账号 \(id)") { [weak self] _ in
             self?.refreshGemini(showFeedback: false)
             if launchNow { self?.switchGeminiTo(id) }
         }
@@ -799,9 +899,9 @@ final class SwitchStore: ObservableObject {
         guard !isBusy else { return }
         DispatchQueue.main.async {
             self.isBusy = true
-            self.showToast("正在切换 Gemini App 至 \(targetId)...")
+            self.showToast("正在唤醒 Gemini App...")
         }
-        runMutation(["--cli-gemini-switch", targetId], successToast: "已切换 Gemini App 至 \(targetId) · 交接单已更新并复制续接词") { [weak self] _ in
+        runMutation(["--cli-gemini-switch", targetId], successToast: "已打开 Gemini App · 交接单已更新并复制续接词") { [weak self] _ in
             self?.refreshGemini(showFeedback: false)
         }
     }
@@ -817,7 +917,22 @@ final class SwitchStore: ObservableObject {
     func syncGeminiAssets() {
         guard !isBusy else { return }
         DispatchQueue.main.async { self.isBusy = true }
-        runMutation(["--cli-gemini-sync"], successToast: "已同步精选 Skills、工作区书签与 MCP 配置至 Gemini App") { [weak self] _ in
+        runMutation(["--cli-gemini-sync"], successToast: "", timeoutSec: 20.0) { [weak self] obj in
+            let skillsLinked = obj["skills_linked"] as? Int ?? 0
+            let bookmarksTotal = obj["bookmarks_total"] as? Int ?? 0
+            let syncedSlots = obj["bookmarks_synced_slots"] as? [String] ?? []
+            let mcpSynced = obj["mcp_synced"] as? Int ?? 0
+            var parts: [String] = []
+            parts.append("Skills +\(skillsLinked)")
+            if bookmarksTotal > 0 {
+                parts.append(syncedSlots.isEmpty ? "书签 \(bookmarksTotal) 目录" : "书签 \(bookmarksTotal) 目录（同步 \(syncedSlots.count) 槽）")
+            }
+            if mcpSynced > 0 {
+                parts.append("MCP 更新 \(mcpSynced)")
+            } else {
+                parts.append("MCP 已对齐")
+            }
+            self?.showToast("Gemini 资产同步完成：\(parts.joined(separator: " · "))", kind: .success)
             self?.refreshGemini(showFeedback: false)
         }
     }
@@ -855,7 +970,7 @@ final class SwitchStore: ObservableObject {
             if !targetAccount.isEmpty {
                 args.append(contentsOf: ["--account", targetAccount])
             }
-            let res = self.runCLISync(args)
+            let res = self.runCLISync(args, timeoutSec: 25.0)
             guard res.exitCode == 0,
                   let data = res.data,
                   let decoded = try? JSONDecoder().decode(AnalyticsPayload.self, from: data) else {
@@ -896,7 +1011,7 @@ final class SwitchStore: ObservableObject {
             if !targetAccount.isEmpty {
                 args.append(contentsOf: ["--account", targetAccount])
             }
-            let res = self.runCLISync(args)
+            let res = self.runCLISync(args, timeoutSec: 20.0)
             guard res.exitCode == 0,
                   let data = res.data,
                   let decoded = try? JSONDecoder().decode(SearchPayload.self, from: data) else {
