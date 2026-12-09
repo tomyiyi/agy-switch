@@ -1,49 +1,36 @@
 import Cocoa
 import SwiftUI
 
-// MARK: - Linear × OrbStack 双态精密中性色板（90% 中性 + 10% 焦点）
+// MARK: - 向后兼容桥接层（底色/卡片/边框/文本色统一指向 Theme，零破坏既有视图）
 enum DS {
-    static let canvasBg = Color(NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(calibratedRed: 0.067, green: 0.071, blue: 0.082, alpha: 1) // #111215
-            : NSColor(calibratedRed: 0.961, green: 0.965, blue: 0.973, alpha: 1) // #F5F6F8
-    })
-    static let cardBg = Color(NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(calibratedRed: 0.094, green: 0.102, blue: 0.122, alpha: 1) // #181A1F
-            : NSColor.white
-    })
-    static let insetBg = Color(NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(calibratedRed: 0.118, green: 0.125, blue: 0.149, alpha: 1) // #1E2026
-            : NSColor(calibratedRed: 0.945, green: 0.950, blue: 0.962, alpha: 1)
-    })
-    static let border = Color(NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.085)
-            : NSColor.black.withAlphaComponent(0.075)
-    })
-    static let brandBlue = Color(red: 0.184, green: 0.435, blue: 0.929)   // #2F6FED
-    static let brandGreen = Color(red: 0.086, green: 0.639, blue: 0.290)  // #16A34A
-    static let brandOrange = Color(red: 0.961, green: 0.620, blue: 0.043) // #F59E0B
-    static let brandRed = Color(red: 0.937, green: 0.267, blue: 0.267)    // #EF4444
+    static let canvasBg = Theme.canvasBg
+    static let cardBg = Theme.cardBg
+    static let insetBg = Theme.subtleBg
+    static let border = Theme.border
+    static let textPrimary = Theme.textPrimary
+    static let textSecondary = Theme.textSecondary
+
+    static let brandBlue = Theme.accent
+    static let brandGreen = Theme.statusOk
+    static let brandOrange = Theme.statusWarn
+    static let brandRed = Theme.statusErr
     static let brandPurple = Color(red: 0.545, green: 0.361, blue: 0.965) // #8B5CF6
     static let brandTeal = Color(red: 0.055, green: 0.647, blue: 0.690)
     static let brandPink = Color(red: 0.86, green: 0.30, blue: 0.56)
 
     // 统一响应式布局规范（缩放/并屏/全屏一致）
-    static let pagePadding: CGFloat = 20
-    static let sectionSpacing: CGFloat = 16
-    static let cardRadius: CGFloat = 14
-    static let gridSpacing: CGFloat = 12
+    static let pagePadding: CGFloat = Theme.cardPadding
+    static let sectionSpacing: CGFloat = Theme.sectionGap
+    static let cardRadius: CGFloat = Theme.cardRadius
+    static let gridSpacing: CGFloat = Theme.gridGap
     static let cardGridColumns: [GridItem] = [GridItem(.adaptive(minimum: 260, maximum: 360), spacing: 12)]
     static let compactGridColumns: [GridItem] = [GridItem(.adaptive(minimum: 190, maximum: 250), spacing: 10)]
 
-    // 统一 3 档字号规范（消除碎片化小数点字号）
-    static let fontTitle = Font.system(size: 13, weight: .semibold)
+    // 统一字号规范
+    static let fontTitle = Theme.cardTitleFont
     static let fontBody = Font.system(size: 13, weight: .medium)
     static let fontSub = Font.system(size: 12, weight: .medium)
-    static let fontCaption = Font.system(size: 11, weight: .regular)
+    static let fontCaption = Theme.metaFont
 }
 
 // MARK: - 外观主题持久化与启动同步
@@ -90,7 +77,7 @@ struct FamilyVisual {
         case "D": return DS.brandGreen
         case "E": return DS.brandTeal
         case "F": return DS.brandPink
-        default: return .secondary
+        default: return Theme.textSecondary
         }
     }
 
@@ -116,7 +103,7 @@ struct FamilyVisual {
             isSolo: false,
             isFlagged: acc.isFlagged,
             cleanNote: acc.displayCleanNote,
-            tint: .secondary
+            tint: Theme.textSecondary
         )
     }
 
@@ -140,13 +127,13 @@ struct FamilyVisual {
 // MARK: - 通用胶囊按钮样式
 struct PrimaryPillButtonStyle: ButtonStyle {
     var compact: Bool = false
-    var tint: Color = DS.brandBlue
+    var tint: Color = Theme.accent
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(compact ? .system(size: 11.5, weight: .semibold) : .system(size: 13, weight: .semibold))
-            .foregroundColor(.white)
+            .foregroundStyle(.white)
             .padding(.horizontal, compact ? 11 : 16)
             .padding(.vertical, compact ? 5 : 8)
             .background(
@@ -160,13 +147,13 @@ struct SubtlePillButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12, weight: .medium))
-            .foregroundColor(.primary)
+            .foregroundStyle(Theme.textPrimary)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(
                 Capsule()
-                    .fill(DS.cardBg.opacity(configuration.isPressed ? 0.72 : 1.0))
-                    .overlay(Capsule().stroke(DS.border, lineWidth: 1))
+                    .fill(Theme.cardBg.opacity(configuration.isPressed ? 0.72 : 1.0))
+                    .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
             )
     }
 }
