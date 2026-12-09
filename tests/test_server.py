@@ -1687,6 +1687,54 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertEqual(res["conv_id"], "conv-123")
             m_hf.assert_called_once()
 
+    def test_load_cockpit_quota_cache_prefers_newer_sqlite_observations(self):
+        import hashlib
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            auth_dir = home / ".cockpit_tools" / "cache" / "quota_api_v1_desktop" / "authorized"
+            auth_dir.mkdir(parents=True)
+            pro_email = "pro_user@example.com"
+            free_email = "free_user@example.com"
+            (auth_dir / "old.json").write_text(
+                json.dumps({
+                    "email": pro_email,
+                    "updatedAt": 1700000000000,
+                    "payload": {"models": {"gemini-4-neon-high": {"quotaInfo": {"remainingFraction": 0.12}}}},
+                }),
+                encoding="utf-8",
+            )
+            db_path = home / ".cockpit_tools" / "platform-quota-history-v1.sqlite"
+            conn = sqlite3.connect(str(db_path))
+            conn.execute(
+                "CREATE TABLE quota_observations ("
+                "platform TEXT NOT NULL, account_id TEXT NOT NULL, account_created_at INTEGER NOT NULL, "
+                "metric TEXT NOT NULL, label TEXT NOT NULL, observed_at INTEGER NOT NULL, "
+                "remaining INTEGER NOT NULL, reset_at INTEGER)"
+            )
+            pro_aid = f"antigravity_{hashlib.md5(pro_email.encode('utf-8')).hexdigest()}"
+            free_aid = f"antigravity_{hashlib.md5(free_email.encode('utf-8')).hexdigest()}"
+            new_ts = int(time.time() * 1000)
+            reset_ts = int((time.time() + 3600) * 1000)
+            conn.executemany(
+                "INSERT INTO quota_observations VALUES (?, ?, 0, ?, ?, ?, ?, ?)",
+                [
+                    ("antigravity", pro_aid, "gemini-4-neon-high", "G4 Neon", new_ts, 87, reset_ts),
+                    ("antigravity", pro_aid, "claude-sonnet-5-5-high", "Claude", new_ts, 100, reset_ts),
+                    ("antigravity", free_aid, "gemini-4-hydrogen-high", "G4 Flash", new_ts, 100, reset_ts),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            with mock.patch.object(server, "HOME", home):
+                res = server._load_cockpit_quota_cache(known_emails=[pro_email, free_email])
+            self.assertEqual(res[pro_email]["g4_neon_pct"], 87)
+            self.assertEqual(res[pro_email]["claude_pct"], 100)
+            self.assertEqual(res[free_email]["g4_flash_pct"], 100)
+            self.assertIsNone(res[free_email]["g4_neon_pct"])
+
 
 if __name__ == "__main__":
     unittest.main()

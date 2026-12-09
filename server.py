@@ -9,6 +9,7 @@ import concurrent.futures
 import contextlib
 import fcntl
 import glob
+import hashlib
 import http.client
 import json
 import os
@@ -27,9 +28,9 @@ import urllib.error
 import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Dict, Any, Tuple, Iterable
 
-APP_VERSION = "7.9.8"
+APP_VERSION = "8.0.0"
 DIRTY_EXIT_IPS = {
     "38.114.92.97",    # CNIX 16 个普通美区节点共用风控脏 IP
     "142.252.100.67",  # CNIX 2.4TB 21 个美区节点共用 EGIHosting 机房 IP（高延迟丢包）
@@ -1357,75 +1358,153 @@ def _infer_active_group(accounts: list, active_acc: Optional[dict]) -> str:
     return ""
 
 
-def _load_cockpit_quota_cache() -> Dict[str, dict]:
+def _load_cockpit_quota_cache(known_emails: Optional[Iterable[str]] = None) -> Dict[str, dict]:
     """纯本地只读同步 Cockpit Tools 已刷新的配额展示缓存（零网络请求、零密钥读取）。"""
     cache_dir = HOME / ".cockpit_tools" / "cache" / "quota_api_v1_desktop" / "authorized"
     result: Dict[str, dict] = {}
-    if not cache_dir.is_dir():
-        return result
-    for fp in cache_dir.glob("*.json"):
-        try:
-            obj = json.loads(fp.read_text(encoding="utf-8", errors="ignore"))
-            email = str(obj.get("email") or "").strip().lower()
-            if not email:
+    if cache_dir.is_dir():
+        for fp in cache_dir.glob("*.json"):
+            try:
+                obj = json.loads(fp.read_text(encoding="utf-8", errors="ignore"))
+                email = str(obj.get("email") or "").strip().lower()
+                if not email:
+                    continue
+                ts_ms = float(obj.get("updatedAt") or 0)
+                updated_at = datetime.fromtimestamp(ts_ms / 1000.0).strftime("%m-%d %H:%M") if ts_ms > 0 else ""
+                models = (obj.get("payload") or {}).get("models") or {}
+                g4_neon = None
+                g4_carbon = None
+                g4_flash = None
+                claude_pct = None
+                g4_reset_at = ""
+                g4_reset_in_min = 0
+                if isinstance(models, dict):
+                    for mid, m in models.items():
+                        if not isinstance(m, dict):
+                            continue
+                        ml = str(mid).lower()
+                        if "disabled" in ml:
+                            continue
+                        qi = m.get("quotaInfo") or {}
+                        rem = qi.get("remainingFraction")
+                        if rem is None:
+                            continue
+                        pct = max(0, min(100, int(round(float(rem) * 100))))
+                        rt = str(qi.get("resetTime") or "").strip()
+                        if ("neon" in ml or "carbon" in ml) and rt and not g4_reset_at:
+                            try:
+                                dt_utc = datetime.strptime(rt[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+                                dt_loc = dt_utc.astimezone()
+                                diff_sec = (dt_utc - datetime.now(timezone.utc)).total_seconds()
+                                if diff_sec > 0:
+                                    g4_reset_at = dt_loc.strftime("%H:%M")
+                                    g4_reset_in_min = max(1, int(round(diff_sec / 60.0)))
+                            except Exception:
+                                pass
+                        if "neon" in ml:
+                            g4_neon = pct
+                        elif "carbon" in ml:
+                            g4_carbon = pct
+                        elif "hydrogen" in ml:
+                            g4_flash = pct
+                        elif "claude" in ml:
+                            claude_pct = pct
+                prev = result.get(email)
+                if prev is None or ts_ms >= prev.get("_ts", 0):
+                    age_min = max(0, int((time.time() - ts_ms / 1000.0) / 60)) if ts_ms > 0 else -1
+                    result[email] = {
+                        "_ts": ts_ms,
+                        "updated_ts": int(ts_ms / 1000) if ts_ms > 0 else 0,
+                        "updated_age_min": age_min,
+                        "updated_at": updated_at,
+                        "g4_neon_pct": g4_neon,
+                        "g4_carbon_pct": g4_carbon,
+                        "g4_flash_pct": g4_flash,
+                        "claude_pct": claude_pct,
+                        "g4_reset_at": g4_reset_at,
+                        "g4_reset_in_min": g4_reset_in_min,
+                    }
+            except Exception:
                 continue
-            ts_ms = float(obj.get("updatedAt") or 0)
-            updated_at = datetime.fromtimestamp(ts_ms / 1000.0).strftime("%m-%d %H:%M") if ts_ms > 0 else ""
-            models = (obj.get("payload") or {}).get("models") or {}
-            g4_neon = None
-            g4_carbon = None
-            g4_flash = None
-            claude_pct = None
-            g4_reset_at = ""
-            g4_reset_in_min = 0
-            if isinstance(models, dict):
-                for mid, m in models.items():
-                    if not isinstance(m, dict):
-                        continue
-                    ml = str(mid).lower()
-                    if "disabled" in ml:
-                        continue
-                    qi = m.get("quotaInfo") or {}
-                    rem = qi.get("remainingFraction")
-                    if rem is None:
-                        continue
-                    pct = max(0, min(100, int(round(float(rem) * 100))))
-                    rt = str(qi.get("resetTime") or "").strip()
-                    if ("neon" in ml or "carbon" in ml) and rt and not g4_reset_at:
-                        try:
-                            dt_utc = datetime.strptime(rt[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-                            dt_loc = dt_utc.astimezone()
-                            diff_sec = (dt_utc - datetime.now(timezone.utc)).total_seconds()
-                            if diff_sec > 0:
-                                g4_reset_at = dt_loc.strftime("%H:%M")
-                                g4_reset_in_min = max(1, int(round(diff_sec / 60.0)))
-                        except Exception:
-                            pass
-                    if "neon" in ml:
-                        g4_neon = pct
-                    elif "carbon" in ml:
-                        g4_carbon = pct
-                    elif "hydrogen" in ml:
-                        g4_flash = pct
-                    elif "claude" in ml:
-                        claude_pct = pct
-            prev = result.get(email)
-            if prev is None or ts_ms >= prev.get("_ts", 0):
-                age_min = max(0, int((time.time() - ts_ms / 1000.0) / 60)) if ts_ms > 0 else -1
-                result[email] = {
-                    "_ts": ts_ms,
-                    "updated_ts": int(ts_ms / 1000) if ts_ms > 0 else 0,
-                    "updated_age_min": age_min,
-                    "updated_at": updated_at,
-                    "g4_neon_pct": g4_neon,
-                    "g4_carbon_pct": g4_carbon,
-                    "g4_flash_pct": g4_flash,
-                    "claude_pct": claude_pct,
-                    "g4_reset_at": g4_reset_at,
-                    "g4_reset_in_min": g4_reset_in_min,
-                }
-        except Exception:
-            continue
+
+    db_path = HOME / ".cockpit_tools" / "platform-quota-history-v1.sqlite"
+    if db_path.is_file():
+        candidate_emails = set(result.keys()) | {
+            e.strip().lower() for e in (known_emails or []) if isinstance(e, str) and e.strip()
+        }
+        if candidate_emails:
+            aid_to_email = {
+                f"antigravity_{hashlib.md5(e.encode('utf-8')).hexdigest()}": e
+                for e in candidate_emails
+            }
+            try:
+                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+                try:
+                    cur = conn.cursor()
+                    latest_rows = cur.execute(
+                        "SELECT account_id, MAX(observed_at) FROM quota_observations "
+                        "WHERE platform = 'antigravity' GROUP BY account_id"
+                    ).fetchall()
+                    for aid, obs_ts in latest_rows:
+                        email = aid_to_email.get(aid)
+                        if not email or not obs_ts:
+                            continue
+                        ts_ms = float(obs_ts if float(obs_ts) > 1e12 else float(obs_ts) * 1000.0)
+                        prev = result.get(email)
+                        if prev is not None and ts_ms < prev.get("_ts", 0):
+                            continue
+                        rows = cur.execute(
+                            "SELECT metric, remaining, reset_at FROM quota_observations "
+                            "WHERE platform = 'antigravity' AND account_id = ? AND observed_at = ?",
+                            (aid, obs_ts),
+                        ).fetchall()
+                        g4_neon = None
+                        g4_carbon = None
+                        g4_flash = None
+                        claude_pct = None
+                        g4_reset_at = ""
+                        g4_reset_in_min = 0
+                        for metric, remaining, reset_at in rows:
+                            ml = str(metric or "").lower()
+                            if "disabled" in ml or remaining is None:
+                                continue
+                            pct = max(0, min(100, int(round(float(remaining)))))
+                            if ("neon" in ml or "carbon" in ml) and reset_at and not g4_reset_at:
+                                try:
+                                    rt_sec = float(reset_at) / 1000.0 if float(reset_at) > 1e12 else float(reset_at)
+                                    diff_sec = rt_sec - time.time()
+                                    if diff_sec > 0:
+                                        g4_reset_at = datetime.fromtimestamp(rt_sec).strftime("%H:%M")
+                                        g4_reset_in_min = max(1, int(round(diff_sec / 60.0)))
+                                except Exception:
+                                    pass
+                            if "neon" in ml:
+                                g4_neon = pct
+                            elif "carbon" in ml:
+                                g4_carbon = pct
+                            elif "hydrogen" in ml:
+                                g4_flash = pct
+                            elif "claude" in ml:
+                                claude_pct = pct
+                        updated_at = datetime.fromtimestamp(ts_ms / 1000.0).strftime("%m-%d %H:%M") if ts_ms > 0 else ""
+                        age_min = max(0, int((time.time() - ts_ms / 1000.0) / 60)) if ts_ms > 0 else -1
+                        result[email] = {
+                            "_ts": ts_ms,
+                            "updated_ts": int(ts_ms / 1000) if ts_ms > 0 else 0,
+                            "updated_age_min": age_min,
+                            "updated_at": updated_at,
+                            "g4_neon_pct": g4_neon,
+                            "g4_carbon_pct": g4_carbon,
+                            "g4_flash_pct": g4_flash,
+                            "claude_pct": claude_pct,
+                            "g4_reset_at": g4_reset_at,
+                            "g4_reset_in_min": g4_reset_in_min,
+                        }
+                finally:
+                    conn.close()
+            except Exception:
+                pass
+
     for v in result.values():
         v.pop("_ts", None)
     return result
@@ -1696,7 +1775,7 @@ def list_accounts(state: dict):
         if grp:
             group_counts[grp] = group_counts.get(grp, 0) + 1
 
-    cockpit_map = _load_cockpit_quota_cache()
+    cockpit_map = _load_cockpit_quota_cache(known_emails=[c[4] for c in candidates if c[4]])
     manual_tiers = state.get("model_tiers") or {}
 
     for acc_id, label, app_path, metrics, real_email in candidates:
