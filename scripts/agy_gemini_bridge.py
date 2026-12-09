@@ -8,6 +8,8 @@
 """
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -22,8 +24,36 @@ REAL_HOME = "/Users/tom"
 CUA_BIN = "/Users/tom/.local/bin/cua-driver"
 CUA_SESSION = "agy-gemini-bridge"
 BRIDGE_LOG = Path(REAL_HOME) / ".agy-switch" / "bridge_history.jsonl"
+BRIDGE_LOCK = Path(REAL_HOME) / ".agy-switch" / "gemini_bridge.lock"
 LANES_ROOT = Path(REAL_HOME) / "Desktop" / "workspace" / "gemini-lanes"
 LANES_REGISTRY = LANES_ROOT / "lanes.json"
+
+
+@contextlib.contextmanager
+def _ui_lock(timeout_sec: float = 45.0):
+    """全局排他文件锁：多个 Antigravity 对话并发派单时自动排队，防止抢输入框。"""
+    BRIDGE_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    f = BRIDGE_LOCK.open("a+", encoding="utf-8")
+    deadline = time.time() + max(5.0, float(timeout_sec))
+    acquired = False
+    try:
+        while True:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except BlockingIOError:
+                if time.time() >= deadline:
+                    raise TimeoutError("等待 Gemini App 派单队列锁超时")
+                time.sleep(0.25)
+        yield
+    finally:
+        if acquired:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+        f.close()
 
 
 def _cua_env() -> Dict[str, str]:
@@ -421,114 +451,137 @@ def gemini_delegate(
     new_chat: bool = False,
     wait: bool = True,
     timeout_sec: int = 180,
+    save_as: str = "",
 ) -> Dict[str, Any]:
     prompt = (prompt or "").strip()
     if not prompt:
         return {"ok": False, "error": "prompt 不能为空"}
 
-    win = _find_gemini_window(auto_launch=True)
-    if not win:
-        return {"ok": False, "error": "无法定位或启动 Gemini App"}
-    pid, wid = int(win["pid"]), int(win["window_id"])
+    # 阶段 1：排队持锁完成「切对话 -> 写入 -> 点击提交」，提交完立即释放锁允许下一单并发派发
+    with _ui_lock(timeout_sec=60.0):
+        win = _find_gemini_window(auto_launch=True)
+        if not win:
+            return {"ok": False, "error": "无法定位或启动 Gemini App"}
+        pid, wid = int(win["pid"]), int(win["window_id"])
 
-    lane_cfg = None
-    prev_top_chat_id = ""
-    if lane:
-        reg = _load_lanes()
-        lane_cfg = (reg.get("lanes") or {}).get(lane)
-        if not lane_cfg:
-            return {"ok": False, "error": f"未找到专题 lane: {lane}，请先运行 init-lane"}
-        _, tree_pre, _ = _get_tree(pid, wid, max_elements=160)
-        pre_chats = _parse_chats(tree_pre)
-        prev_top_chat_id = pre_chats[0]["id"] if pre_chats else ""
-        # 使用标准对话（支持完整 desktop-commander + agy-fast 工具链，避免 Notebook 1160 报错）
-        if (not new_chat) and lane_cfg.get("conversation_id"):
-            sw = gemini_switch_chat(lane_cfg["conversation_id"])
-            if not sw.get("ok"):
+        lane_cfg = None
+        prev_top_chat_id = ""
+        if lane:
+            reg = _load_lanes()
+            lane_cfg = (reg.get("lanes") or {}).get(lane)
+            if not lane_cfg:
+                return {"ok": False, "error": f"未找到专题 lane: {lane}，请先运行 init-lane"}
+            _, tree_pre, _ = _get_tree(pid, wid, max_elements=180)
+            pre_chats = _parse_chats(tree_pre)
+            prev_top_chat_id = pre_chats[0]["id"] if pre_chats else ""
+            if (not new_chat) and lane_cfg.get("conversation_id"):
+                sw = gemini_switch_chat(lane_cfg["conversation_id"])
+                if not sw.get("ok"):
+                    gemini_new_chat()
+            else:
                 gemini_new_chat()
-        else:
-            gemini_new_chat()
-        prompt = (
-            f"【专题：{lane_cfg['name']} | 本地目录：{lane_cfg['workspace_dir']} | 产物目录：{lane_cfg['outbox_dir']}】\n"
-            f"{prompt}"
-        )
-    elif new_chat:
-        nc = gemini_new_chat()
-        if not nc.get("ok"):
-            return nc
-
-    snap, tree, _ = _get_tree(pid, wid, max_elements=140)
-    if _is_generating(tree):
-        return {"ok": False, "error": "Gemini App 当前正在生成上一轮回复，请稍后或设 new_chat=true"}
-
-    prev_reply = _extract_last_reply(tree)
-    input_token = _find_token(snap, tree, r'\[(\d+)\]\s+AXTextArea\b')
-    if not input_token:
-        return {"ok": False, "error": "未找到 Gemini App 输入框 (AXTextArea)"}
-
-    # 1) 若输入框里尚未出现提交按钮，则后台写入文本（不抢焦点）
-    send_token = _find_token(snap, tree, r'\[(\d+)\]\s+AXButton\s+\(提交\)')
-    if not (send_token and prompt[:24] in tree):
-        res = _cua_call(
-            "run_steps",
-            {
-                "session": CUA_SESSION,
-                "steps": [
-                    {
-                        "tool": "type_text",
-                        "args": {
-                            "pid": pid,
-                            "window_id": wid,
-                            "element_token": input_token,
-                            "text": prompt,
-                            "delivery_mode": "background",
-                        },
-                    }
-                ],
-                "observe": {"pid": pid, "window_id": wid, "include_screenshot": False},
-            },
-            timeout=20.0,
-        )
-        if not res.get("ok"):
-            return {"ok": False, "error": f"输入文本失败: {res}"}
-
-        obs_state = ((res.get("observation") or {}).get("state")) or {}
-        snap2 = str(obs_state.get("snapshot_id") or "")
-        diff_or_tree = str(obs_state.get("tree_diff") or obs_state.get("tree_markdown") or "")
-        send_token = _find_token(snap2, diff_or_tree, r'\[(\d+)\]\s+AXButton\s+\(提交\)')
-        if not send_token:
-            snap2, tree2, _ = _get_tree(pid, wid, max_elements=140)
-            send_token = _find_token(snap2, tree2, r'\[(\d+)\]\s+AXButton\s+\(提交\)') or _find_token(
-                snap2, tree2, r'\[(\d+)\]\s+AXButton[^\n]*id=send_button'
+            prompt = (
+                f"【专题：{lane_cfg['name']} | 本地目录：{lane_cfg['workspace_dir']} | 产物目录：{lane_cfg['outbox_dir']}】\n"
+                f"{prompt}"
             )
+        elif new_chat:
+            nc = gemini_new_chat()
+            if not nc.get("ok"):
+                return nc
 
-    if not send_token:
-        return {"ok": False, "error": "已输入文本，但未找到提交按钮 (send_button)"}
+        snap, tree, _ = _get_tree(pid, wid, max_elements=160)
+        if _is_generating(tree):
+            return {"ok": False, "error": "当前目标对话正在生成上一轮回复，请指定其他 lane 或设 new_chat=true"}
 
-    click_res = _cua_call("click", {"session": CUA_SESSION, "pid": pid, "window_id": wid, "element_token": send_token})
-    if click_res.get("status") == "refused" or click_res.get("error"):
-        return {"ok": False, "error": f"点击提交按钮失败: {click_res}"}
+        prev_reply = _extract_last_reply(tree)
+        input_token = _find_token(snap, tree, r'\[(\d+)\]\s+AXTextArea\b')
+        if not input_token:
+            return {"ok": False, "error": "未找到 Gemini App 输入框 (AXTextArea)"}
 
-    started_at = time.time()
+        send_token = _find_token(snap, tree, r'\[(\d+)\]\s+AXButton\s+\(提交\)')
+        if not (send_token and prompt[:24] in tree):
+            res = _cua_call(
+                "run_steps",
+                {
+                    "session": CUA_SESSION,
+                    "steps": [
+                        {
+                            "tool": "type_text",
+                            "args": {
+                                "pid": pid,
+                                "window_id": wid,
+                                "element_token": input_token,
+                                "text": prompt,
+                                "delivery_mode": "background",
+                            },
+                        }
+                    ],
+                    "observe": {"pid": pid, "window_id": wid, "include_screenshot": False},
+                },
+                timeout=20.0,
+            )
+            if not res.get("ok"):
+                return {"ok": False, "error": f"输入文本失败: {res}"}
+
+            obs_state = ((res.get("observation") or {}).get("state")) or {}
+            snap2 = str(obs_state.get("snapshot_id") or "")
+            diff_or_tree = str(obs_state.get("tree_diff") or obs_state.get("tree_markdown") or "")
+            send_token = _find_token(snap2, diff_or_tree, r'\[(\d+)\]\s+AXButton\s+\(提交\)')
+            if not send_token:
+                snap2, tree2, _ = _get_tree(pid, wid, max_elements=160)
+                send_token = _find_token(snap2, tree2, r'\[(\d+)\]\s+AXButton\s+\(提交\)') or _find_token(
+                    snap2, tree2, r'\[(\d+)\]\s+AXButton[^\n]*id=send_button'
+                )
+
+        if not send_token:
+            return {"ok": False, "error": "已输入文本，但未找到提交按钮 (send_button)"}
+
+        click_res = _cua_call("click", {"session": CUA_SESSION, "pid": pid, "window_id": wid, "element_token": send_token})
+        if click_res.get("status") == "refused" or click_res.get("error"):
+            return {"ok": False, "error": f"点击提交按钮失败: {click_res}"}
+
+        started_at = time.time()
+        # 刚发完如果是新对话，稍等 1.5s 抓取新创建的 conversation_id 绑定到 lane
+        bound_cid = lane_cfg.get("conversation_id", "") if lane_cfg else ""
+        if lane_cfg and (new_chat or not bound_cid):
+            time.sleep(1.5)
+            _, tree_post, _ = _get_tree(pid, wid, max_elements=180)
+            post_chats = _parse_chats(tree_post)
+            if post_chats and post_chats[0]["id"] != prev_top_chat_id:
+                bound_cid = post_chats[0]["id"]
+                reg = _load_lanes()
+                if lane in (reg.get("lanes") or {}):
+                    reg["lanes"][lane]["conversation_id"] = bound_cid
+                    reg["lanes"][lane]["conversation_title"] = post_chats[0]["title"]
+                    _save_lanes(reg)
+
     if not wait:
         out = {
             "ok": True,
             "dispatched": True,
             "waiting": False,
+            "lane": lane or None,
+            "conversation_id": bound_cid or None,
             "pid": pid,
             "window_id": wid,
             "prompt_preview": prompt[:120],
         }
-        _append_log({"event": "delegate_async", "prompt": prompt[:300], "new_chat": new_chat})
+        _append_log({"event": "delegate_async", "lane": lane, "conversation_id": bound_cid, "prompt": prompt[:300]})
         return out
 
-    # 3) 轮询等待生成结束
+    # 阶段 2：无锁轮询等待生成结束（若期间切过别的对话，收菜时会自动切回 bound_cid）
     seen_generating = False
     deadline = started_at + max(15, int(timeout_sec))
     last_tree = ""
     while time.time() < deadline:
         time.sleep(3.0)
-        _, tree_now, _ = _get_tree(pid, wid, max_elements=260)
+        with _ui_lock(timeout_sec=30.0):
+            if bound_cid:
+                _, t_chk, _ = _get_tree(pid, wid, max_elements=140)
+                if not _is_generating(t_chk):
+                    # 确保在目标对话上读状态
+                    gemini_switch_chat(bound_cid)
+            _, tree_now, _ = _get_tree(pid, wid, max_elements=260)
         last_tree = tree_now
         gen = _is_generating(tree_now)
         if gen:
@@ -536,16 +589,16 @@ def gemini_delegate(
             continue
         reply_now = _extract_last_reply(tree_now)
         has_feedback_bar = ("id=thumb-up-unselected" in tree_now) or ("id=copy-button" in tree_now)
-        # 已经开始过生成且现在停了，或者已出现回复操作栏且文本更新
         if (seen_generating and (has_feedback_bar or reply_now)) or (has_feedback_bar and reply_now and reply_now != prev_reply):
             elapsed = round(time.time() - started_at, 1)
             chats_now = _parse_chats(tree_now)
-            top_chat_id = chats_now[0]["id"] if chats_now else ""
-            if lane_cfg and top_chat_id and (not lane_cfg.get("conversation_id") or new_chat or top_chat_id != prev_top_chat_id):
-                reg = _load_lanes()
-                if lane in (reg.get("lanes") or {}):
-                    reg["lanes"][lane]["conversation_id"] = top_chat_id
-                    _save_lanes(reg)
+            top_chat_id = bound_cid or (chats_now[0]["id"] if chats_now else "")
+            saved_path = ""
+            if save_as and lane_cfg and reply_now:
+                out_p = Path(lane_cfg["outbox_dir"]) / Path(save_as).name
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(reply_now + "\n", encoding="utf-8")
+                saved_path = str(out_p)
             out = {
                 "ok": True,
                 "completed": True,
@@ -553,12 +606,13 @@ def gemini_delegate(
                 "lane": lane or None,
                 "conversation_id": top_chat_id or None,
                 "title": _parse_window_title(tree_now),
+                "saved_path": saved_path or None,
                 "reply": reply_now,
             }
             _append_log({
                 "event": "delegate_done",
+                "lane": lane,
                 "elapsed_sec": elapsed,
-                "new_chat": new_chat,
                 "prompt": prompt[:300],
                 "reply_len": len(reply_now),
             })
@@ -571,11 +625,94 @@ def gemini_delegate(
         "completed": False,
         "timed_out": True,
         "elapsed_sec": elapsed,
+        "lane": lane or None,
+        "conversation_id": bound_cid or None,
         "reply": partial,
-        "note": "Gemini App 仍在后台执行，可稍后调用 gemini_read_last_reply 获取最终结果。",
+        "note": "Gemini App 仍在后台执行，可稍后调用 gemini_collect 获取最终结果。",
     }
-    _append_log({"event": "delegate_timeout", "elapsed_sec": elapsed, "prompt": prompt[:300]})
+    _append_log({"event": "delegate_timeout", "lane": lane, "elapsed_sec": elapsed, "prompt": prompt[:300]})
     return out
+
+
+def gemini_collect(lane: str, wait: bool = False, timeout_sec: int = 180, save_as: str = "") -> Dict[str, Any]:
+    """按专题切回对应对话收菜：读取最新回复，可选等待完成并自动落盘到 outbox/。"""
+    reg = _load_lanes()
+    lane_cfg = (reg.get("lanes") or {}).get(lane)
+    if not lane_cfg:
+        return {"ok": False, "error": f"未找到专题 lane: {lane}"}
+    cid = lane_cfg.get("conversation_id") or ""
+    if not cid:
+        return {"ok": False, "error": f"专题 {lane} 尚未绑定对话"}
+
+    started_at = time.time()
+    deadline = started_at + max(5, int(timeout_sec))
+    while True:
+        with _ui_lock(timeout_sec=30.0):
+            win = _find_gemini_window(auto_launch=False)
+            if not win:
+                return {"ok": False, "error": "Gemini App 未运行"}
+            pid, wid = int(win["pid"]), int(win["window_id"])
+            sw = gemini_switch_chat(cid)
+            if not sw.get("ok"):
+                return sw
+            _, tree, _ = _get_tree(pid, wid, max_elements=260)
+        gen = _is_generating(tree)
+        reply = _extract_last_reply(tree)
+        if not gen or not wait or time.time() >= deadline:
+            saved_path = ""
+            if (not gen) and save_as and reply:
+                out_p = Path(lane_cfg["outbox_dir"]) / Path(save_as).name
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(reply + "\n", encoding="utf-8")
+                saved_path = str(out_p)
+            return {
+                "ok": True,
+                "lane": lane,
+                "conversation_id": cid,
+                "generating": gen,
+                "completed": not gen,
+                "title": _parse_window_title(tree),
+                "saved_path": saved_path or None,
+                "reply": reply,
+            }
+        time.sleep(3.0)
+
+
+def gemini_lanes_status() -> Dict[str, Any]:
+    """汇总全部专题通道的实时状态（running / ready / idle / unbound）。"""
+    reg = _load_lanes()
+    lanes = reg.get("lanes") or {}
+    win = _find_gemini_window(auto_launch=False)
+    chats_by_id: Dict[str, str] = {}
+    if win:
+        with _ui_lock(timeout_sec=20.0):
+            _, tree, _ = _get_tree(int(win["pid"]), int(win["window_id"]), max_elements=200)
+        for ch in _parse_chats(tree):
+            chats_by_id[ch["id"]] = ch["title"]
+
+    summary: List[Dict[str, Any]] = []
+    for slug, cfg in lanes.items():
+        cid = cfg.get("conversation_id") or ""
+        live_title = chats_by_id.get(cid, "")
+        if not cid:
+            st = "unbound"
+        elif "进行中" in live_title:
+            st = "running"
+        elif "准备就绪" in live_title:
+            st = "ready"
+        elif cid in chats_by_id:
+            st = "idle"
+        else:
+            st = "missing"
+        summary.append({
+            "slug": slug,
+            "name": cfg.get("name", ""),
+            "status": st,
+            "conversation_id": cid,
+            "live_title": live_title or cfg.get("conversation_title", ""),
+            "outbox_dir": cfg.get("outbox_dir", ""),
+        })
+    return {"ok": True, "gemini_running": bool(win), "lanes": summary}
 
 
 # ---------------- MCP JSON-RPC 2.0 stdio server ----------------
@@ -605,12 +742,33 @@ MCP_TOOLS = [
                 "prompt": {"type": "string", "description": "要派发给 Gemini App 的完整明确指令。"},
                 "lane": {"type": "string", "description": "可选专题 slug（如 ops-radar / competitions / storage-3tb / dev-worker），自动路由到对应笔记本与对话。"},
                 "new_chat": {"type": "boolean", "description": "是否先新建对话再发送，默认 false。"},
-                "wait": {"type": "boolean", "description": "是否等待回复完成并返回正文，默认 true。"},
+                "wait": {"type": "boolean", "description": "是否等待回复完成并返回正文，默认 true；设为 false 可排队发送后立即返回实现多专题并发跑。"},
                 "timeout_sec": {"type": "integer", "description": "等待超时秒数，默认 180。"},
+                "save_as": {"type": "string", "description": "可选文件名（如 report.md），完成后自动保存到该 lane 的 outbox/ 目录。"},
             },
             "required": ["prompt"],
             "additionalProperties": False,
         },
+    },
+    {
+        "name": "gemini_collect",
+        "description": "切回指定 lane 的 Gemini App 专属对话收菜（读取最新回复，可选 wait=true 等它跑完并自动落盘到 outbox/）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lane": {"type": "string", "description": "专题 slug（如 ops-radar / storage-3tb / competitions / dev-worker）"},
+                "wait": {"type": "boolean", "description": "若仍在生成中是否等待完成，默认 false"},
+                "timeout_sec": {"type": "integer", "description": "等待超时秒数，默认 180"},
+                "save_as": {"type": "string", "description": "可选文件名，完成后自动落盘到该 lane 的 outbox/"},
+            },
+            "required": ["lane"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "gemini_lanes_status",
+        "description": "查看全部专题通道在 Gemini App 中的实时状态（running / ready / idle / unbound）。",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
         "name": "gemini_init_lane",
@@ -676,7 +834,17 @@ def _handle_mcp_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 new_chat=bool(args.get("new_chat", False)),
                 wait=bool(args.get("wait", True)),
                 timeout_sec=int(args.get("timeout_sec", 180)),
+                save_as=str(args.get("save_as") or ""),
             )
+        elif name == "gemini_collect":
+            res = gemini_collect(
+                lane=str(args.get("lane") or ""),
+                wait=bool(args.get("wait", False)),
+                timeout_sec=int(args.get("timeout_sec", 180)),
+                save_as=str(args.get("save_as") or ""),
+            )
+        elif name == "gemini_lanes_status":
+            res = gemini_lanes_status()
         else:
             return {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}
         return {
@@ -743,6 +911,12 @@ def main() -> None:
     sub.add_parser("new-chat", help="在 Gemini App 新建对话")
     sub.add_parser("list-notebooks", help="列出全部笔记本")
     sub.add_parser("list-chats", help="列出全部对话")
+    sub.add_parser("lanes-status", help="查看全部专题实时运行状态")
+    p_col = sub.add_parser("collect", help="按专题收菜（读取或等待回复并可选落盘）")
+    p_col.add_argument("--lane", required=True)
+    p_col.add_argument("--wait", action="store_true")
+    p_col.add_argument("--timeout", type=int, default=180)
+    p_col.add_argument("--save-as", default="")
     p_nb = sub.add_parser("create-notebook", help="幂等创建笔记本")
     p_nb.add_argument("--name", required=True, help="笔记本名称")
     p_onb = sub.add_parser("open-notebook", help="打开指定笔记本")
@@ -757,8 +931,9 @@ def main() -> None:
     p_del.add_argument("--prompt", required=True, help="派发指令")
     p_del.add_argument("--lane", default="", help="专题 slug（自动路由）")
     p_del.add_argument("--new-chat", action="store_true", help="先新建对话")
-    p_del.add_argument("--no-wait", action="store_true", help="发送后立即返回不等待")
+    p_del.add_argument("--no-wait", action="store_true", help="发送后立即返回不等待（支持多专题并发跑）")
     p_del.add_argument("--timeout", type=int, default=180, help="等待超时秒数")
+    p_del.add_argument("--save-as", default="", help="完成后自动保存到该 lane 的 outbox/ 文件名")
 
     args = parser.parse_args()
     if args.cmd in (None, "mcp"):
@@ -776,6 +951,10 @@ def main() -> None:
         print(json.dumps(gemini_list_notebooks(), ensure_ascii=False, indent=2))
     elif args.cmd == "list-chats":
         print(json.dumps(gemini_list_chats(), ensure_ascii=False, indent=2))
+    elif args.cmd == "lanes-status":
+        print(json.dumps(gemini_lanes_status(), ensure_ascii=False, indent=2))
+    elif args.cmd == "collect":
+        print(json.dumps(gemini_collect(args.lane, wait=args.wait, timeout_sec=args.timeout, save_as=args.save_as), ensure_ascii=False, indent=2))
     elif args.cmd == "create-notebook":
         print(json.dumps(gemini_create_notebook(args.name), ensure_ascii=False, indent=2))
     elif args.cmd == "open-notebook":
@@ -791,6 +970,7 @@ def main() -> None:
             new_chat=args.new_chat,
             wait=not args.no_wait,
             timeout_sec=args.timeout,
+            save_as=args.save_as,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
 
