@@ -1931,6 +1931,60 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertFalse((skills / "deep-research").is_symlink())
             self.assertTrue((skills / "deep-research" / "KEEP.txt").exists())
 
+    def test_load_state_preserves_exit_ips_and_model_tiers(self):
+        with tempfile.TemporaryDirectory() as td:
+            st_dir = Path(td)
+            st_file = st_dir / "state.json"
+            with mock.patch.object(server, "STATE_DIR", st_dir), \
+                 mock.patch.object(server, "STATE_FILE", st_file):
+                st = server.load_state()
+                st["account_exit_ips"]["6-tomyi0705"] = {
+                    "ip": "203.0.113.10",
+                    "country": "United States",
+                    "updated_ts": 1796800000,
+                }
+                st["model_tiers"]["6-tomyi0705"] = "g4"
+                server.save_state(st)
+
+                reloaded = server.load_state()
+                self.assertEqual(reloaded["account_exit_ips"]["6-tomyi0705"]["ip"], "203.0.113.10")
+                self.assertEqual(reloaded["model_tiers"]["6-tomyi0705"], "g4")
+
+    def test_run_doctor_persists_exit_ip_without_clobbering_concurrent_state(self):
+        with tempfile.TemporaryDirectory() as td:
+            st_dir = Path(td)
+            st_file = st_dir / "state.json"
+            lock_file = st_dir / "state.lock"
+            with mock.patch.object(server, "STATE_DIR", st_dir), \
+                 mock.patch.object(server, "STATE_FILE", st_file), \
+                 mock.patch.object(server, "LOCK_FILE", lock_file):
+                stale_state = server.load_state()
+                server.save_state(stale_state)
+
+                def fake_probe(save_cache=True):
+                    # 模拟网络探测期间并发进程更新了 notes 与 cooldowns
+                    with server.state_lock(shared=False):
+                        cur = server.load_state()
+                        cur["notes"]["6-tomyi0705"] = "concurrent-note"
+                        server.save_state(cur)
+                    return {"clean_for_antigravity": True, "exit_ip": "198.51.100.42", "country": "United States", "latency_ms": 50}
+
+                with mock.patch.object(server, "probe_network_quality", side_effect=fake_probe), \
+                     mock.patch.object(server, "detect_running_instance", return_value=("6-tomyi0705", 1234)), \
+                     mock.patch.object(server, "audit_antigravity_risk_posture", return_value={
+                         "official_signed": True, "active_proxy_procs": [], "dormant_proxy_dirs": [],
+                         "cockpit_running": False, "cockpit_recently_active": False,
+                         "cockpit_auto_refresh_on": [], "cockpit_risky_flags": [],
+                         "switches_1h": 0, "switches_24h": 0, "switches_10m": 0,
+                         "exit_ip_collisions": [], "vps_shared_ip_warnings": [],
+                         "instance_risk_signals": [], "isolated_instances_ok": True,
+                     }):
+                    server.run_doctor(stale_state)
+
+                final_state = server.load_state()
+                self.assertEqual(final_state["notes"].get("6-tomyi0705"), "concurrent-note")
+                self.assertEqual(final_state["account_exit_ips"]["6-tomyi0705"]["ip"], "198.51.100.42")
+
 
 if __name__ == "__main__":
     unittest.main()

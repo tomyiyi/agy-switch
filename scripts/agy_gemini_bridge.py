@@ -2,7 +2,7 @@
 """AGY <-> Gemini macOS App 本地零风控双向桥梁（CLI + MCP stdio 双模式）。
 
 纯 Python 3.9+ 标准库，基于本机 cua-driver 后台无感操控原生 Gemini.app：
-- 正向（AGY -> Gemini App）：不抢焦点发送任务、自动等待完成、提取完整回复。
+- 正向（AGY -> Gemini App）：不抢焦点发送任务、轻量轮询等待完成、防截断提取完整回复。
 - 反向（Gemini App -> AGY）：Gemini App 通过 desktop-commander / agy-fast 读写共享交接单或调用 agy CLI。
 - 安全边界：不抓取 OAuth token、不做云端反代、不注入官方客户端二进制。
 """
@@ -27,6 +27,64 @@ BRIDGE_LOG = Path(REAL_HOME) / ".agy-switch" / "bridge_history.jsonl"
 BRIDGE_LOCK = Path(REAL_HOME) / ".agy-switch" / "gemini_bridge.lock"
 LANES_ROOT = Path(REAL_HOME) / "Desktop" / "workspace" / "gemini-lanes"
 LANES_REGISTRY = LANES_ROOT / "lanes.json"
+
+CUA_RETRY_BACKOFFS: Tuple[float, ...] = (0.5, 1.2)
+POLL_MAX_ELEMENTS = 160
+POLL_TIMEOUT_MS = 4000
+FULL_MAX_ELEMENTS = 1500
+FULL_TIMEOUT_MS = 8000
+CLIPBOARD_POLL_INTERVAL = 0.15
+CLIPBOARD_POLL_MAX_SEC = 1.8
+
+_READONLY_APPROVAL_ALLOWLIST: Tuple[str, ...] = (
+    "read_file",
+    "read_multiple_files",
+    "list_directory",
+    "get_file_info",
+    "search_files",
+    "search_code",
+    "list_dir",
+    "view_file",
+    "find_by_name",
+    "grep_search",
+    "agy-fast",
+)
+
+_APPROVAL_WRITE_DENYLIST: Tuple[str, ...] = (
+    "write_file",
+    "write_to_file",
+    "edit_block",
+    "replace_file",
+    "create_directory",
+    "move_file",
+    "delete",
+    "remove",
+    "unlink",
+    "rmdir",
+    "rm ",
+    "rm -",
+    "start_process",
+    "interact_with_process",
+    "kill_process",
+    "run_command",
+    "execute",
+    "shell",
+    "bash",
+    "zsh",
+    "chmod",
+    "chown",
+    "mv ",
+    "cp ",
+    "truncate",
+    "overwrite",
+    "git push",
+    "git reset",
+    "sudo",
+    "save_",
+    "update_",
+    "create_",
+    "modify",
+)
 
 
 @contextlib.contextmanager
@@ -62,22 +120,81 @@ def _cua_env() -> Dict[str, str]:
     return env
 
 
-def _cua_call(tool: str, args: Dict[str, Any], timeout: float = 20.0) -> Dict[str, Any]:
-    cmd = [CUA_BIN, "call", tool, json.dumps(args, ensure_ascii=False)]
-    proc = subprocess.run(
-        cmd,
-        env=_cua_env(),
-        capture_output=True,
-        text=True,
-        timeout=timeout,
+def _is_transient_cua_error(msg: str) -> bool:
+    low = (msg or "").lower()
+    transient_markers = (
+        "timeout",
+        "timed out",
+        "temporarily",
+        "busy",
+        "daemon",
+        "connection",
+        "broken pipe",
+        "reset by peer",
+        "resource unavailable",
+        "eof",
     )
-    raw = (proc.stdout or "").strip()
-    if proc.returncode != 0 and not raw:
-        raise RuntimeError(f"cua-driver {tool} failed (rc={proc.returncode}): {proc.stderr.strip()}")
-    try:
-        return json.loads(raw)
-    except Exception as e:
-        raise RuntimeError(f"cua-driver {tool} invalid JSON: {e}; raw={raw[:400]}")
+    return any(m in low for m in transient_markers)
+
+
+def _cua_call(
+    tool: str,
+    args: Dict[str, Any],
+    timeout: float = 20.0,
+    retries: int = 2,
+) -> Dict[str, Any]:
+    cmd = [CUA_BIN, "call", tool, json.dumps(args, ensure_ascii=False)]
+    max_retries = max(0, int(retries))
+    last_err: Optional[Exception] = None
+
+    for attempt in range(max_retries + 1):
+        try:
+            proc = subprocess.run(
+                cmd,
+                env=_cua_env(),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            raw = (proc.stdout or "").strip()
+            stderr_txt = (proc.stderr or "").strip()
+            if proc.returncode != 0 and not raw:
+                err_msg = f"cua-driver {tool} failed (rc={proc.returncode}): {stderr_txt}"
+                if attempt < max_retries and (_is_transient_cua_error(err_msg) or not stderr_txt):
+                    time.sleep(CUA_RETRY_BACKOFFS[min(attempt, len(CUA_RETRY_BACKOFFS) - 1)])
+                    continue
+                raise RuntimeError(err_msg)
+            try:
+                parsed = json.loads(raw)
+            except Exception as e:
+                err_msg = f"cua-driver {tool} invalid JSON: {e}; raw={raw[:400]}"
+                if attempt < max_retries and (not raw or _is_transient_cua_error(stderr_txt)):
+                    time.sleep(CUA_RETRY_BACKOFFS[min(attempt, len(CUA_RETRY_BACKOFFS) - 1)])
+                    continue
+                raise RuntimeError(err_msg)
+
+            if isinstance(parsed, dict) and parsed.get("error"):
+                err_val = str(parsed.get("error") or "")
+                if attempt < max_retries and _is_transient_cua_error(err_val):
+                    time.sleep(CUA_RETRY_BACKOFFS[min(attempt, len(CUA_RETRY_BACKOFFS) - 1)])
+                    continue
+            return parsed
+        except subprocess.TimeoutExpired as e:
+            last_err = RuntimeError(f"cua-driver {tool} timed out after {timeout}s: {e}")
+            if attempt < max_retries:
+                time.sleep(CUA_RETRY_BACKOFFS[min(attempt, len(CUA_RETRY_BACKOFFS) - 1)])
+                continue
+            raise last_err
+        except RuntimeError:
+            raise
+        except Exception as e:
+            last_err = RuntimeError(f"cua-driver {tool} error: {e}")
+            if attempt < max_retries and _is_transient_cua_error(str(e)):
+                time.sleep(CUA_RETRY_BACKOFFS[min(attempt, len(CUA_RETRY_BACKOFFS) - 1)])
+                continue
+            raise last_err
+
+    raise last_err or RuntimeError(f"cua-driver {tool} failed after retries")
 
 
 def _find_gemini_window(auto_launch: bool = False) -> Optional[Dict[str, Any]]:
@@ -97,7 +214,12 @@ def _find_gemini_window(auto_launch: bool = False) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _get_tree(pid: int, window_id: int, max_elements: int = 220, timeout_ms: int = 6000) -> Tuple[str, str, Dict[str, Any]]:
+def _get_tree(
+    pid: int,
+    window_id: int,
+    max_elements: int = 220,
+    timeout_ms: int = 6000,
+) -> Tuple[str, str, Dict[str, Any]]:
     st = _cua_call(
         "get_window_state",
         {
@@ -108,7 +230,7 @@ def _get_tree(pid: int, window_id: int, max_elements: int = 220, timeout_ms: int
             "max_elements": max_elements,
             "timeout_ms": timeout_ms,
         },
-        timeout=25.0,
+        timeout=max(15.0, timeout_ms / 1000.0 + 12.0),
     )
     snap = str(st.get("snapshot_id") or "")
     tree = str(st.get("tree_markdown") or "")
@@ -135,20 +257,114 @@ def _is_generating(tree: str) -> bool:
     return False
 
 
-def _extract_last_reply(tree: str) -> str:
-    """从 Gemini App 无障碍树中提取最后一轮回复正文。"""
+def _is_waiting_approval(tree: str) -> bool:
+    """检测 Gemini App 是否停在工具执行审批确认卡（避免被误判为生成结束）。"""
+    if not tree:
+        return False
+    if "id=tab_stop_允许" in tree or "id=tab_stop_Allow" in tree:
+        return True
+    if "要运行" in tree and ("AXButton (允许)" in tree or "AXButton (拒绝)" in tree or "允许" in tree):
+        return True
+    return False
+
+
+def _extract_approval_context(tree: str) -> str:
+    """提取审批确认卡附近的文本窗口，供只读安全白名单校验。"""
+    if not tree:
+        return ""
     lines = tree.splitlines()
-    # 定位最后一个 Good response / Copy response 按钮之前的 AXStaticText 块
-    anchor_idx = -1
+    hit_indices = [
+        i
+        for i, ln in enumerate(lines)
+        if ("id=tab_stop_允许" in ln or "id=tab_stop_Allow" in ln or "要运行" in ln)
+    ]
+    if not hit_indices:
+        return ""
+    center = hit_indices[-1]
+    start = max(0, center - 12)
+    end = min(len(lines), center + 6)
+    return "\n".join(lines[start:end])
+
+
+def _is_readonly_approval_safe(tree: str) -> bool:
+    """严格校验审批卡内容：仅白名单只读工具放行，命中任意写/删/执行关键词一律拒绝。"""
+    if not _is_waiting_approval(tree):
+        return False
+    ctx = _extract_approval_context(tree)
+    if not ctx:
+        return False
+    low = ctx.lower()
+    for denied in _APPROVAL_WRITE_DENYLIST:
+        if denied in low:
+            return False
+    return any(allowed in low for allowed in _READONLY_APPROVAL_ALLOWLIST)
+
+
+def _try_auto_approve_readonly(pid: int, wid: int, snap: str, tree: str) -> bool:
+    """仅在显式开启 auto_approve_readonly 且通过严格白名单校验时自动点击「允许」。"""
+    if not snap or not _is_readonly_approval_safe(tree):
+        return False
+    allow_token = (
+        _find_token(snap, tree, r'\[(\d+)\]\s+AXButton[^\n]*id=tab_stop_允许')
+        or _find_token(snap, tree, r'\[(\d+)\]\s+AXButton[^\n]*id=tab_stop_Allow')
+        or _find_token(snap, tree, r'\[(\d+)\]\s+AXButton\s+\(允许\)')
+    )
+    if not allow_token:
+        return False
+    res = _cua_call("click", {"session": CUA_SESSION, "pid": pid, "window_id": wid, "element_token": allow_token})
+    if res.get("status") == "refused" or res.get("error"):
+        return False
+    _append_log({"event": "auto_approve_readonly", "token": allow_token})
+    time.sleep(0.5)
+    return True
+
+
+def _extract_last_reply(tree: str) -> str:
+    """从 Gemini App 无障碍树中提取最后一轮完整回复正文（合并最后一段连续 AXStaticText 块）。"""
+    if not tree:
+        return ""
+    lines = tree.splitlines()
+
+    anchor_indices: List[int] = []
     for i, line in enumerate(lines):
         if "id=thumb-up-unselected" in line or "id=copy-button" in line or "AXButton (Copy response)" in line:
-            anchor_idx = i
+            anchor_indices.append(i)
 
-    search_lines = lines[:anchor_idx] if anchor_idx > 0 else lines
-    # 找最后一个 AXStaticText = "..."（跨多行）
-    joined = "\n".join(search_lines)
-    matches = list(re.finditer(r'AXStaticText\s*=\s*"((?:[^"\\]|\\.)*)"', joined, re.DOTALL))
-    # 过滤掉极短的 UI 标签与免责声明
+    # 合并同一轮相邻反馈按钮（中间不含正文 AXStaticText 且距离 <= 3 行）
+    turn_anchors: List[int] = []
+    for idx in anchor_indices:
+        if not turn_anchors:
+            turn_anchors.append(idx)
+            continue
+        prev = turn_anchors[-1]
+        has_text_between = any("AXStaticText" in lines[k] for k in range(prev + 1, idx))
+        if has_text_between or (idx - prev) > 3:
+            turn_anchors.append(idx)
+        else:
+            turn_anchors[-1] = idx
+
+    end_idx = turn_anchors[-1] if turn_anchors else len(lines)
+    start_idx = (turn_anchors[-2] + 1) if len(turn_anchors) >= 2 else 0
+
+    # 若中间存在侧边栏或用户输入分界，进一步收窄到当前回复段起点
+    for i in range(end_idx - 1, start_idx - 1, -1):
+        ln = lines[i]
+        if (
+            "id=sidebar.conversation." in ln
+            or "id=notebooks/" in ln
+            or "AXButton (编辑)" in ln
+            or "AXButton (Edit)" in ln
+            or "id=chat-input" in ln
+        ):
+            start_idx = i + 1
+            break
+
+    segment_text = "\n".join(lines[start_idx:end_idx])
+    matches = list(re.finditer(r'AXStaticText\s*=\s*"((?:[^"\\]|\\.)*)"', segment_text, re.DOTALL))
+    if not matches and start_idx > 0:
+        # 兜底：若收窄后未找到文本，退回全量截止到 end_idx 搜索
+        matches = list(re.finditer(r'AXStaticText\s*=\s*"((?:[^"\\]|\\.)*)"', "\n".join(lines[:end_idx]), re.DOTALL))
+
     ignore_prefixes = (
         "Gemini 是一款 AI 工具",
         "正在深入思考",
@@ -163,19 +379,19 @@ def _extract_last_reply(tree: str) -> str:
             continue
         if any(txt.startswith(p) for p in ignore_prefixes):
             continue
-        candidates.append(txt)
+        if not candidates or candidates[-1] != txt:
+            candidates.append(txt)
 
-    if not candidates:
-        # 兜底：若回复很短，返回最后一条非空 StaticText
-        if matches:
-            return matches[-1].group(1).replace('\\"', '"').strip()
-        return ""
-    return candidates[-1]
+    if candidates:
+        return "\n\n".join(candidates)
+    if matches:
+        return matches[-1].group(1).replace('\\"', '"').replace("\\n", "\n").strip()
+    return ""
 
 
 def _copy_last_reply_via_button(pid: int, wid: int, snap: str, tree: str) -> str:
-    """点击最新一条回复的 Copy response 按钮以无截断抓取完整 Markdown（自动备份/还原剪贴板）。"""
-    matches = list(re.finditer(r'\[(\d+)\]\s+AXButton\s+\(Copy response\)[^\n]*id=copy-button', tree))
+    """点击最新一条回复的 Copy response 按钮以无截断抓取完整 Markdown（轮询剪贴板并自动还原）。"""
+    matches = list(re.finditer(r'(?m)^(?:\s*-\s+)?\[(\d+)\]\s+AXButton\s+\(Copy response\)[^\n]*id=copy-button', tree))
     if not matches or not snap:
         return ""
     token = f"{snap}:{matches[-1].group(1)}"
@@ -189,9 +405,15 @@ def _copy_last_reply_via_button(pid: int, wid: int, snap: str, tree: str) -> str
         res = _cua_call("click", {"session": CUA_SESSION, "pid": pid, "window_id": wid, "element_token": token})
         if res.get("status") == "refused" or res.get("error"):
             return ""
-        time.sleep(0.45)
-        copied = subprocess.run(["pbpaste"], capture_output=True, timeout=3).stdout.decode("utf-8", errors="replace").strip()
-        return copied
+        deadline = time.monotonic() + CLIPBOARD_POLL_MAX_SEC
+        while True:
+            time.sleep(CLIPBOARD_POLL_INTERVAL)
+            copied_raw = subprocess.run(["pbpaste"], capture_output=True, timeout=3).stdout
+            copied = copied_raw.decode("utf-8", errors="replace").strip()
+            if copied:
+                return copied
+            if time.monotonic() >= deadline:
+                return ""
     except Exception:
         return ""
     finally:
@@ -203,7 +425,7 @@ def _copy_last_reply_via_button(pid: int, wid: int, snap: str, tree: str) -> str
 
 
 def _extract_reply_full(pid: int, wid: int, snap: str, tree: str) -> str:
-    """优先用 Copy response 获取完整 Markdown，失败时回退到 AXStaticText 解析。"""
+    """优先用 Copy response 获取完整 Markdown，失败时回退到多段 AXStaticText 合并解析。"""
     if not _is_generating(tree):
         copied = _copy_last_reply_via_button(pid, wid, snap, tree)
         if copied:
@@ -314,7 +536,6 @@ def gemini_create_notebook(name: str) -> Dict[str, Any]:
         return {"ok": False, "error": "无法定位或启动 Gemini App"}
     pid, wid = int(win["pid"]), int(win["window_id"])
     snap, tree, _ = _get_tree(pid, wid, max_elements=180)
-    # 幂等：已存在直接返回
     for nb in _parse_notebooks(tree):
         if nb["name"] == name:
             return {"ok": True, "existed": True, "notebook": nb}
@@ -359,7 +580,6 @@ def gemini_create_notebook(name: str) -> Dict[str, Any]:
         return {"ok": False, "error": "未找到「创建」按钮"}
     _cua_call("click", {"session": CUA_SESSION, "pid": pid, "window_id": wid, "element_token": create_btn})
 
-    # 等待稳定 UUID notebooks/<uuid> 出现
     for _ in range(10):
         time.sleep(0.8)
         _, tree4, _ = _get_tree(pid, wid, max_elements=180)
@@ -405,9 +625,9 @@ def gemini_init_lane(slug: str, name: str, brief: str = "") -> Dict[str, Any]:
 def gemini_status() -> Dict[str, Any]:
     win = _find_gemini_window(auto_launch=False)
     if not win:
-        return {"ok": False, "running": False, "error": "Gemini App 未运行或无可见窗口"}
+        return {"ok": False, "running": False, "waiting_approval": False, "error": "Gemini App 未运行或无可见窗口"}
     pid, wid = int(win["pid"]), int(win["window_id"])
-    snap, tree, _ = _get_tree(pid, wid, max_elements=140)
+    snap, tree, _ = _get_tree(pid, wid, max_elements=POLL_MAX_ELEMENTS, timeout_ms=POLL_TIMEOUT_MS)
     return {
         "ok": True,
         "running": True,
@@ -415,6 +635,7 @@ def gemini_status() -> Dict[str, Any]:
         "window_id": wid,
         "title": _parse_window_title(tree),
         "generating": _is_generating(tree),
+        "waiting_approval": _is_waiting_approval(tree),
         "snapshot_id": snap,
     }
 
@@ -424,7 +645,7 @@ def gemini_new_chat(task_mode: bool = True) -> Dict[str, Any]:
     if not win:
         return {"ok": False, "error": "无法定位或启动 Gemini App"}
     pid, wid = int(win["pid"]), int(win["window_id"])
-    snap, tree, _ = _get_tree(pid, wid, max_elements=140)
+    snap, tree, _ = _get_tree(pid, wid, max_elements=POLL_MAX_ELEMENTS, timeout_ms=POLL_TIMEOUT_MS)
     btn = _find_token(snap, tree, r'\[(\d+)\]\s+AXButton\s+\(发起新对话\)')
     if not btn:
         return {"ok": False, "error": "未找到「发起新对话」按钮"}
@@ -432,7 +653,7 @@ def gemini_new_chat(task_mode: bool = True) -> Dict[str, Any]:
     time.sleep(0.7)
     switched_task = False
     if task_mode:
-        snap2, tree2, _ = _get_tree(pid, wid, max_elements=180)
+        snap2, tree2, _ = _get_tree(pid, wid, max_elements=180, timeout_ms=POLL_TIMEOUT_MS)
         task_btn = _find_token(snap2, tree2, r'\[(\d+)\]\s+AXButton\s+\(任务\)\s+\[id=chat-input-mode-assign')
         if task_btn:
             _cua_call("click", {"session": CUA_SESSION, "pid": pid, "window_id": wid, "element_token": task_btn})
@@ -441,7 +662,7 @@ def gemini_new_chat(task_mode: bool = True) -> Dict[str, Any]:
     return {"ok": True, "pid": pid, "window_id": wid, "action": "new_chat", "task_mode": switched_task}
 
 
-def gemini_wait_reply(timeout_sec: int = 180) -> Dict[str, Any]:
+def gemini_wait_reply(timeout_sec: int = 180, auto_approve_readonly: bool = False) -> Dict[str, Any]:
     win = _find_gemini_window(auto_launch=False)
     if not win:
         return {"ok": False, "error": "Gemini App 未运行"}
@@ -450,21 +671,38 @@ def gemini_wait_reply(timeout_sec: int = 180) -> Dict[str, Any]:
     deadline = started_at + max(10, int(timeout_sec))
     last_tree = ""
     while time.time() < deadline:
-        snap_now, tree_now, _ = _get_tree(pid, wid, max_elements=1500, timeout_ms=8000)
-        last_tree = tree_now
-        if not _is_generating(tree_now):
+        snap_light, tree_light, _ = _get_tree(pid, wid, max_elements=POLL_MAX_ELEMENTS, timeout_ms=POLL_TIMEOUT_MS)
+        last_tree = tree_light
+        waiting_app = _is_waiting_approval(tree_light)
+        if waiting_app:
+            if auto_approve_readonly and _try_auto_approve_readonly(pid, wid, snap_light, tree_light):
+                time.sleep(1.5)
+                continue
+            return {
+                "ok": True,
+                "completed": False,
+                "waiting_approval": True,
+                "elapsed_sec": round(time.time() - started_at, 1),
+                "title": _parse_window_title(tree_light),
+                "reply": "",
+                "note": "Gemini App 正在等待用户审批工具调用，请手动确认后重试。",
+            }
+        if not _is_generating(tree_light):
+            snap_full, tree_full, _ = _get_tree(pid, wid, max_elements=FULL_MAX_ELEMENTS, timeout_ms=FULL_TIMEOUT_MS)
             return {
                 "ok": True,
                 "completed": True,
+                "waiting_approval": False,
                 "elapsed_sec": round(time.time() - started_at, 1),
-                "title": _parse_window_title(tree_now),
-                "reply": _extract_reply_full(pid, wid, snap_now, tree_now),
+                "title": _parse_window_title(tree_full),
+                "reply": _extract_reply_full(pid, wid, snap_full, tree_full),
             }
         time.sleep(3.0)
     return {
         "ok": True,
         "completed": False,
         "timed_out": True,
+        "waiting_approval": _is_waiting_approval(last_tree),
         "elapsed_sec": round(time.time() - started_at, 1),
         "reply": _extract_last_reply(last_tree) if last_tree else "",
     }
@@ -475,11 +713,12 @@ def gemini_read_last_reply() -> Dict[str, Any]:
     if not win:
         return {"ok": False, "error": "Gemini App 未运行"}
     pid, wid = int(win["pid"]), int(win["window_id"])
-    snap, tree, _ = _get_tree(pid, wid, max_elements=1500, timeout_ms=8000)
+    snap, tree, _ = _get_tree(pid, wid, max_elements=FULL_MAX_ELEMENTS, timeout_ms=FULL_TIMEOUT_MS)
     return {
         "ok": True,
         "title": _parse_window_title(tree),
         "generating": _is_generating(tree),
+        "waiting_approval": _is_waiting_approval(tree),
         "reply": _extract_reply_full(pid, wid, snap, tree),
     }
 
@@ -491,6 +730,7 @@ def gemini_delegate(
     wait: bool = True,
     timeout_sec: int = 180,
     save_as: str = "",
+    auto_approve_readonly: bool = False,
 ) -> Dict[str, Any]:
     prompt = (prompt or "").strip()
     if not prompt:
@@ -510,7 +750,7 @@ def gemini_delegate(
             lane_cfg = (reg.get("lanes") or {}).get(lane)
             if not lane_cfg:
                 return {"ok": False, "error": f"未找到专题 lane: {lane}，请先运行 init-lane"}
-            _, tree_pre, _ = _get_tree(pid, wid, max_elements=180)
+            _, tree_pre, _ = _get_tree(pid, wid, max_elements=180, timeout_ms=POLL_TIMEOUT_MS)
             pre_chats = _parse_chats(tree_pre)
             prev_top_chat_id = pre_chats[0]["id"] if pre_chats else ""
             if (not new_chat) and lane_cfg.get("conversation_id"):
@@ -528,7 +768,7 @@ def gemini_delegate(
             if not nc.get("ok"):
                 return nc
 
-        snap, tree, _ = _get_tree(pid, wid, max_elements=160)
+        snap, tree, _ = _get_tree(pid, wid, max_elements=POLL_MAX_ELEMENTS, timeout_ms=POLL_TIMEOUT_MS)
         if _is_generating(tree):
             return {"ok": False, "error": "当前目标对话正在生成上一轮回复，请指定其他 lane 或设 new_chat=true"}
 
@@ -567,7 +807,7 @@ def gemini_delegate(
             diff_or_tree = str(obs_state.get("tree_diff") or obs_state.get("tree_markdown") or "")
             send_token = _find_token(snap2, diff_or_tree, r'\[(\d+)\]\s+AXButton\s+\(提交\)')
             if not send_token:
-                snap2, tree2, _ = _get_tree(pid, wid, max_elements=160)
+                snap2, tree2, _ = _get_tree(pid, wid, max_elements=POLL_MAX_ELEMENTS, timeout_ms=POLL_TIMEOUT_MS)
                 send_token = _find_token(snap2, tree2, r'\[(\d+)\]\s+AXButton\s+\(提交\)') or _find_token(
                     snap2, tree2, r'\[(\d+)\]\s+AXButton[^\n]*id=send_button'
                 )
@@ -580,11 +820,10 @@ def gemini_delegate(
             return {"ok": False, "error": f"点击提交按钮失败: {click_res}"}
 
         started_at = time.time()
-        # 刚发完如果是新对话，稍等 1.5s 抓取新创建的 conversation_id 绑定到 lane
         bound_cid = lane_cfg.get("conversation_id", "") if lane_cfg else ""
         if lane_cfg and (new_chat or not bound_cid):
             time.sleep(1.5)
-            _, tree_post, _ = _get_tree(pid, wid, max_elements=180)
+            _, tree_post, _ = _get_tree(pid, wid, max_elements=180, timeout_ms=POLL_TIMEOUT_MS)
             post_chats = _parse_chats(tree_post)
             if post_chats and post_chats[0]["id"] != prev_top_chat_id:
                 bound_cid = post_chats[0]["id"]
@@ -608,32 +847,67 @@ def gemini_delegate(
         _append_log({"event": "delegate_async", "lane": lane, "conversation_id": bound_cid, "prompt": prompt[:300]})
         return out
 
-    # 阶段 2：无锁轮询等待生成结束（若期间切过别的对话，收菜时会自动切回 bound_cid）
+    # 阶段 2：轻量轮询等待生成结束，确认完成后再拉一次全量树收菜
     seen_generating = False
     deadline = started_at + max(15, int(timeout_sec))
     last_tree = ""
     while time.time() < deadline:
         time.sleep(3.0)
+        done_now = False
+        waiting_app = False
+        reply_now = ""
+        tree_now = ""
         with _ui_lock(timeout_sec=30.0):
             if bound_cid:
-                _, t_chk, _ = _get_tree(pid, wid, max_elements=140)
+                _, t_chk, _ = _get_tree(pid, wid, max_elements=POLL_MAX_ELEMENTS, timeout_ms=POLL_TIMEOUT_MS)
                 if not _is_generating(t_chk):
-                    # 确保在目标对话上读状态
                     gemini_switch_chat(bound_cid)
-            snap_now, tree_now, _ = _get_tree(pid, wid, max_elements=1500, timeout_ms=8000)
-            gen = _is_generating(tree_now)
-            reply_now = _extract_last_reply(tree_now)
-            has_feedback_bar = ("id=thumb-up-unselected" in tree_now) or ("id=copy-button" in tree_now)
-            done_now = (not gen) and (
-                (seen_generating and (has_feedback_bar or reply_now))
-                or (has_feedback_bar and reply_now and reply_now != prev_reply)
-            )
-            if done_now:
-                reply_now = _extract_reply_full(pid, wid, snap_now, tree_now)
-        last_tree = tree_now
-        if gen:
-            seen_generating = True
-            continue
+            snap_light, tree_light, _ = _get_tree(pid, wid, max_elements=POLL_MAX_ELEMENTS, timeout_ms=POLL_TIMEOUT_MS)
+            last_tree = tree_light
+            if _is_waiting_approval(tree_light):
+                if auto_approve_readonly and _try_auto_approve_readonly(pid, wid, snap_light, tree_light):
+                    seen_generating = True
+                    continue
+                waiting_app = True
+            else:
+                gen = _is_generating(tree_light)
+                if gen:
+                    seen_generating = True
+                    continue
+                # 轻量态已停止生成：拉一次全量树确认并防截断收菜
+                snap_full, tree_now, _ = _get_tree(pid, wid, max_elements=FULL_MAX_ELEMENTS, timeout_ms=FULL_TIMEOUT_MS)
+                last_tree = tree_now
+                if _is_generating(tree_now):
+                    seen_generating = True
+                    continue
+                if _is_waiting_approval(tree_now):
+                    if auto_approve_readonly and _try_auto_approve_readonly(pid, wid, snap_full, tree_now):
+                        seen_generating = True
+                        continue
+                    waiting_app = True
+                else:
+                    reply_preview = _extract_last_reply(tree_now)
+                    has_feedback_bar = ("id=thumb-up-unselected" in tree_now) or ("id=copy-button" in tree_now)
+                    done_now = (seen_generating and (has_feedback_bar or bool(reply_preview))) or (
+                        has_feedback_bar and bool(reply_preview) and reply_preview != prev_reply
+                    )
+                    if done_now:
+                        reply_now = _extract_reply_full(pid, wid, snap_full, tree_now)
+
+        if waiting_app:
+            elapsed = round(time.time() - started_at, 1)
+            return {
+                "ok": True,
+                "completed": False,
+                "waiting_approval": True,
+                "elapsed_sec": elapsed,
+                "lane": lane or None,
+                "conversation_id": bound_cid or None,
+                "title": _parse_window_title(last_tree),
+                "reply": "",
+                "note": "Gemini App 正在等待用户审批工具调用，请手动确认后调用 gemini_collect 收菜。",
+            }
+
         if done_now:
             elapsed = round(time.time() - started_at, 1)
             chats_now = _parse_chats(tree_now)
@@ -647,6 +921,7 @@ def gemini_delegate(
             out = {
                 "ok": True,
                 "completed": True,
+                "waiting_approval": False,
                 "elapsed_sec": elapsed,
                 "lane": lane or None,
                 "conversation_id": top_chat_id or None,
@@ -669,6 +944,7 @@ def gemini_delegate(
         "ok": True,
         "completed": False,
         "timed_out": True,
+        "waiting_approval": _is_waiting_approval(last_tree),
         "elapsed_sec": elapsed,
         "lane": lane or None,
         "conversation_id": bound_cid or None,
@@ -679,8 +955,14 @@ def gemini_delegate(
     return out
 
 
-def gemini_collect(lane: str, wait: bool = False, timeout_sec: int = 180, save_as: str = "") -> Dict[str, Any]:
-    """按专题切回对应对话收菜：读取最新回复，可选等待完成并自动落盘到 outbox/。"""
+def gemini_collect(
+    lane: str,
+    wait: bool = False,
+    timeout_sec: int = 180,
+    save_as: str = "",
+    auto_approve_readonly: bool = False,
+) -> Dict[str, Any]:
+    """按专题切回对应对话收菜：轻量轮询等待，完成后全量拉取最新回复并可选落盘到 outbox/。"""
     reg = _load_lanes()
     lane_cfg = (reg.get("lanes") or {}).get(lane)
     if not lane_cfg:
@@ -700,26 +982,61 @@ def gemini_collect(lane: str, wait: bool = False, timeout_sec: int = 180, save_a
             sw = gemini_switch_chat(cid)
             if not sw.get("ok"):
                 return sw
-            snap, tree, _ = _get_tree(pid, wid, max_elements=1500, timeout_ms=8000)
-            gen = _is_generating(tree)
-            reply = _extract_reply_full(pid, wid, snap, tree) if not gen else _extract_last_reply(tree)
-        if not gen or not wait or time.time() >= deadline:
-            saved_path = ""
-            if (not gen) and save_as and reply:
-                out_p = Path(lane_cfg["outbox_dir"]) / Path(save_as).name
-                out_p.parent.mkdir(parents=True, exist_ok=True)
-                out_p.write_text(reply + "\n", encoding="utf-8")
-                saved_path = str(out_p)
-            return {
-                "ok": True,
-                "lane": lane,
-                "conversation_id": cid,
-                "generating": gen,
-                "completed": not gen,
-                "title": _parse_window_title(tree),
-                "saved_path": saved_path or None,
-                "reply": reply,
-            }
+            snap_light, tree_light, _ = _get_tree(pid, wid, max_elements=POLL_MAX_ELEMENTS, timeout_ms=POLL_TIMEOUT_MS)
+            waiting_app = _is_waiting_approval(tree_light)
+            if waiting_app and auto_approve_readonly and _try_auto_approve_readonly(pid, wid, snap_light, tree_light):
+                gen = True
+                waiting_app = False
+            else:
+                gen = _is_generating(tree_light)
+
+            should_finish = waiting_app or (not gen) or (not wait) or (time.time() >= deadline)
+            if should_finish:
+                if waiting_app:
+                    return {
+                        "ok": True,
+                        "lane": lane,
+                        "conversation_id": cid,
+                        "generating": False,
+                        "waiting_approval": True,
+                        "completed": False,
+                        "title": _parse_window_title(tree_light),
+                        "saved_path": None,
+                        "reply": "",
+                    }
+                snap_full, tree_full, _ = _get_tree(pid, wid, max_elements=FULL_MAX_ELEMENTS, timeout_ms=FULL_TIMEOUT_MS)
+                gen_full = _is_generating(tree_full)
+                waiting_full = _is_waiting_approval(tree_full)
+                if waiting_full:
+                    return {
+                        "ok": True,
+                        "lane": lane,
+                        "conversation_id": cid,
+                        "generating": False,
+                        "waiting_approval": True,
+                        "completed": False,
+                        "title": _parse_window_title(tree_full),
+                        "saved_path": None,
+                        "reply": "",
+                    }
+                reply = _extract_reply_full(pid, wid, snap_full, tree_full) if not gen_full else _extract_last_reply(tree_full)
+                saved_path = ""
+                if (not gen_full) and save_as and reply:
+                    out_p = Path(lane_cfg["outbox_dir"]) / Path(save_as).name
+                    out_p.parent.mkdir(parents=True, exist_ok=True)
+                    out_p.write_text(reply + "\n", encoding="utf-8")
+                    saved_path = str(out_p)
+                return {
+                    "ok": True,
+                    "lane": lane,
+                    "conversation_id": cid,
+                    "generating": gen_full,
+                    "waiting_approval": False,
+                    "completed": not gen_full,
+                    "title": _parse_window_title(tree_full),
+                    "saved_path": saved_path or None,
+                    "reply": reply,
+                }
         time.sleep(3.0)
 
 
@@ -731,7 +1048,7 @@ def gemini_lanes_status() -> Dict[str, Any]:
     chats_by_id: Dict[str, str] = {}
     if win:
         with _ui_lock(timeout_sec=20.0):
-            _, tree, _ = _get_tree(int(win["pid"]), int(win["window_id"]), max_elements=200)
+            _, tree, _ = _get_tree(int(win["pid"]), int(win["window_id"]), max_elements=200, timeout_ms=POLL_TIMEOUT_MS)
         for ch in _parse_chats(tree):
             chats_by_id[ch["id"]] = ch["title"]
 
@@ -765,7 +1082,7 @@ def gemini_lanes_status() -> Dict[str, Any]:
 MCP_TOOLS = [
     {
         "name": "gemini_status",
-        "description": "查看本机 Gemini macOS App 运行状态、当前对话标题以及是否正在生成回复。",
+        "description": "查看本机 Gemini macOS App 运行状态、当前对话标题、是否正在生成以及是否等待工具审批。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
@@ -790,6 +1107,7 @@ MCP_TOOLS = [
                 "wait": {"type": "boolean", "description": "是否等待回复完成并返回正文，默认 true；设为 false 可排队发送后立即返回实现多专题并发跑。"},
                 "timeout_sec": {"type": "integer", "description": "等待超时秒数，默认 180。"},
                 "save_as": {"type": "string", "description": "可选文件名（如 report.md），完成后自动保存到该 lane 的 outbox/ 目录。"},
+                "auto_approve_readonly": {"type": "boolean", "description": "可选，默认 false；开启时仅自动放行白名单内的纯只读 MCP 审批卡。"},
             },
             "required": ["prompt"],
             "additionalProperties": False,
@@ -805,6 +1123,7 @@ MCP_TOOLS = [
                 "wait": {"type": "boolean", "description": "若仍在生成中是否等待完成，默认 false"},
                 "timeout_sec": {"type": "integer", "description": "等待超时秒数，默认 180"},
                 "save_as": {"type": "string", "description": "可选文件名，完成后自动落盘到该 lane 的 outbox/"},
+                "auto_approve_readonly": {"type": "boolean", "description": "可选，默认 false；开启时仅自动放行白名单内的纯只读 MCP 审批卡。"},
             },
             "required": ["lane"],
             "additionalProperties": False,
@@ -880,6 +1199,7 @@ def _handle_mcp_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 wait=bool(args.get("wait", True)),
                 timeout_sec=int(args.get("timeout_sec", 180)),
                 save_as=str(args.get("save_as") or ""),
+                auto_approve_readonly=bool(args.get("auto_approve_readonly", False)),
             )
         elif name == "gemini_collect":
             res = gemini_collect(
@@ -887,6 +1207,7 @@ def _handle_mcp_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 wait=bool(args.get("wait", False)),
                 timeout_sec=int(args.get("timeout_sec", 180)),
                 save_as=str(args.get("save_as") or ""),
+                auto_approve_readonly=bool(args.get("auto_approve_readonly", False)),
             )
         elif name == "gemini_lanes_status":
             res = gemini_lanes_status()
@@ -913,7 +1234,7 @@ def _handle_rpc(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             "result": {
                 "protocolVersion": str(params.get("protocolVersion") or "2024-11-05"),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "agy-gemini-bridge", "version": "1.0.0"},
+                "serverInfo": {"name": "agy-gemini-bridge", "version": "1.1.0"},
             },
         }
     if method == "ping":
@@ -953,6 +1274,7 @@ def main() -> None:
     sub.add_parser("read", help="读取 Gemini App 最后一轮回复")
     p_wait = sub.add_parser("wait", help="等待当前正在生成的回复完成并读取")
     p_wait.add_argument("--timeout", type=int, default=180, help="等待超时秒数")
+    p_wait.add_argument("--auto-approve-readonly", action="store_true", help="仅自动放行白名单只读 MCP 审批卡（默认关闭）")
     sub.add_parser("new-chat", help="在 Gemini App 新建对话")
     sub.add_parser("list-notebooks", help="列出全部笔记本")
     sub.add_parser("list-chats", help="列出全部对话")
@@ -962,6 +1284,7 @@ def main() -> None:
     p_col.add_argument("--wait", action="store_true")
     p_col.add_argument("--timeout", type=int, default=180)
     p_col.add_argument("--save-as", default="")
+    p_col.add_argument("--auto-approve-readonly", action="store_true", help="仅自动放行白名单只读 MCP 审批卡（默认关闭）")
     p_nb = sub.add_parser("create-notebook", help="幂等创建笔记本")
     p_nb.add_argument("--name", required=True, help="笔记本名称")
     p_onb = sub.add_parser("open-notebook", help="打开指定笔记本")
@@ -979,6 +1302,7 @@ def main() -> None:
     p_del.add_argument("--no-wait", action="store_true", help="发送后立即返回不等待（支持多专题并发跑）")
     p_del.add_argument("--timeout", type=int, default=180, help="等待超时秒数")
     p_del.add_argument("--save-as", default="", help="完成后自动保存到该 lane 的 outbox/ 文件名")
+    p_del.add_argument("--auto-approve-readonly", action="store_true", help="仅自动放行白名单只读 MCP 审批卡（默认关闭）")
 
     args = parser.parse_args()
     if args.cmd in (None, "mcp"):
@@ -989,7 +1313,16 @@ def main() -> None:
     elif args.cmd == "read":
         print(json.dumps(gemini_read_last_reply(), ensure_ascii=False, indent=2))
     elif args.cmd == "wait":
-        print(json.dumps(gemini_wait_reply(timeout_sec=args.timeout), ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                gemini_wait_reply(
+                    timeout_sec=args.timeout,
+                    auto_approve_readonly=args.auto_approve_readonly,
+                ),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
     elif args.cmd == "new-chat":
         print(json.dumps(gemini_new_chat(), ensure_ascii=False, indent=2))
     elif args.cmd == "list-notebooks":
@@ -999,7 +1332,19 @@ def main() -> None:
     elif args.cmd == "lanes-status":
         print(json.dumps(gemini_lanes_status(), ensure_ascii=False, indent=2))
     elif args.cmd == "collect":
-        print(json.dumps(gemini_collect(args.lane, wait=args.wait, timeout_sec=args.timeout, save_as=args.save_as), ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                gemini_collect(
+                    args.lane,
+                    wait=args.wait,
+                    timeout_sec=args.timeout,
+                    save_as=args.save_as,
+                    auto_approve_readonly=args.auto_approve_readonly,
+                ),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
     elif args.cmd == "create-notebook":
         print(json.dumps(gemini_create_notebook(args.name), ensure_ascii=False, indent=2))
     elif args.cmd == "open-notebook":
@@ -1016,6 +1361,7 @@ def main() -> None:
             wait=not args.no_wait,
             timeout_sec=args.timeout,
             save_as=args.save_as,
+            auto_approve_readonly=args.auto_approve_readonly,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
 

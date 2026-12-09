@@ -124,6 +124,8 @@ def load_state() -> dict:
         "group_nodes": {},
         "account_nodes": {},
         "account_expected_countries": {},
+        "account_exit_ips": {},
+        "model_tiers": {},
         "last_gemini_active_slot": "",
         "workspace_groups": {},
         "sync_agy_cli": True,
@@ -150,6 +152,16 @@ def load_state() -> dict:
                     base["account_nodes"] = loaded["account_nodes"]
                 if isinstance(loaded.get("account_expected_countries"), dict):
                     base["account_expected_countries"] = loaded["account_expected_countries"]
+                if isinstance(loaded.get("account_exit_ips"), dict):
+                    base["account_exit_ips"] = {
+                        k: v for k, v in loaded["account_exit_ips"].items()
+                        if isinstance(k, str) and isinstance(v, dict)
+                    }
+                if isinstance(loaded.get("model_tiers"), dict):
+                    base["model_tiers"] = {
+                        k: str(v) for k, v in loaded["model_tiers"].items()
+                        if isinstance(k, str) and v is not None
+                    }
                 if isinstance(loaded.get("last_gemini_active_slot"), str):
                     base["last_gemini_active_slot"] = loaded["last_gemini_active_slot"]
                 if isinstance(loaded.get("workspace_groups"), dict):
@@ -206,11 +218,14 @@ def auto_backup_state(retention_days: int = 15) -> Optional[Path]:
 
 
 def save_state(state: dict) -> None:
-    """使用临时文件 + os.replace 原子落盘，避免写入中断损坏 JSON"""
+    """使用临时文件 + fsync + os.replace 原子落盘，避免写入中断或断电损坏 JSON"""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = STATE_DIR / f"state.json.{os.getpid()}.tmp"
     payload = json.dumps(state, ensure_ascii=False, indent=2)
-    tmp.write_text(payload, encoding="utf-8")
+    with tmp.open("w", encoding="utf-8") as f:
+        f.write(payload)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, STATE_FILE)
     auto_backup_state()
 
@@ -5464,14 +5479,17 @@ def run_doctor(state: dict) -> dict:
     if exit_ip:
         rid_cur, _ = detect_running_instance()
         if rid_cur:
-            acc_ips = state.setdefault("account_exit_ips", {})
-            acc_ips[rid_cur] = {
+            ip_entry = {
                 "ip": exit_ip,
                 "country": str(net.get("country") or ""),
                 "updated_ts": int(time.time()),
             }
+            state.setdefault("account_exit_ips", {})[rid_cur] = ip_entry
             try:
-                save_state(state)
+                with state_lock(shared=False):
+                    fresh_state = load_state()
+                    fresh_state.setdefault("account_exit_ips", {})[rid_cur] = ip_entry
+                    save_state(fresh_state)
             except Exception:
                 pass
     if net.get("clean_for_antigravity"):

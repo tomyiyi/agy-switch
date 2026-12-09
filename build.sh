@@ -7,6 +7,22 @@ APP_VERSION="8.0.0"
 APP_BUNDLE="$ROOT_DIR/$APP_NAME"
 ICONSET="/tmp/AGYSwitch.iconset"
 ICON_PNG="$ROOT_DIR/macos/icon_1024.png"
+CHECK_ONLY=0
+
+if [ "${1:-}" = "--check-only" ]; then
+  CHECK_ONLY=1
+fi
+
+echo "0/5 工程质量门禁（Python 语法 + 单元测试）..."
+/usr/bin/python3 -m py_compile "$ROOT_DIR/server.py" "$ROOT_DIR/scripts/agy_gemini_bridge.py"
+/usr/bin/python3 -m unittest discover -s "$ROOT_DIR/tests" -v >/dev/null
+
+if [ "$CHECK_ONLY" -eq 1 ]; then
+  echo "1/1 Swift 零警告类型检查 (--check-only)..."
+  swiftc -warnings-as-errors -typecheck "$ROOT_DIR"/macos/Sources/*.swift
+  echo "✅ AGY Switch 质量门禁检查全部通过（--check-only，未重新打包安装）！"
+  exit 0
+fi
 
 echo "1/5 生成 1024px 视网膜图标..."
 swift "$ROOT_DIR/macos/make_icon.swift" "$ICON_PNG" >/dev/null
@@ -47,7 +63,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
 </plist>
 EOF
 
-swiftc -O "$ROOT_DIR"/macos/Sources/*.swift -o "$APP_BUNDLE/Contents/MacOS/AgySwitch"
+swiftc -O -warnings-as-errors "$ROOT_DIR"/macos/Sources/*.swift -o "$APP_BUNDLE/Contents/MacOS/AgySwitch"
 
 echo "3/5 执行 Ad-hoc 签名稳定 macOS AppleEvents 权限..."
 codesign --force --deep --sign - "$APP_BUNDLE"
