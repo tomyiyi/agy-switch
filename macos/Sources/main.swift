@@ -778,9 +778,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return a.displayEmail.isEmpty ? base : "\(base) · \(a.displayEmail)"
         } ?? (activeId.isEmpty ? "无运行实例" : activeId)
 
-        let headerItem = NSMenuItem(title: "当前运行：\(activeTag)", action: nil, keyEquivalent: "")
+        let headerItem = NSMenuItem(title: "⚡ Antigravity 正在使用：\(activeTag)", action: nil, keyEquivalent: "")
         headerItem.isEnabled = false
         menu.addItem(headerItem)
+
+        let geminiActiveAcc = store.geminiStatus?.accounts.first(where: { $0.running })
+        let geminiNativeSlot = store.geminiStatus?.active_slot ?? ""
+        let geminiActiveTag: String = {
+            if let g = geminiActiveAcc {
+                if g.id == "main", !geminiNativeSlot.isEmpty {
+                    return "\(g.label) (\(geminiNativeSlot))"
+                }
+                return g.label
+            }
+            if !geminiNativeSlot.isEmpty {
+                return "未启动（上次槽位 \(geminiNativeSlot)）"
+            }
+            return "未启动"
+        }()
+        let geminiHeaderItem = NSMenuItem(title: "✨ Gemini App 正在使用：\(geminiActiveTag)", action: nil, keyEquivalent: "")
+        geminiHeaderItem.isEnabled = false
+        menu.addItem(geminiHeaderItem)
 
         if let top = store.topRecommendedAccount {
             let reason = top.recommendTag.isEmpty ? "跨组首选" : top.recommendTag
@@ -875,7 +893,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             gHeader.isEnabled = false
             menu.addItem(gHeader)
             for gAcc in gAccounts.prefix(8) {
-                let badge = gAcc.running ? " ● 运行中" : (gAcc.logged_in ? "" : " · 待登录")
+                let badge = gAcc.running ? " ● 正在使用" : (gAcc.logged_in ? " · 就绪备用" : " · 待登录")
                 let gItem = NSMenuItem(
                     title: "  \(gAcc.label)\(badge)",
                     action: #selector(menuSwitchGeminiAccount(_:)),

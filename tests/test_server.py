@@ -1735,6 +1735,123 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertEqual(res[free_email]["g4_flash_pct"], 100)
             self.assertIsNone(res[free_email]["g4_neon_pct"])
 
+    def test_sync_gemini_shared_assets_updates_existing_mcp_store_and_preserves_auth(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            g_multi = root / "g_multi"
+            main_data = home / "Library" / "Application Support" / "com.google.GeminiMacOS" / "Data"
+            main_data.mkdir(parents=True)
+            main_mcp = main_data / "custom-local-mcp-servers.store"
+            conn = sqlite3.connect(str(main_mcp))
+            conn.execute("CREATE TABLE mcp (id TEXT PRIMARY KEY)")
+            conn.execute("INSERT INTO mcp VALUES ('desktop-commander')")
+            conn.commit()
+            conn.close()
+
+            inst_data = g_multi / "2-backup" / "Library" / "Application Support" / "com.google.GeminiMacOS" / "Data"
+            (inst_data / "user1").mkdir(parents=True)
+            auth_file = inst_data / "user1" / "auth"
+            auth_file.write_text("KEEP-AUTH-SECRET", encoding="utf-8")
+            dst_mcp = inst_data / "custom-local-mcp-servers.store"
+            dst_mcp.write_text("old-mcp-store", encoding="utf-8")
+
+            with mock.patch.object(server, "HOME", home), mock.patch.object(server, "GEMINI_MULTI_DIR", g_multi):
+                res = server.sync_gemini_shared_assets("2-backup")
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["mcp_synced"], 1)
+            self.assertTrue((inst_data / "custom-local-mcp-servers.store.bak").is_file())
+            self.assertEqual(auth_file.read_text(encoding="utf-8"), "KEEP-AUTH-SECRET")
+            c2 = sqlite3.connect(str(dst_mcp))
+            rows = [r[0] for r in c2.execute("SELECT id FROM mcp").fetchall()]
+            c2.close()
+            self.assertEqual(rows, ["desktop-commander"])
+
+    def test_sync_gemini_shared_assets_merges_folder_bookmarks_across_native_slots(self):
+        import plistlib
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            g_multi = root / "g_multi"
+            main_data = home / "Library" / "Application Support" / "com.google.GeminiMacOS" / "Data"
+            (main_data / "user1").mkdir(parents=True)
+            (main_data / "user2").mkdir(parents=True)
+            (main_data / "user5").mkdir(parents=True)
+            prefs = home / "Library" / "Preferences"
+            prefs.mkdir(parents=True)
+            plist_path = prefs / "com.google.GeminiMacOS.plist"
+
+            bm_ws = b"book\x00/Users/tom/Desktop/workspace\x00end"
+            bm_3tb = b"book\x00/Volumes/100.124.49.41\x00end"
+            bm_wb = b"book\x00/Users/tom/WorkBuddy\x00end"
+            initial_pl = {
+                "user1_connected_folders_bookmarks": {"U1-WS": bm_ws},
+                "user2_connected_folders_bookmarks": {"U2-WS": bm_ws, "U2-3TB": bm_3tb, "U2-WB": bm_wb},
+                "user2_other_flag": True,
+            }
+            plist_path.write_bytes(plistlib.dumps(initial_pl, fmt=plistlib.FMT_BINARY))
+
+            with mock.patch.object(server, "HOME", home), mock.patch.object(server, "GEMINI_MULTI_DIR", g_multi):
+                res = server.sync_gemini_shared_assets()
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["bookmarks_total"], 3)
+            self.assertIn("user1", res["bookmarks_synced_slots"])
+            self.assertIn("user5", res["bookmarks_synced_slots"])
+            self.assertTrue((prefs / "com.google.GeminiMacOS.plist.bak-bookmarks").is_file())
+
+            updated = plistlib.loads(plist_path.read_bytes())
+            self.assertTrue(updated["user2_other_flag"])
+            self.assertEqual(len(updated["user1_connected_folders_bookmarks"]), 3)
+            self.assertEqual(len(updated["user2_connected_folders_bookmarks"]), 3)
+            self.assertEqual(len(updated["user5_connected_folders_bookmarks"]), 3)
+
+    def test_pick_best_candidates_skips_duplicate_slot(self):
+        accounts = [
+            {
+                "id": "6-tomyi0705", "email": "tomyi0705@gmail.com", "family_group": "A",
+                "solo_group": True, "logged_in": True, "health": "ok", "app_exists": True,
+                "running": True, "flagged": False, "turns_5h": 1, "turns_7d": 5, "latest_mtime": 100,
+                "duplicate_of": "",
+            },
+            {
+                "id": "main", "email": "tomyi0702@gmail.com", "family_group": "B",
+                "solo_group": True, "logged_in": True, "health": "ok", "app_exists": True,
+                "running": False, "flagged": False, "turns_5h": 0, "turns_7d": 2, "latest_mtime": 50,
+                "duplicate_of": "",
+            },
+            {
+                "id": "7-tomyi0702", "email": "tomyi0702@gmail.com", "family_group": "C",
+                "solo_group": True, "logged_in": True, "health": "ok", "app_exists": True,
+                "running": False, "flagged": False, "turns_5h": 0, "turns_7d": 0, "latest_mtime": 10,
+                "duplicate_of": "main",
+            },
+        ]
+        ranked = server.pick_best_candidates(accounts, "6-tomyi0705")
+        self.assertEqual([a["id"] for a in ranked], ["main"])
+
+    def test_handoff_isolates_projects_and_backups_previous_gemini_handoff(self):
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "HANDOFF_GEMINI.md").write_text("# Old Project A Handoff\n", encoding="utf-8")
+            with mock.patch.object(server, "inspect_gemini_native_state", return_value={"native_slots": ["user1"], "active_slot": "user1", "recent_tasks": []}), \
+                 mock.patch.object(server.subprocess, "run"):
+                res_a = server.generate_gemini_handoff(str(ws), note="项目 A 进度", project="agy-switch")
+                res_b = server.generate_gemini_handoff(str(ws), note="项目 B 进度", project="OpenCreator")
+
+            self.assertEqual(res_a["project_slug"], "agy-switch")
+            self.assertEqual(res_b["project_slug"], "opencreator")
+            proj_a = ws / ".handoff_projects" / "agy-switch_gemini.md"
+            proj_b = ws / ".handoff_projects" / "opencreator_gemini.md"
+            self.assertTrue(proj_a.is_file())
+            self.assertTrue(proj_b.is_file())
+            self.assertIn("项目 A 进度", proj_a.read_text(encoding="utf-8"))
+            self.assertIn("项目 B 进度", proj_b.read_text(encoding="utf-8"))
+            backups = list((ws / ".handoff_history").glob("HANDOFF_GEMINI_*.md"))
+            self.assertGreaterEqual(len(backups), 1)
+            self.assertIn("Old Project A Handoff", backups[0].read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,6 +14,7 @@ import http.client
 import json
 import os
 import plistlib
+import struct
 import re
 import signal
 import shutil
@@ -1529,6 +1530,7 @@ def pick_best_candidates(accounts: list, running_id: str, preferred_group: str =
         and not a["running"]
         and not a["flagged"]
         and not a.get("email_mismatch", False)
+        and not a.get("duplicate_of")
         and not (active_email and (a.get("email") or "").strip().lower() == active_email)
     ]
 
@@ -2676,8 +2678,42 @@ def sync_handoff_to_3tb(content: str, filename: str = "HANDOFF_AUTO.md") -> Opti
         return None
 
 
-def generate_handoff(workspace: str, transcript_path: str = "", max_turns: int = 12, extra_note: str = "") -> dict:
-    """生成 HANDOFF_AUTO.md（附带 git status 摘要与用户特别交代），归档旧交接单并复制接力词到剪贴板"""
+def _project_handoff_slug(workspace: str, project: str = "") -> str:
+    """将项目名或工作区目录转为安全的文件名 slug，用于按项目分文件存储交接单防覆盖。"""
+    raw = (project or "").strip()
+    if not raw:
+        ws_path = Path(workspace or DEFAULT_WORKSPACE)
+        raw = ws_path.name or "workspace"
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", raw).strip("-._").lower()
+    return slug[:48] or "workspace"
+
+
+def _backup_handoff_file(out_path: Path, hist_dir: Path, prefix: str = "HANDOFF") -> str:
+    """覆写交接单前自动归档旧文件到 .handoff_history/（按前缀保留最近 10 份），防跨项目误覆盖。"""
+    if not out_path.is_file() or out_path.stat().st_size <= 0:
+        return ""
+    hist_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.fromtimestamp(out_path.stat().st_mtime).strftime("%Y%m%d_%H%M%S")
+    backup = hist_dir / f"{prefix}_{stamp}.md"
+    if backup.exists():
+        backup = hist_dir / f"{prefix}_{stamp}_{int(time.time() * 1000) % 1000:03d}.md"
+    backup_str = ""
+    try:
+        backup.write_bytes(out_path.read_bytes())
+        backup_str = str(backup)
+    except Exception:
+        pass
+    old_files = sorted(hist_dir.glob(f"{prefix}_*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for stale in old_files[10:]:
+        try:
+            stale.unlink()
+        except Exception:
+            pass
+    return backup_str
+
+
+def generate_handoff(workspace: str, transcript_path: str = "", max_turns: int = 12, extra_note: str = "", project: str = "") -> dict:
+    """生成 HANDOFF_AUTO.md（附带 git status 摘要与用户特别交代），按项目同步独立文件防覆盖，归档旧交接单并复制接力词到剪贴板"""
     ws = Path(workspace)
     if not ws.exists():
         raise ValueError(f"工作区目录不存在: {workspace}")
@@ -2723,12 +2759,16 @@ def generate_handoff(workspace: str, transcript_path: str = "", max_turns: int =
         pass
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    project_slug = _project_handoff_slug(workspace, project=project)
+    project_handoff_dir = ws / ".handoff_projects"
+    project_handoff_path = project_handoff_dir / f"{project_slug}_auto.md"
     note_block = f"\n## 给下一个号的特别交代\n{extra_note.strip()}\n" if extra_note.strip() else ""
     lines = [
         "# Antigravity 跨账号自动交接单 (HANDOFF_AUTO)",
         "",
         f"- **生成时间**: {now_str}",
         f"- **工作区**: `{workspace}`",
+        f"- **项目隔离档**: `{project_handoff_path}`（slug: `{project_slug}`）",
         f"- **原始日志**: `{transcript_path}`",
         note_block,
         git_summary,
@@ -2742,26 +2782,18 @@ def generate_handoff(workspace: str, transcript_path: str = "", max_turns: int =
         lines.append(content)
         lines.append("")
 
+    content_text = "\n".join(lines)
     out_path = ws / "HANDOFF_AUTO.md"
-    if out_path.exists() and out_path.stat().st_size > 0:
-        hist_dir = ws / ".handoff_history"
-        hist_dir.mkdir(exist_ok=True)
-        stamp = datetime.fromtimestamp(out_path.stat().st_mtime).strftime("%Y%m%d_%H%M%S")
-        backup = hist_dir / f"HANDOFF_{stamp}.md"
-        if backup.exists():
-            backup = hist_dir / f"HANDOFF_{stamp}_{int(time.time() * 1000) % 1000:03d}.md"
-        try:
-            backup.write_bytes(out_path.read_bytes())
-        except Exception:
-            pass
-        old_files = sorted(hist_dir.glob("HANDOFF_*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
-        for stale in old_files[10:]:
-            try:
-                stale.unlink()
-            except Exception:
-                pass
+    backup_file = _backup_handoff_file(out_path, ws / ".handoff_history", prefix="HANDOFF")
+    out_path.write_text(content_text, encoding="utf-8")
 
-    out_path.write_text("\n".join(lines), encoding="utf-8")
+    written_project_file = ""
+    try:
+        project_handoff_dir.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(project_handoff_path, content_text)
+        written_project_file = str(project_handoff_path)
+    except Exception:
+        pass
 
     try:
         subprocess.run(["/usr/bin/pbcopy"], input=RELAY_PROMPT, text=True, check=False, timeout=2)
@@ -2769,9 +2801,17 @@ def generate_handoff(workspace: str, transcript_path: str = "", max_turns: int =
         pass
 
     # 3TB 中心仓远程同步 (SSOT)
-    tb_synced_path = sync_handoff_to_3tb("\n".join(lines), filename=f"HANDOFF_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md")
+    tb_synced_path = sync_handoff_to_3tb(content_text, filename=f"HANDOFF_{project_slug}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md")
 
-    return {"handoff_path": str(out_path), "turns": len(turns), "clipboard": RELAY_PROMPT, "tb3_path": tb_synced_path}
+    return {
+        "handoff_path": str(out_path),
+        "project_slug": project_slug,
+        "project_handoff_file": written_project_file,
+        "backup_file": backup_file,
+        "turns": len(turns),
+        "clipboard": RELAY_PROMPT,
+        "tb3_path": tb_synced_path,
+    }
 
 
 def account_ag_dir(acc_id: str) -> Path:
@@ -3933,6 +3973,8 @@ export SSH_TTY=1
 export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 export ANTIGRAVITY_CREDENTIAL_SCOPE="{acc_id}"
 export GOMEMLIMIT=4GiB
+# 反甲：启动前把全局权限层同步进本实例（幂等、失败不阻塞启动）
+if [ -x "{HOME}/.local/bin/agy-sync-armor" ]; then "{HOME}/.local/bin/agy-sync-armor" >/dev/null 2>&1 || true; fi
 exec "/Applications/Antigravity.app/Contents/MacOS/Antigravity" --user-data-dir="{inst_dir}/data" --remote-debugging-port={ZH_UI_CDP_PORT} --remote-allow-origins=http://127.0.0.1:{ZH_UI_CDP_PORT} "$@"
 """,
         encoding="utf-8",
@@ -4118,10 +4160,230 @@ def inspect_gemini_native_state() -> dict:
     }
 
 
+def _bookmark_fingerprint(data: bytes) -> str:
+    """
+    为 macOS security-scoped bookmark 二进制数据生成稳定的目录去重指纹。
+    优先解析 macOS 'book' 二进制中的连续 0x00000101 UTF-8 路径段记录（100% 精确还原路径），
+    非标准格式回退到路径正则与原始字节 SHA-256。
+    """
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        return ""
+    raw = bytes(data)
+    if raw.startswith(b"book") and len(raw) >= 64:
+        parts: List[str] = []
+        pos = 48
+        n = len(raw)
+        while pos + 8 <= n:
+            slen, rtype = struct.unpack_from("<II", raw, pos)
+            if rtype == 0x00000101 and 1 <= slen <= 255 and pos + 8 + slen <= n:
+                val = raw[pos + 8:pos + 8 + slen].decode("utf-8", errors="ignore")
+                if val.startswith("file:///") or val == "Macintosh HD" or val.startswith("com.apple."):
+                    break
+                if parts or val in ("Users", "Volumes", "Applications", "opt", "Library", "System", "tmp", "var", "etc"):
+                    parts.append(val)
+                    pos += 8 + ((slen + 3) & ~3)
+                    continue
+            elif parts:
+                break
+            pos += 4
+        if parts:
+            return "path:/" + "/".join(parts)
+
+    text = raw.decode("utf-8", errors="ignore")
+    matches = re.findall(r"(?:/(?:Users|Volumes|Applications|opt)/[A-Za-z0-9._\-\u4e00-\u9fff/ ]+)", text)
+    cleaned = [m.strip().rstrip("/") for m in matches if len(m.strip().rstrip("/")) >= 6]
+    if cleaned:
+        return f"path:{max(cleaned, key=len)}"
+    return f"sha256:{hashlib.sha256(raw).hexdigest()}"
+
+
+def _sync_sqlite_or_file(src: Path, dst: Path) -> bool:
+    """
+    将主库（SQLite WAL 或普通文件）安全增量同步到目标路径：
+    - 若目标内容已与源一致则跳过；
+    - SQLite 文件优先通过只读 backup API 导出完整快照（自动合并 -wal 事务）；
+    - 目标已存在时先留 .bak 备份，再以临时文件 + os.replace 原子替换，并清理旧 -wal/-shm。
+    """
+    if not src.is_file():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.parent / f".{dst.name}.sync.tmp.{os.getpid()}"
+    try:
+        copied_via_sqlite = False
+        try:
+            header = src.read_bytes()[:16]
+            if header.startswith(b"SQLite format 3\x00"):
+                src_conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+                try:
+                    dst_conn = sqlite3.connect(str(tmp))
+                    try:
+                        src_conn.backup(dst_conn)
+                    finally:
+                        dst_conn.close()
+                    copied_via_sqlite = True
+                finally:
+                    src_conn.close()
+        except Exception:
+            copied_via_sqlite = False
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+
+        if not copied_via_sqlite:
+            shutil.copy2(str(src), str(tmp))
+
+        src_hash = hashlib.sha256(tmp.read_bytes()).hexdigest()
+        if dst.is_file():
+            dst_hash = hashlib.sha256(dst.read_bytes()).hexdigest()
+            if dst_hash == src_hash:
+                tmp.unlink(missing_ok=True)
+                return False
+            bak = dst.parent / f"{dst.name}.bak"
+            try:
+                shutil.copy2(str(dst), str(bak))
+            except OSError:
+                pass
+
+        os.replace(str(tmp), str(dst))
+        # 清理旧 WAL/SHM 残片，防止目标槽位启动时用旧 WAL 覆盖刚同步的新主库
+        for suffix in ("-wal", "-shm"):
+            side = dst.parent / f"{dst.name}{suffix}"
+            if side.exists():
+                try:
+                    side.unlink()
+                except OSError:
+                    pass
+        return True
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
+def _sync_gemini_folder_bookmarks_in_plist(
+    plist_path: Path,
+    extra_slots: Optional[List[str]] = None,
+    reference_bookmarks: Optional[Dict[str, bytes]] = None,
+) -> dict:
+    """
+    只读合并并补齐 com.google.GeminiMacOS.plist 中各原生槽位（user1/user2/...）的
+    connected_folders_bookmarks（绝不触碰任何 auth / token / account 键）。
+    写回前自动留 .bak-bookmarks 备份并原子替换。
+    """
+    result = {"updated": False, "synced_slots": [], "bookmarks_total": 0, "merged_bookmarks": {}}
+    if not plist_path.is_file() and not reference_bookmarks:
+        return result
+
+    try:
+        pl = plistlib.loads(plist_path.read_bytes()) if plist_path.is_file() else {}
+        if not isinstance(pl, dict):
+            return result
+    except Exception:
+        return result
+
+    # 1. 收集所有槽位名（已有书签键 + Data/user* 目录）
+    slot_set = set()
+    for k in pl.keys():
+        m = re.match(r"^(user\d+)_connected_folders_bookmarks$", str(k))
+        if m:
+            slot_set.add(m.group(1))
+    for s in (extra_slots or []):
+        if re.match(r"^user\d+$", str(s)):
+            slot_set.add(str(s))
+
+    if not slot_set:
+        return result
+
+    # 2. 按目录指纹构建去重后的基准书签集合（优先采用外部传入的 reference_bookmarks，再按书签数量从多到少合并）
+    merged: Dict[str, bytes] = {}
+    seen_fps = set()
+
+    def _absorb(bmap: dict) -> None:
+        if not isinstance(bmap, dict):
+            return
+        for uid, raw in bmap.items():
+            if not isinstance(uid, str) or not isinstance(raw, (bytes, bytearray)):
+                continue
+            raw_b = bytes(raw)
+            fp = _bookmark_fingerprint(raw_b)
+            if fp and fp in seen_fps:
+                continue
+            if fp:
+                seen_fps.add(fp)
+            merged[uid] = raw_b
+
+    if isinstance(reference_bookmarks, dict):
+        _absorb(reference_bookmarks)
+
+    slots_by_richness = sorted(
+        slot_set,
+        key=lambda s: len(pl.get(f"{s}_connected_folders_bookmarks") or {})
+        if isinstance(pl.get(f"{s}_connected_folders_bookmarks"), dict)
+        else 0,
+        reverse=True,
+    )
+    for slot in slots_by_richness:
+        _absorb(pl.get(f"{slot}_connected_folders_bookmarks"))
+
+    result["bookmarks_total"] = len(merged)
+    result["merged_bookmarks"] = dict(merged)
+    if not merged:
+        return result
+
+    # 3. 为每个槽位仅补齐缺失的目录书签（保留原槽位已有书签及其 UUID）
+    changed_slots = []
+    for slot in sorted(slot_set, key=natural_sort_key):
+        key = f"{slot}_connected_folders_bookmarks"
+        cur = pl.get(key)
+        cur_dict = dict(cur) if isinstance(cur, dict) else {}
+        cur_fps = {
+            _bookmark_fingerprint(bytes(v))
+            for v in cur_dict.values()
+            if isinstance(v, (bytes, bytearray))
+        }
+        added = False
+        for uid, raw_b in merged.items():
+            fp = _bookmark_fingerprint(raw_b)
+            if fp and fp in cur_fps:
+                continue
+            target_uid = uid if uid not in cur_dict else f"{uid}-{slot}"
+            cur_dict[target_uid] = raw_b
+            if fp:
+                cur_fps.add(fp)
+            added = True
+        if added:
+            pl[key] = cur_dict
+            changed_slots.append(slot)
+
+    if not changed_slots:
+        return result
+
+    # 4. 备份原 plist 后原子写回
+    try:
+        plist_path.parent.mkdir(parents=True, exist_ok=True)
+        if plist_path.is_file():
+            bak = plist_path.parent / f"{plist_path.name}.bak-bookmarks"
+            if not bak.exists():
+                shutil.copy2(str(plist_path), str(bak))
+        tmp = plist_path.parent / f".{plist_path.name}.sync.tmp.{os.getpid()}"
+        tmp.write_bytes(plistlib.dumps(pl, fmt=plistlib.FMT_BINARY))
+        os.replace(str(tmp), str(plist_path))
+        result["updated"] = True
+        result["synced_slots"] = changed_slots
+    except OSError:
+        pass
+    return result
+
+
 def sync_gemini_shared_assets(acc_id: str = "") -> dict:
     """
-    将主目录的 Desktop 工作区入口、~/.gemini/skills、~/.gemini/GEMINI.md 及 MCP 列表安全桥接到 Gemini 隔离实例，
-    彻底解决切到新账号后出现空白新目录、找不到原工作区与技能的问题（严守红线：绝不触碰 auth 登录凭据）。
+    将主目录的 Desktop 工作区入口、~/.gemini/skills、~/.gemini/GEMINI.md、最新 MCP 列表
+    以及原生文件夹书签（connected_folders_bookmarks）安全桥接到全部 Gemini 槽位，
+    彻底解决切号后丢失工作区、MCP 与 9 个目录书签的问题（严守红线：绝不触碰 user*/auth 登录凭据）。
     """
     targets: List[Path] = []
     if acc_id:
@@ -4133,8 +4395,22 @@ def sync_gemini_shared_assets(acc_id: str = "") -> dict:
         targets = [d for d in sorted(GEMINI_MULTI_DIR.iterdir(), key=lambda p: natural_sort_key(p.name)) if d.is_dir()]
 
     linked_items = 0
+    mcp_synced = 0
     synced_accounts = []
-    main_mcp_store = HOME / "Library" / "Application Support" / "com.google.GeminiMacOS" / "Data" / "custom-local-mcp-servers.store"
+    main_gm_data = HOME / "Library" / "Application Support" / "com.google.GeminiMacOS" / "Data"
+    main_mcp_store = main_gm_data / "custom-local-mcp-servers.store"
+    main_plist = HOME / "Library" / "Preferences" / "com.google.GeminiMacOS.plist"
+
+    # 0. 先同步主库 com.google.GeminiMacOS.plist 内全部原生槽位（user1/user2/user5...）的文件夹书签
+    native_slots: List[str] = []
+    if main_gm_data.is_dir():
+        for child in sorted(main_gm_data.iterdir(), key=lambda p: natural_sort_key(p.name)):
+            if child.is_dir() and re.match(r"^user\d+$", child.name):
+                native_slots.append(child.name)
+    bm_res = _sync_gemini_folder_bookmarks_in_plist(main_plist, extra_slots=native_slots)
+    merged_bookmarks = bm_res.get("merged_bookmarks") or {}
+    if bm_res.get("updated"):
+        linked_items += len(bm_res.get("synced_slots") or [])
 
     for inst_dir in targets:
         # 1. 共享真实 Desktop，保证在任意隔离沙箱内都能直接访问同一份 Desktop/workspace
@@ -4172,17 +4448,30 @@ def sync_gemini_shared_assets(acc_id: str = "") -> dict:
                 except OSError:
                     pass
 
-        # 3. 首次初始化时复制自定义 MCP 列表（只复制列表，绝不碰 user*/auth 登录态）
+        # 3. 持续增量同步主库自定义 MCP 列表（主库更新时原子替换，绝不碰 user*/auth 登录态）
         if main_mcp_store.is_file():
             dst_data = inst_dir / "Library" / "Application Support" / "com.google.GeminiMacOS" / "Data"
             dst_mcp = dst_data / "custom-local-mcp-servers.store"
-            if not dst_mcp.exists():
-                try:
-                    dst_data.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(str(main_mcp_store), str(dst_mcp))
-                    linked_items += 1
-                except OSError:
-                    pass
+            if _sync_sqlite_or_file(main_mcp_store, dst_mcp):
+                linked_items += 1
+                mcp_synced += 1
+
+        # 4. 同步基准文件夹书签到隔离槽位 plist（如存在或有基准书签）
+        if merged_bookmarks:
+            inst_plist = inst_dir / "Library" / "Preferences" / "com.google.GeminiMacOS.plist"
+            inst_slots: List[str] = list(native_slots) or ["user1"]
+            inst_gm_data = inst_dir / "Library" / "Application Support" / "com.google.GeminiMacOS" / "Data"
+            if inst_gm_data.is_dir():
+                for child in sorted(inst_gm_data.iterdir(), key=lambda p: natural_sort_key(p.name)):
+                    if child.is_dir() and re.match(r"^user\d+$", child.name) and child.name not in inst_slots:
+                        inst_slots.append(child.name)
+            inst_bm = _sync_gemini_folder_bookmarks_in_plist(
+                inst_plist,
+                extra_slots=inst_slots,
+                reference_bookmarks=merged_bookmarks,
+            )
+            if inst_bm.get("updated"):
+                linked_items += len(inst_bm.get("synced_slots") or [])
 
         synced_accounts.append(inst_dir.name)
 
@@ -4190,18 +4479,25 @@ def sync_gemini_shared_assets(acc_id: str = "") -> dict:
         "ok": True,
         "synced_accounts": synced_accounts,
         "linked_items": linked_items,
+        "mcp_synced": mcp_synced,
+        "bookmarks_synced_slots": bm_res.get("synced_slots") or [],
+        "bookmarks_total": bm_res.get("bookmarks_total", 0),
     }
 
 
-def generate_gemini_handoff(workspace: str, note: str = "") -> dict:
+def generate_gemini_handoff(workspace: str, note: str = "", project: str = "") -> dict:
     """
     为 Gemini App 切号（含原生 user1/user2 切换或隔离实例切换）生成工作区交接单 HANDOFF_GEMINI.md，
+    按项目同步独立文件到 .handoff_projects/<slug>_gemini.md 并在覆写前自动归档旧交接单，
     并生成自带工作区绝对路径与进度摘要的续接提示词复制到剪贴板，让新账号一键接上之前的工作。
     """
     ws = (workspace or DEFAULT_WORKSPACE).strip()
     ws_path = Path(ws)
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     native_info = inspect_gemini_native_state()
+    project_slug = _project_handoff_slug(ws, project=project)
+    project_handoff_dir = ws_path / ".handoff_projects"
+    project_handoff_file = project_handoff_dir / f"{project_slug}_gemini.md"
 
     # 采集 git status 与最近修改文件
     git_lines: List[str] = []
@@ -4217,15 +4513,19 @@ def generate_gemini_handoff(workspace: str, note: str = "") -> dict:
         except Exception:
             git_lines = []
 
-    # 读取现有 HANDOFF.md 或 HANDOFF_AUTO.md 作为跨端（Antigravity <-> Gemini App）上下文衔接
+    # 读取现有项目独立交接单 / HANDOFF.md / HANDOFF_AUTO.md 作为跨端上下文衔接
     existing_summary = ""
-    for fname in ("HANDOFF.md", "HANDOFF_AUTO.md"):
-        hp = ws_path / fname
+    candidate_files: List[Path] = [
+        project_handoff_dir / f"{project_slug}_auto.md",
+        ws_path / "HANDOFF.md",
+        ws_path / "HANDOFF_AUTO.md",
+    ]
+    for hp in candidate_files:
         if hp.is_file():
             try:
                 txt = hp.read_text(encoding="utf-8", errors="replace").strip()
                 if txt:
-                    existing_summary = f"（已关联 {fname}，共 {len(txt)} 字）\n" + txt[:1200]
+                    existing_summary = f"（已关联 {hp.name}，共 {len(txt)} 字）\n" + txt[:1200]
                     break
             except Exception:
                 pass
@@ -4235,6 +4535,7 @@ def generate_gemini_handoff(workspace: str, note: str = "") -> dict:
         "",
         f"- **生成时间**：{now_str}",
         f"- **共享工作区（请新账号直接操作此目录，勿在空白新目录重做）**：`{ws}`",
+        f"- **项目隔离档**：`{project_handoff_file}`（slug: `{project_slug}`）",
         f"- **原生槽位状态**：{', '.join(native_info['native_slots']) or '单账号'}（当前：{native_info['active_slot'] or '未知'}）",
     ]
     if note.strip():
@@ -4247,17 +4548,26 @@ def generate_gemini_handoff(workspace: str, note: str = "") -> dict:
     content = "\n".join(md_lines) + "\n"
     handoff_file = ws_path / "HANDOFF_GEMINI.md"
     written_path = ""
+    written_project_path = ""
+    backup_file = ""
     if ws_path.is_dir():
         try:
+            backup_file = _backup_handoff_file(handoff_file, ws_path / ".handoff_history", prefix="HANDOFF_GEMINI")
             _atomic_write_text(handoff_file, content)
             written_path = str(handoff_file)
+        except Exception:
+            pass
+        try:
+            project_handoff_dir.mkdir(parents=True, exist_ok=True)
+            _atomic_write_text(project_handoff_file, content)
+            written_project_path = str(project_handoff_file)
         except Exception:
             pass
 
     note_part = f"\n当前进度/交代：{note.strip()}" if note.strip() else ""
     relay_prompt = (
         f"请先进入并操作我的原工作区目录 `{ws}`（不要在新的空白目录重新开始）。\n"
-        f"请优先阅读 `{ws}/HANDOFF_GEMINI.md`（若存在 `HANDOFF.md` 或 `HANDOFF_AUTO.md` 也请一并查阅），"
+        f"请优先阅读 `{ws}/HANDOFF_GEMINI.md`（项目隔离档：`{project_handoff_file}`；若存在 `HANDOFF.md` 或 `HANDOFF_AUTO.md` 也请一并查阅），"
         f"直接接手继续刚才未完成的工作。{note_part}"
     )
     try:
@@ -4268,7 +4578,10 @@ def generate_gemini_handoff(workspace: str, note: str = "") -> dict:
     return {
         "ok": True,
         "workspace": ws,
+        "project_slug": project_slug,
         "handoff_file": written_path,
+        "project_handoff_file": written_project_path,
+        "backup_file": backup_file,
         "updated_at": now_str,
         "clipboard": relay_prompt,
         "preview": content,

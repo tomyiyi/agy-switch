@@ -378,17 +378,23 @@ struct CockpitStyleAccountCard: View {
                         .foregroundColor(DS.brandOrange)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                } else if !acc.duplicateTarget.isEmpty {
+                    Label(
+                        acc.displayEmail.isEmpty
+                            ? "与 \(acc.duplicateTarget) 重复"
+                            : "\(acc.displayEmail) · 与 \(acc.duplicateTarget) 重复",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(DS.brandOrange)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 } else if !acc.displayEmail.isEmpty {
                     Text(acc.displayEmail)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                } else if !acc.logged_in && !acc.duplicateTarget.isEmpty {
-                    Label("与 \(acc.duplicateTarget) 重复", systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundColor(DS.brandOrange)
-                        .lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 if acc.logged_in {
@@ -714,7 +720,7 @@ struct CompactMiniAccountCard: View {
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(DS.brandOrange)
                         .lineLimit(1)
-                } else if !acc.logged_in && !acc.duplicateTarget.isEmpty {
+                } else if !acc.duplicateTarget.isEmpty {
                     Text("与 \(acc.duplicateTarget) 撞车")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(DS.brandOrange)
@@ -800,8 +806,8 @@ struct AccountListRow: View {
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                     }
-                    let subEmail = (!acc.logged_in && !acc.duplicateTarget.isEmpty)
-                        ? "与 \(acc.duplicateTarget) 邮箱重复"
+                    let subEmail = !acc.duplicateTarget.isEmpty
+                        ? (acc.displayEmail.isEmpty ? "与 \(acc.duplicateTarget) 邮箱重复" : "\(acc.displayEmail) · 与 \(acc.duplicateTarget) 重复")
                         : (acc.displayEmail.isEmpty ? fam.cleanNote : acc.displayEmail)
                     Text(subEmail)
                         .font(DS.fontCaption)
