@@ -100,417 +100,38 @@ final class HUDWindow: NSPanel {
     }
 }
 
-// MARK: - 主窗口根视图
+// MARK: - 主窗口根视图（v8.5 极简 6 栏可折叠双色侧栏）
 struct MainRootView: View {
     @ObservedObject var store: SwitchStore
-    @State private var tab: SidebarTab = .dashboard
+    @State private var tab: PrimaryNavTab = .dashboard
+    @AppStorage("agy_sidebar_collapsed") private var sidebarCollapsed: Bool = false
     @State private var showToolbarNetworkPopover: Bool = false
     @State private var themeMode: String = ThemeManager.currentMode
-
-    private var isGeminiTab: Bool { tab == .gemini || tab == .geminiAccounts }
 
     private var inspectedAccount: AccountInfo? {
         guard let id = store.inspectedAccountId else { return nil }
         return store.status?.accounts.first(where: { $0.id == id })
     }
 
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? APP_VERSION
+    }
+
     var body: some View {
-        NavigationSplitView {
-            List(selection: $tab) {
-                Section {
-                    ForEach([SidebarTab.dashboard, .accounts, .analytics, .search, .handoff]) { item in
-                        HStack(spacing: 6) {
-                            Label {
-                                Text(item.rawValue)
-                                    .lineLimit(1)
-                            } icon: {
-                                Image(systemName: item.icon).foregroundColor(DS.brandBlue)
-                            }
-                            .font(.system(size: 13, weight: .medium))
-                            Spacer(minLength: 4)
-                            if item == .accounts, let cnt = store.status?.accounts.count, cnt > 0 {
-                                Text("\(cnt)")
-                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                    .foregroundColor(tab == item ? .white.opacity(0.9) : .secondary)
-                                    .padding(.horizontal, 5.5)
-                                    .padding(.vertical, 1)
-                                    .background(Capsule().fill(tab == item ? Color.white.opacity(0.22) : Color.primary.opacity(0.06)))
-                            }
-                        }
-                        .padding(.vertical, 1.5)
-                        .tag(item)
-                    }
-                } header: {
-                    HStack(spacing: 6) {
-                        Text("AGY")
-                            .font(.system(size: 9, weight: .heavy, design: .rounded))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(DS.brandBlue))
-                        Text("反重力 · Antigravity")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(DS.brandBlue)
-                            .lineLimit(1)
-                        Spacer()
-                        Circle()
-                            .fill(store.status?.running_id.isEmpty == false ? DS.brandGreen : Color.gray.opacity(0.45))
-                            .frame(width: 6, height: 6)
-                    }
-                    .padding(.top, 4)
-                    .padding(.bottom, 3)
-                }
+        HStack(spacing: 0) {
+            collapsibleSidebar
+                .frame(width: sidebarCollapsed ? 60 : 184)
+                .background(Theme.sidebarBg)
+                .animation(.easeInOut(duration: 0.18), value: sidebarCollapsed)
 
-                Section {
-                    HStack(spacing: 6) {
-                        Label {
-                            Text("总览与接力")
-                                .lineLimit(1)
-                        } icon: {
-                            Image(systemName: SidebarTab.gemini.icon).foregroundColor(DS.brandPurple)
-                        }
-                        .font(.system(size: 13, weight: .medium))
-                        Spacer(minLength: 4)
-                        if let slot = store.geminiStatus?.active_slot, !slot.isEmpty {
-                            Text(slot)
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                .foregroundColor(tab == .gemini ? .white.opacity(0.95) : DS.brandPurple)
-                                .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill(tab == .gemini ? Color.white.opacity(0.24) : DS.brandPurple.opacity(0.14)))
-                        }
-                    }
-                    .padding(.vertical, 1.5)
-                    .tag(SidebarTab.gemini)
+            Rectangle()
+                .fill(Theme.border)
+                .frame(width: 1)
 
-                    HStack(spacing: 6) {
-                        Label {
-                            Text("账号池")
-                                .lineLimit(1)
-                        } icon: {
-                            Image(systemName: SidebarTab.geminiAccounts.icon).foregroundColor(DS.brandPurple)
-                        }
-                        .font(.system(size: 13, weight: .medium))
-                        Spacer(minLength: 4)
-                        if let cnt = store.geminiStatus?.accounts.count, cnt > 0 {
-                            Text("\(cnt)")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundColor(tab == .geminiAccounts ? .white.opacity(0.9) : DS.brandPurple)
-                                .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(tab == .geminiAccounts ? Color.white.opacity(0.22) : DS.brandPurple.opacity(0.12)))
-                        }
-                    }
-                    .padding(.vertical, 1.5)
-                    .tag(SidebarTab.geminiAccounts)
-                } header: {
-                    HStack(spacing: 6) {
-                        Text("GEM")
-                            .font(.system(size: 9, weight: .heavy, design: .rounded))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(DS.brandPurple))
-                        Text("Gemini App")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(DS.brandPurple)
-                            .lineLimit(1)
-                        Spacer()
-                        Circle()
-                            .fill(store.geminiStatus?.running_id.isEmpty == false ? DS.brandPurple : Color.gray.opacity(0.45))
-                            .frame(width: 6, height: 6)
-                    }
-                    .padding(.top, 8)
-                    .padding(.bottom, 3)
-                }
-
-                Section {
-                    ForEach([SidebarTab.doctor, .settings, .about]) { item in
-                        Label(item.rawValue, systemImage: item.icon)
-                            .font(.system(size: 13, weight: .medium))
-                            .padding(.vertical, 1.5)
-                            .tag(item)
-                    }
-                } header: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "gearshape.fill")
-                            .font(.system(size: 9.5))
-                        Text("系统工具")
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    .foregroundColor(.secondary)
-                    .padding(.top, 8)
-                    .padding(.bottom, 3)
-                }
-            }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 206, ideal: 220, max: 250)
-            .safeAreaInset(edge: .top) {
-                VStack(spacing: 6) {
-                    HStack(spacing: 4) {
-                        Button {
-                            if isGeminiTab { tab = .dashboard }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(!isGeminiTab ? Color.white : DS.brandBlue)
-                                    .frame(width: 6, height: 6)
-                                Text("反重力")
-                                    .font(.system(size: 11.5, weight: .bold))
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .foregroundColor(!isGeminiTab ? .white : .primary)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(!isGeminiTab ? DS.brandBlue : Color.clear)
-                            )
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            if !isGeminiTab { tab = .gemini }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(isGeminiTab ? Color.white : DS.brandPurple)
-                                    .frame(width: 6, height: 6)
-                                Text("Gemini")
-                                    .font(.system(size: 11.5, weight: .bold))
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .foregroundColor(isGeminiTab ? .white : .primary)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(isGeminiTab ? DS.brandPurple : Color.clear)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(3)
-                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.06)))
-                    .padding(.horizontal, 10)
-                    .padding(.top, 8)
-                    Divider()
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Divider()
-                    Button {
-                        tab = .dashboard
-                    } label: {
-                        HStack(spacing: 6) {
-                            RoundedRectangle(cornerRadius: 2).fill(DS.brandBlue).frame(width: 3, height: 14)
-                            Text("AGY")
-                                .font(.system(size: 9.5, weight: .heavy, design: .rounded))
-                                .foregroundColor(DS.brandBlue)
-                                .fixedSize()
-                            Text(store.status?.running_id.isEmpty == false ? store.status!.running_id : "未运行")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(.primary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 2)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5.5)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.brandBlue.opacity(0.08)))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 10)
-
-                    Button {
-                        tab = .gemini
-                    } label: {
-                        HStack(spacing: 6) {
-                            RoundedRectangle(cornerRadius: 2).fill(DS.brandPurple).frame(width: 3, height: 14)
-                            Text("GEM")
-                                .font(.system(size: 9.5, weight: .heavy, design: .rounded))
-                                .foregroundColor(DS.brandPurple)
-                                .fixedSize()
-                            let gRun = store.geminiStatus?.running_id ?? ""
-                            let gSlot = store.geminiStatus?.active_slot ?? ""
-                            Text(gRun.isEmpty ? "未运行" : (gSlot.isEmpty ? gRun : "\(gRun) · \(gSlot)"))
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(.primary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 2)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5.5)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.brandPurple.opacity(0.08)))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 10)
-
-                    // 亮 / 暗 / 跟随系统 快捷外观切换条（Raycast / Linear 风格）
-                    HStack(spacing: 4) {
-                        ForEach([("system", "circle.lefthalf.filled", "跟随系统"), ("light", "sun.max.fill", "亮色"), ("dark", "moon.stars.fill", "深色")], id: \.0) { mode, icon, tip in
-                            let sel = themeMode == mode
-                            Button {
-                                themeMode = mode
-                                ThemeManager.apply(mode)
-                            } label: {
-                                Image(systemName: icon)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundColor(sel ? .primary : .secondary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 4.5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(sel ? DS.cardBg : Color.clear)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .help(tip)
-                        }
-                    }
-                    .padding(2.5)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
-                    .padding(.horizontal, 10)
-
-                    HStack {
-                        Spacer()
-                        Text("AGY Switch v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "7.4.0")")
-                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                            .foregroundColor(.secondary.opacity(0.75))
-                        Spacer()
-                    }
-                    .padding(.bottom, 6)
-                }
-            }
-        } detail: {
-            ZStack(alignment: .bottom) {
-                Group {
-                    switch tab {
-                    case .dashboard: DashboardView(store: store)
-                    case .accounts: AccountsView(store: store)
-                    case .analytics: AnalyticsView(store: store)
-                    case .search: SearchView(store: store)
-                    case .handoff: HandoffView(store: store)
-                    case .gemini: GeminiAppView(store: store)
-                    case .geminiAccounts: GeminiAccountsView(store: store)
-                    case .doctor: DoctorView(store: store)
-                    case .settings: SettingsView(store: store)
-                    case .about: AboutView()
-                    }
-                }
+            detailContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                if !store.toast.isEmpty {
-                    let toastColor: Color = {
-                        switch store.toastKind {
-                        case .success: return DS.brandGreen
-                        case .warning: return DS.brandOrange
-                        case .error: return DS.brandRed
-                        case .info: return Color.black.opacity(0.84)
-                        }
-                    }()
-                    let toastIcon: String = {
-                        switch store.toastKind {
-                        case .success: return "checkmark.circle.fill"
-                        case .warning: return "exclamationmark.triangle.fill"
-                        case .error: return "xmark.octagon.fill"
-                        case .info: return "info.circle.fill"
-                        }
-                    }()
-                    HStack(spacing: 7) {
-                        Image(systemName: toastIcon).font(.system(size: 12))
-                        Text(store.toast).font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8.5)
-                    .background(Capsule().fill(toastColor.opacity(0.92)))
-                    .shadow(color: toastColor.opacity(0.28), radius: 10, y: 4)
-                    .padding(.bottom, 18)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .toolbar {
-                ToolbarItemGroup(placement: .automatic) {
-                    let accounts = store.status?.accounts ?? []
-                    let readyCnt = accounts.filter { !$0.running && $0.logged_in && $0.health != "cooldown" && !$0.isFlagged }.count
-                    HStack(spacing: 5) {
-                        Circle().fill(DS.brandGreen).frame(width: 6, height: 6)
-                        Text("可接力 \(readyCnt)/\(accounts.count)")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundColor(.secondary)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.primary.opacity(0.05)))
-
-                    if let net = store.networkStatus ?? store.status?.network {
-                        Button(action: { showToolbarNetworkPopover.toggle() }) {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(net.clean_for_antigravity ? DS.brandGreen : DS.brandRed)
-                                    .frame(width: 6, height: 6)
-                                Text(store.isProbingNetwork || store.isSwitchingClash ? "测活..." : net.badgeTitle)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(net.clean_for_antigravity ? .primary : DS.brandRed)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .help(net.helpDetail)
-                        .popover(isPresented: $showToolbarNetworkPopover, arrowEdge: .bottom) {
-                            NetworkSentinelPopover(store: store)
-                        }
-                    } else {
-                        Button(action: { store.probeNetwork(showFeedback: true) }) {
-                            Label("节点", systemImage: "globe")
-                                .font(.system(size: 11))
-                        }
-                    }
-
-                    let tbOnline = store.status?.tb3_online ?? false
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(tbOnline ? DS.brandGreen : Color.secondary.opacity(0.4))
-                            .frame(width: 5.5, height: 5.5)
-                        Text("3TB")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundColor(.secondary)
-                    }
-                    .help(tbOnline ? "3TB 知识库母本在线" : "3TB 离线")
-
-                    Button(action: {
-                        store.refresh(showFeedback: true)
-                        store.refreshAnalytics(showFeedback: false)
-                    }) {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .help("刷新账号池与 512K 上下文")
-
-                    Button(action: {
-                        if store.inspectedAccountId != nil {
-                            store.inspectedAccountId = nil
-                        } else if let cur = store.status?.accounts.first(where: { $0.running }) ?? store.status?.accounts.first {
-                            store.inspectedAccountId = cur.id
-                        }
-                    }) {
-                        Image(systemName: "sidebar.right")
-                    }
-                    .help("显示/隐藏右侧账号详情栏")
-                }
-            }
-            .inspector(isPresented: Binding(
-                get: { inspectedAccount != nil },
-                set: { if !$0 { store.inspectedAccountId = nil } }
-            )) {
-                if let acc = inspectedAccount {
-                    AccountInspectorView(store: store, acc: acc) {
-                        store.inspectedAccountId = nil
-                    }
-                }
-            }
         }
+        .background(Theme.canvasBg)
         .frame(minWidth: 780, minHeight: 580)
         .alert(item: $store.blockedSwitchAlert) { alertItem in
             Alert(
@@ -521,6 +142,270 @@ struct MainRootView: View {
                 },
                 secondaryButton: .cancel(Text(alertItem.cancelTitle))
             )
+        }
+    }
+
+    // MARK: - 极简 6 栏可折叠侧栏（无蓝/紫分区头，严格双色文字）
+    private var collapsibleSidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // 顶部品牌区 + 一键折叠/展开按钮
+            HStack(spacing: 8) {
+                if !sidebarCollapsed {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("AGY Switch")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                        Text("v\(appVersion)")
+                            .font(Theme.monoMetaFont)
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        sidebarCollapsed.toggle()
+                    }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(sidebarCollapsed ? "展开侧栏" : "折叠为图标栏")
+            }
+            .frame(maxWidth: .infinity, alignment: sidebarCollapsed ? .center : .leading)
+            .padding(.horizontal, sidebarCollapsed ? 0 : 14)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
+
+            // 6 个扁平一级栏目
+            VStack(spacing: 4) {
+                ForEach(PrimaryNavTab.allCases) { item in
+                    let isActive = (tab == item)
+                    Button {
+                        tab = item
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 14, weight: isActive ? .semibold : .regular))
+                                .foregroundStyle(isActive ? Theme.accent : Theme.textSecondary)
+                                .frame(width: 20, alignment: .center)
+
+                            if !sidebarCollapsed {
+                                Text(item.rawValue)
+                                    .font(.system(size: 13, weight: isActive ? .semibold : .regular))
+                                    .foregroundStyle(isActive ? Theme.textPrimary : Theme.textSecondary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: sidebarCollapsed ? .center : .leading)
+                        .padding(.horizontal, sidebarCollapsed ? 0 : 10)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isActive ? Theme.cardBg : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(isActive ? Theme.border : Color.clear, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(item.rawValue)
+                }
+            }
+            .padding(.horizontal, sidebarCollapsed ? 8 : 10)
+
+            Spacer(minLength: 8)
+
+            Rectangle()
+                .fill(Theme.border)
+                .frame(height: 1)
+                .padding(.horizontal, 10)
+
+            // 底部极简外观切换 + 版本号
+            VStack(spacing: 8) {
+                if sidebarCollapsed {
+                    Button {
+                        let next = themeMode == "dark" ? "light" : "dark"
+                        themeMode = next
+                        ThemeManager.apply(next)
+                    } label: {
+                        Image(systemName: themeMode == "dark" ? "moon.fill" : "sun.max.fill")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(width: 34, height: 30)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Theme.subtleBg)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("切换浅色 / 深色主题")
+                } else {
+                    HStack(spacing: 3) {
+                        ForEach([
+                            ("system", "circle.lefthalf.filled", "跟随系统"),
+                            ("light", "sun.max", "浅色"),
+                            ("dark", "moon", "深色"),
+                        ], id: \.0) { mode, icon, tip in
+                            let sel = (themeMode == mode)
+                            Button {
+                                themeMode = mode
+                                ThemeManager.apply(mode)
+                            } label: {
+                                Image(systemName: icon)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(sel ? Theme.textPrimary : Theme.textSecondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(sel ? Theme.cardBg : Color.clear)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .help(tip)
+                        }
+                    }
+                    .padding(3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Theme.subtleBg)
+                    )
+                }
+            }
+            .padding(.horizontal, sidebarCollapsed ? 8 : 10)
+            .padding(.vertical, 10)
+        }
+    }
+
+    // MARK: - 右侧主内容区 + 极简顶栏与悬浮 Toast
+    private var detailContent: some View {
+        ZStack(alignment: .bottom) {
+            Group {
+                switch tab {
+                case .dashboard:
+                    DashboardView(store: store)
+                case .accounts:
+                    AccountsHubView(store: store)
+                case .assets:
+                    AssetsHubView(store: store)
+                case .search:
+                    SearchView(store: store)
+                case .health:
+                    HealthHubView(store: store)
+                case .settings:
+                    SettingsHubView(store: store)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if !store.toast.isEmpty {
+                let toastDotColor: Color = {
+                    switch store.toastKind {
+                    case .success: return Theme.statusOk
+                    case .warning: return Theme.statusWarn
+                    case .error: return Theme.statusErr
+                    case .info: return Theme.accent
+                    }
+                }()
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(toastDotColor)
+                        .frame(width: 7, height: 7)
+                    Text(store.toast)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(
+                    Capsule()
+                        .fill(Theme.cardBg)
+                        .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
+                )
+                .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+                .padding(.bottom, 18)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .automatic) {
+                let accounts = store.status?.accounts ?? []
+                let readyCnt = accounts.filter { !$0.running && $0.logged_in && $0.health != "cooldown" && !$0.isFlagged }.count
+                StatusDot(color: Theme.statusOk, label: "可接力 \(readyCnt)/\(accounts.count)", size: 6)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Theme.subtleBg))
+
+                if let net = store.networkStatus ?? store.status?.network {
+                    Button(action: { showToolbarNetworkPopover.toggle() }) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(net.clean_for_antigravity ? Theme.statusOk : Theme.statusErr)
+                                .frame(width: 6, height: 6)
+                            Text(store.isProbingNetwork || store.isSwitchingClash ? "测活中..." : net.badgeTitle)
+                                .font(Theme.metaFont)
+                                .foregroundStyle(Theme.textPrimary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .help(net.helpDetail)
+                    .popover(isPresented: $showToolbarNetworkPopover, arrowEdge: .bottom) {
+                        NetworkSentinelPopover(store: store)
+                    }
+                } else {
+                    Button(action: { store.probeNetwork(showFeedback: true) }) {
+                        Label("节点", systemImage: "globe")
+                            .font(Theme.metaFont)
+                    }
+                }
+
+                let tbOnline = store.status?.tb3_online ?? false
+                StatusDot(
+                    color: tbOnline ? Theme.statusOk : Theme.textSecondary.opacity(0.4),
+                    label: "3TB",
+                    size: 5.5
+                )
+                .help(tbOnline ? "3TB 知识库母本在线" : "3TB 离线")
+
+                Button(action: {
+                    store.refresh(showFeedback: true)
+                    store.refreshAnalytics(showFeedback: false)
+                }) {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .help("刷新账号池与 512K 上下文")
+
+                Button(action: {
+                    if store.inspectedAccountId != nil {
+                        store.inspectedAccountId = nil
+                    } else if let cur = store.status?.accounts.first(where: { $0.running }) ?? store.status?.accounts.first {
+                        store.inspectedAccountId = cur.id
+                    }
+                }) {
+                    Image(systemName: "sidebar.right")
+                }
+                .help("显示/隐藏右侧账号详情栏")
+            }
+        }
+        .inspector(isPresented: Binding(
+            get: { inspectedAccount != nil },
+            set: { if !$0 { store.inspectedAccountId = nil } }
+        )) {
+            if let acc = inspectedAccount {
+                AccountInspectorView(store: store, acc: acc) {
+                    store.inspectedAccountId = nil
+                }
+            }
         }
     }
 }
@@ -540,7 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         ThemeManager.applySavedTheme()
 
-        // 1. 初始化顶部状态栏图标：左键弹出 Raycast 风格微面板，右键保留完整菜单
+        // 1. 初始化顶部状态栏图标：左键弹出微面板，右键保留完整菜单
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.title = "⚡"
         statusItem.button?.target = self
