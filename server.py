@@ -110,6 +110,7 @@ def load_state() -> dict:
         "notes": {},
         "gemini_notes": {},
         "gemini_native_emails": {},
+        "gemini_native_cooldowns": {},
         "calibrations": {},
         "workspace": DEFAULT_WORKSPACE,
         "workspaces": [DEFAULT_WORKSPACE],
@@ -139,6 +140,8 @@ def load_state() -> dict:
                     base["gemini_notes"] = loaded["gemini_notes"]
                 if isinstance(loaded.get("gemini_native_emails"), dict):
                     base["gemini_native_emails"] = loaded["gemini_native_emails"]
+                if isinstance(loaded.get("gemini_native_cooldowns"), dict):
+                    base["gemini_native_cooldowns"] = loaded["gemini_native_cooldowns"]
                 if isinstance(loaded.get("calibrations"), dict):
                     base["calibrations"] = loaded["calibrations"]
                 if isinstance(loaded.get("group_nodes"), dict):
@@ -4177,6 +4180,8 @@ def inspect_gemini_native_state() -> dict:
 def build_gemini_native_account_map(state: dict, native_slots: List[str], active_slot: str) -> tuple:
     """结合 state.gemini_native_emails 与 AGY 唯一账号池，生成原生槽位详情与未接入 Gemini App 的 AGY 账号列表。"""
     slot_email_map = state.get("gemini_native_emails") if isinstance(state.get("gemini_native_emails"), dict) else {}
+    slot_cd_map = state.get("gemini_native_cooldowns") if isinstance(state.get("gemini_native_cooldowns"), dict) else {}
+    now_ts = time.time()
     agy_accounts, _, _, _ = list_accounts(state)
 
     email_to_agy: Dict[str, dict] = {}
@@ -4206,6 +4211,14 @@ def build_gemini_native_account_map(state: dict, native_slots: List[str], active
         tier = _infer_tier(note)
         if em:
             linked_emails.add(em)
+        cd_until_ts = 0.0
+        try:
+            cd_until_ts = float(slot_cd_map.get(slot) or 0)
+        except (TypeError, ValueError):
+            cd_until_ts = 0.0
+        is_cooling = cd_until_ts > now_ts
+        cd_rem_min = int((cd_until_ts - now_ts + 59) // 60) if is_cooling else 0
+        cd_until_str = datetime.fromtimestamp(cd_until_ts).strftime("%H:%M") if is_cooling else ""
         native_slot_details.append({
             "slot": slot,
             "email": em,
@@ -4213,6 +4226,9 @@ def build_gemini_native_account_map(state: dict, native_slots: List[str], active
             "active": slot == active_slot,
             "agy_id": str(agy_match.get("id") or "") if agy_match else "",
             "note": note,
+            "cooling": is_cooling,
+            "cooldown_remaining_min": cd_rem_min,
+            "cooldown_until": cd_until_str,
         })
 
     unlinked_agy_accounts: List[dict] = []
@@ -4230,6 +4246,52 @@ def build_gemini_native_account_map(state: dict, native_slots: List[str], active
         })
     unlinked_agy_accounts.sort(key=lambda x: (x["tier"] == "FREE", natural_sort_key(x["label"])))
     return native_slot_details, unlinked_agy_accounts
+
+
+def bind_gemini_native_email(slot: str, email: str, state: dict) -> dict:
+    """将 Gemini App 原生槽位（user1/user2/...）绑定或解绑到指定邮箱，纯本地写入 state.json。"""
+    slot = (slot or "").strip()
+    if not re.match(r"^user\d+$", slot):
+        raise ValueError(f"非法原生槽位标识: {slot}（须为 user1/user2 等格式）")
+    em = (email or "").strip().lower()
+    mapping = state.setdefault("gemini_native_emails", {})
+    if not isinstance(mapping, dict):
+        mapping = {}
+        state["gemini_native_emails"] = mapping
+    if not em:
+        mapping.pop(slot, None)
+    else:
+        if "@" not in em or len(em) > 120:
+            raise ValueError(f"邮箱格式无效: {em}")
+        mapping[slot] = em
+    save_state(state)
+    return {"ok": True, "slot": slot, "email": em}
+
+
+def set_gemini_native_cooldown(slot: str, hours: float, state: dict) -> dict:
+    """为 Gemini App 原生槽位设置或清除纯本地手动冷却倒计时（零网络请求、零风控）。"""
+    slot = (slot or "").strip()
+    if not re.match(r"^user\d+$", slot):
+        raise ValueError(f"非法原生槽位标识: {slot}（须为 user1/user2 等格式）")
+    cd_map = state.setdefault("gemini_native_cooldowns", {})
+    if not isinstance(cd_map, dict):
+        cd_map = {}
+        state["gemini_native_cooldowns"] = cd_map
+    hrs = float(hours or 0)
+    if hrs <= 0:
+        cd_map.pop(slot, None)
+        save_state(state)
+        return {"ok": True, "slot": slot, "cooling": False, "cooldown_until": ""}
+    until_ts = time.time() + min(hrs, 168.0) * 3600.0
+    cd_map[slot] = until_ts
+    save_state(state)
+    return {
+        "ok": True,
+        "slot": slot,
+        "cooling": True,
+        "hours": min(hrs, 168.0),
+        "cooldown_until": datetime.fromtimestamp(until_ts).strftime("%H:%M"),
+    }
 
 
 def _bookmark_fingerprint(data: bytes) -> str:
@@ -4468,10 +4530,28 @@ def sync_gemini_shared_assets(acc_id: str = "") -> dict:
 
     linked_items = 0
     mcp_synced = 0
+    skills_linked = 0
     synced_accounts = []
     main_gm_data = HOME / "Library" / "Application Support" / "com.google.GeminiMacOS" / "Data"
     main_mcp_store = main_gm_data / "custom-local-mcp-servers.store"
     main_plist = HOME / "Library" / "Preferences" / "com.google.GeminiMacOS.plist"
+
+    # 0.5 将 ~/.gemini/gemini_app_skills 精选技能库增量软链进 ~/.gemini/skills（已存在绝不覆盖）
+    curated_skills_dir = HOME / ".gemini" / "gemini_app_skills"
+    main_skills_dir = HOME / ".gemini" / "skills"
+    if curated_skills_dir.is_dir():
+        main_skills_dir.mkdir(parents=True, exist_ok=True)
+        for item in sorted(curated_skills_dir.iterdir(), key=lambda p: p.name):
+            if item.name.startswith("."):
+                continue
+            dst_skill = main_skills_dir / item.name
+            if not dst_skill.exists() and not dst_skill.is_symlink():
+                try:
+                    os.symlink(str(item), str(dst_skill))
+                    skills_linked += 1
+                    linked_items += 1
+                except OSError:
+                    pass
 
     # 0. 先同步主库 com.google.GeminiMacOS.plist 内全部原生槽位（user1/user2/user5...）的文件夹书签
     native_slots: List[str] = []
@@ -4507,10 +4587,10 @@ def sync_gemini_shared_assets(acc_id: str = "") -> dict:
                 except OSError:
                     pass
 
-        # 2. 共享 ~/.gemini/skills 与 ~/.gemini/GEMINI.md
+        # 2. 共享 ~/.gemini/skills、~/.gemini/gemini_app_skills 与 ~/.gemini/GEMINI.md
         inst_gemini = inst_dir / ".gemini"
         inst_gemini.mkdir(parents=True, exist_ok=True)
-        for rel in ("skills", "GEMINI.md"):
+        for rel in ("skills", "gemini_app_skills", "GEMINI.md"):
             src = HOME / ".gemini" / rel
             dst = inst_gemini / rel
             if src.exists() and not dst.exists() and not dst.is_symlink():
@@ -4551,6 +4631,7 @@ def sync_gemini_shared_assets(acc_id: str = "") -> dict:
         "ok": True,
         "synced_accounts": synced_accounts,
         "linked_items": linked_items,
+        "skills_linked": skills_linked,
         "mcp_synced": mcp_synced,
         "bookmarks_synced_slots": bm_res.get("synced_slots") or [],
         "bookmarks_total": bm_res.get("bookmarks_total", 0),
@@ -5652,6 +5733,8 @@ def main():
     parser.add_argument("--cli-gemini-switch", nargs="?", const="main", default=None, help="切换 Gemini App 隔离账号并复制工作区接力词")
     parser.add_argument("--cli-gemini-handoff", nargs="?", const="", default=None, metavar="NOTE", help="为 Gemini App 生成 HANDOFF_GEMINI.md 并复制带工作区绝对路径的续接提示词")
     parser.add_argument("--cli-gemini-sync", action="store_true", help="将 Desktop 工作区与 Skills/GEMINI.md/MCP 配置同步桥接到所有 Gemini 隔离实例")
+    parser.add_argument("--cli-gemini-bind", nargs=2, metavar=("SLOT", "EMAIL"), help="绑定或解绑 Gemini 原生槽位邮箱（空串=解绑）")
+    parser.add_argument("--cli-gemini-cooldown", nargs=2, metavar=("SLOT", "HOURS"), help="设置 Gemini 原生槽位纯本地手动冷却小时数（0=解除）")
     parser.add_argument("--cli-cooldown", nargs=2, metavar=("ACC_ID", "HOURS"), help="设置账号冷却小时数（0=恢复满血）")
     parser.add_argument("--cli-clear-cooldowns", action="store_true", help="一键解除全部账号冷却")
     parser.add_argument("--cli-restore-handoff", metavar="FILENAME", help="从 .handoff_history 恢复指定交接单")
@@ -5704,6 +5787,18 @@ def main():
 
         if args.cli_gemini_sync:
             print(json.dumps(sync_gemini_shared_assets(), ensure_ascii=False))
+            return
+
+        if args.cli_gemini_bind:
+            with state_lock(shared=False):
+                state = load_state()
+                print(json.dumps(bind_gemini_native_email(args.cli_gemini_bind[0], args.cli_gemini_bind[1], state), ensure_ascii=False))
+            return
+
+        if args.cli_gemini_cooldown:
+            with state_lock(shared=False):
+                state = load_state()
+                print(json.dumps(set_gemini_native_cooldown(args.cli_gemini_cooldown[0], float(args.cli_gemini_cooldown[1]), state), ensure_ascii=False))
             return
 
         if args.cli_gemini_add:

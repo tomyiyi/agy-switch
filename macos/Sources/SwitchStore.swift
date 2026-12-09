@@ -817,7 +817,25 @@ final class SwitchStore: ObservableObject {
     func syncGeminiAssets() {
         guard !isBusy else { return }
         DispatchQueue.main.async { self.isBusy = true }
-        runMutation(["--cli-gemini-sync"], successToast: "已将 Desktop 工作区、Skills 与 MCP 配置同步至 Gemini 隔离实例") { [weak self] _ in
+        runMutation(["--cli-gemini-sync"], successToast: "已同步精选 Skills、工作区书签与 MCP 配置至 Gemini App") { [weak self] _ in
+            self?.refreshGemini(showFeedback: false)
+        }
+    }
+
+    func bindGeminiNativeEmail(slot: String, email: String) {
+        guard !isBusy else { return }
+        DispatchQueue.main.async { self.isBusy = true }
+        let msg = email.isEmpty ? "已解除 \(slot) 的邮箱绑定" : "已将 \(slot) 绑定至 \(email)"
+        runMutation(["--cli-gemini-bind", slot, email], successToast: msg) { [weak self] _ in
+            self?.refreshGemini(showFeedback: false)
+        }
+    }
+
+    func setGeminiNativeCooldown(slot: String, hours: Double) {
+        guard !isBusy else { return }
+        DispatchQueue.main.async { self.isBusy = true }
+        let msg = hours <= 0 ? "已解除 \(slot) 手动冷却标记" : "已标记 \(slot) 本地冷却 \(Int(hours)) 小时"
+        runMutation(["--cli-gemini-cooldown", slot, String(hours)], successToast: msg) { [weak self] _ in
             self?.refreshGemini(showFeedback: false)
         }
     }

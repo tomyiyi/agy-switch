@@ -426,6 +426,9 @@ struct GeminiNativeSlotDetail: Decodable, Identifiable {
     let active: Bool?
     let agy_id: String?
     let note: String?
+    let cooling: Bool?
+    let cooldown_remaining_min: Int?
+    let cooldown_until: String?
 }
 
 struct GeminiUnlinkedAccount: Decodable, Identifiable {

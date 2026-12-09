@@ -1886,6 +1886,51 @@ class TestAgySwitchEngine(unittest.TestCase):
             # tomyi0702 去重后只出现一次，且不包含已接入的 djgarbage77 / busmusbrw
             self.assertEqual([u["email"] for u in unlinked], ["tomyi0702@gmail.com", "tomyi0705@gmail.com"])
 
+    def test_gemini_native_bind_email_and_local_cooldown(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_dir = root / ".agy-switch"
+            state_file = state_dir / "state.json"
+            with mock.patch.object(server, "STATE_DIR", state_dir), mock.patch.object(server, "STATE_FILE", state_file):
+                st = server.load_state()
+                r_bind = server.bind_gemini_native_email("user6", "tomyi0705@gmail.com", st)
+                self.assertTrue(r_bind["ok"])
+                self.assertEqual(server.load_state()["gemini_native_emails"]["user6"], "tomyi0705@gmail.com")
+
+                r_cd = server.set_gemini_native_cooldown("user6", 5.0, st)
+                self.assertTrue(r_cd["cooling"])
+                loaded = server.load_state()
+                with mock.patch.object(server, "list_accounts", return_value=([], [], "", [])):
+                    details, _ = server.build_gemini_native_account_map(loaded, ["user6"], "user6")
+                self.assertTrue(details[0]["cooling"])
+                self.assertGreater(details[0]["cooldown_remaining_min"], 250)
+
+                r_clr = server.set_gemini_native_cooldown("user6", 0, loaded)
+                self.assertFalse(r_clr["cooling"])
+                r_unbind = server.bind_gemini_native_email("user6", "", server.load_state())
+                self.assertEqual(r_unbind["email"], "")
+                self.assertNotIn("user6", server.load_state()["gemini_native_emails"])
+
+    def test_sync_gemini_shared_assets_links_curated_skills_without_overwrite(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            curated = home / ".gemini" / "gemini_app_skills"
+            skills = home / ".gemini" / "skills"
+            (curated / "official-gemini-api-cli").mkdir(parents=True)
+            (curated / "deep-research").mkdir(parents=True)
+            (skills / "deep-research").mkdir(parents=True)
+            (skills / "deep-research" / "KEEP.txt").write_text("keep", encoding="utf-8")
+
+            with mock.patch.object(server, "HOME", home), \
+                 mock.patch.object(server, "GEMINI_MULTI_DIR", home / ".gemini_multi"):
+                res = server.sync_gemini_shared_assets()
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["skills_linked"], 1)
+            self.assertTrue((skills / "official-gemini-api-cli").is_symlink())
+            self.assertFalse((skills / "deep-research").is_symlink())
+            self.assertTrue((skills / "deep-research" / "KEEP.txt").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

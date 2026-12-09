@@ -388,42 +388,97 @@ struct GeminiAppView: View {
                                     let detail = slotDetails.first(where: { $0.slot == slot })
                                     let slotEmail = (detail?.email ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                                     let slotTier = (detail?.tier ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                                    Button {
-                                        store.switchGeminiTo("main")
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            Image(systemName: isActive ? "person.crop.circle.fill.badge.checkmark" : "person.crop.circle.fill")
-                                                .font(.system(size: 18))
-                                                .foregroundColor(isActive ? DS.brandPurple : .secondary)
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                HStack(spacing: 5) {
-                                                    Text(slotEmail.isEmpty ? slot : slotEmail.components(separatedBy: "@").first ?? slotEmail)
-                                                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                                                        .foregroundColor(.primary)
-                                                        .lineLimit(1)
-                                                    if !slotTier.isEmpty {
-                                                        Text(slotTier)
-                                                            .font(.system(size: 9, weight: .bold))
-                                                            .foregroundColor(slotTier == "FREE" ? .secondary : DS.brandPurple)
-                                                            .padding(.horizontal, 5)
-                                                            .padding(.vertical, 1)
-                                                            .background(Capsule().fill((slotTier == "FREE" ? Color.secondary : DS.brandPurple).opacity(0.12)))
+                                    let isCooling = detail?.cooling ?? false
+                                    let remMin = detail?.cooldown_remaining_min ?? 0
+                                    let cdUntil = detail?.cooldown_until ?? ""
+                                    let cdLabel: String = {
+                                        if remMin >= 60 {
+                                            return "\(remMin / 60)h\(remMin % 60)m"
+                                        }
+                                        return "\(max(remMin, 1))m"
+                                    }()
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            store.switchGeminiTo("main")
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                Image(systemName: isCooling ? "snowflake" : (isActive ? "person.crop.circle.fill.badge.checkmark" : "person.crop.circle.fill"))
+                                                    .font(.system(size: 18))
+                                                    .foregroundColor(isCooling ? DS.brandOrange : (isActive ? DS.brandPurple : .secondary))
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    HStack(spacing: 5) {
+                                                        Text(slotEmail.isEmpty ? slot : slotEmail.components(separatedBy: "@").first ?? slotEmail)
+                                                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                                            .foregroundColor(.primary)
+                                                            .lineLimit(1)
+                                                        if !slotTier.isEmpty {
+                                                            Text(slotTier)
+                                                                .font(.system(size: 9, weight: .bold))
+                                                                .foregroundColor(slotTier == "FREE" ? .secondary : DS.brandPurple)
+                                                                .padding(.horizontal, 5)
+                                                                .padding(.vertical, 1)
+                                                                .background(Capsule().fill((slotTier == "FREE" ? Color.secondary : DS.brandPurple).opacity(0.12)))
+                                                        }
+                                                    }
+                                                    if isCooling {
+                                                        Text("\(slot) · 冷却 \(cdLabel)\(cdUntil.isEmpty ? "" : "（至 \(cdUntil)）")")
+                                                            .font(.system(size: 10.5, weight: .semibold))
+                                                            .foregroundColor(DS.brandOrange)
+                                                            .lineLimit(1)
+                                                    } else {
+                                                        Text(slotEmail.isEmpty ? (isActive ? "正在使用" : "就绪备用") : "\(slot) · \(isActive ? "正在使用" : "就绪备用")")
+                                                            .font(.system(size: 10.5, weight: isActive ? .semibold : .regular))
+                                                            .foregroundColor(isActive ? DS.brandPurple : .secondary)
+                                                            .lineLimit(1)
                                                     }
                                                 }
-                                                Text(slotEmail.isEmpty ? (isActive ? "正在使用" : "就绪备用") : "\(slot) · \(isActive ? "正在使用" : "就绪备用")")
-                                                    .font(.system(size: 10.5, weight: isActive ? .semibold : .regular))
-                                                    .foregroundColor(isActive ? DS.brandPurple : .secondary)
-                                                    .lineLimit(1)
+                                                Spacer(minLength: 2)
                                             }
-                                            Spacer(minLength: 4)
                                         }
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 10)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(DS.cardBg))
-                                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(isActive ? DS.brandPurple.opacity(0.6) : DS.border, lineWidth: isActive ? 1.4 : 1))
+                                        .buttonStyle(.plain)
+
+                                        Menu {
+                                            if isCooling {
+                                                Button("解除冷却标记") {
+                                                    store.setGeminiNativeCooldown(slot: slot, hours: 0)
+                                                }
+                                            } else {
+                                                Button("标记本地冷却 2 小时") {
+                                                    store.setGeminiNativeCooldown(slot: slot, hours: 2)
+                                                }
+                                                Button("标记本地冷却 5 小时") {
+                                                    store.setGeminiNativeCooldown(slot: slot, hours: 5)
+                                                }
+                                            }
+                                            if !unlinkedAgy.isEmpty {
+                                                Divider()
+                                                Menu("绑定到未接入邮箱") {
+                                                    ForEach(unlinkedAgy) { item in
+                                                        Button("\(item.label) · \(item.email)") {
+                                                            store.bindGeminiNativeEmail(slot: slot, email: item.email)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if !slotEmail.isEmpty {
+                                                Divider()
+                                                Button("解除邮箱绑定") {
+                                                    store.bindGeminiNativeEmail(slot: slot, email: "")
+                                                }
+                                            }
+                                        } label: {
+                                            Image(systemName: "ellipsis.circle")
+                                                .font(.system(size: 13))
+                                                .foregroundColor(.secondary)
+                                        }
+                                        .menuStyle(.borderlessButton)
+                                        .fixedSize()
                                     }
-                                    .buttonStyle(.plain)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(DS.cardBg))
+                                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(isCooling ? DS.brandOrange.opacity(0.6) : (isActive ? DS.brandPurple.opacity(0.6) : DS.border), lineWidth: (isActive || isCooling) ? 1.4 : 1))
                                     .help(slotEmail.isEmpty ? slot : "\(slotEmail) (\(slot))")
                                 }
                             }
