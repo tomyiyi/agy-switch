@@ -1849,8 +1849,42 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertIn("项目 A 进度", proj_a.read_text(encoding="utf-8"))
             self.assertIn("项目 B 进度", proj_b.read_text(encoding="utf-8"))
             backups = list((ws / ".handoff_history").glob("HANDOFF_GEMINI_*.md"))
-            self.assertGreaterEqual(len(backups), 1)
-            self.assertIn("Old Project A Handoff", backups[0].read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(backups), 2)
+            self.assertTrue(any("Old Project A Handoff" in b.read_text(encoding="utf-8") for b in backups))
+
+    def test_gemini_native_account_config_filtering_and_unlinked_map(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            app_sup = home / "Library" / "Application Support" / "com.google.GeminiMacOS"
+            data_dir = app_sup / "Data"
+            for u in ("user1", "user2", "user3", "user4", "user5"):
+                (data_dir / u).mkdir(parents=True)
+            # 模拟真实 account_config：active=user5，在册仅 user1/user2/user5（过滤残留 user3/user4）
+            (app_sup / "account_config").write_bytes(
+                b'"\x05user52\t\n\x05user1\x10\x022\t\n\x05user2\x10\x022\t\n\x05user5\x10\x02'
+            )
+            with mock.patch.object(server, "HOME", home):
+                info = server.inspect_gemini_native_state()
+            self.assertEqual(info["active_slot"], "user5")
+            self.assertEqual(info["native_slots"], ["user1", "user2", "user5"])
+
+            fake_agy = [
+                {"id": "4-djgarbage77", "label": "4-djgarbage77", "email": "djgarbage77@gmail.com", "note": "FREE 免费号", "duplicate_of": ""},
+                {"id": "9-busmusbrw", "label": "9-busmusbrw", "email": "busmusbrw@gmail.com", "note": "独享AI Pro", "duplicate_of": ""},
+                {"id": "6-tomyi0705", "label": "6-tomyi0705", "email": "tomyi0705@gmail.com", "note": "独享AI Pro", "duplicate_of": ""},
+                {"id": "main", "label": "0-tomyi0702", "email": "tomyi0702@gmail.com", "note": "独享AI Pro", "duplicate_of": ""},
+                {"id": "7-tomyi0702", "label": "7-tomyi0702", "email": "tomyi0702@gmail.com", "note": "独享AI Pro", "duplicate_of": "main"},
+            ]
+            st = {"gemini_native_emails": {"user1": "djgarbage77@gmail.com", "user5": "busmusbrw@gmail.com"}}
+            with mock.patch.object(server, "list_accounts", return_value=(fake_agy, [], "", [])):
+                details, unlinked = server.build_gemini_native_account_map(st, ["user1", "user5"], "user5")
+
+            self.assertEqual([d["slot"] for d in details], ["user1", "user5"])
+            self.assertEqual(details[0]["tier"], "FREE")
+            self.assertTrue(details[1]["active"])
+            self.assertEqual(details[1]["tier"], "PRO")
+            # tomyi0702 去重后只出现一次，且不包含已接入的 djgarbage77 / busmusbrw
+            self.assertEqual([u["email"] for u in unlinked], ["tomyi0702@gmail.com", "tomyi0705@gmail.com"])
 
 
 if __name__ == "__main__":

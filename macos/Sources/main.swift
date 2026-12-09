@@ -784,15 +784,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let geminiActiveAcc = store.geminiStatus?.accounts.first(where: { $0.running })
         let geminiNativeSlot = store.geminiStatus?.active_slot ?? ""
+        let geminiActiveEmail = store.geminiStatus?.native_slot_details?.first(where: { $0.slot == geminiNativeSlot })?.email ?? ""
+        let geminiSlotDisplay = geminiActiveEmail.isEmpty ? geminiNativeSlot : "\(geminiActiveEmail) (\(geminiNativeSlot))"
         let geminiActiveTag: String = {
             if let g = geminiActiveAcc {
                 if g.id == "main", !geminiNativeSlot.isEmpty {
-                    return "\(g.label) (\(geminiNativeSlot))"
+                    return geminiActiveEmail.isEmpty ? "\(g.label) (\(geminiNativeSlot))" : geminiSlotDisplay
                 }
                 return g.label
             }
             if !geminiNativeSlot.isEmpty {
-                return "未启动（上次槽位 \(geminiNativeSlot)）"
+                return "未启动（上次 \(geminiSlotDisplay)）"
             }
             return "未启动"
         }()

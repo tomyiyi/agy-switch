@@ -418,6 +418,24 @@ struct GeminiTaskItem: Decodable, Identifiable {
     let files: [String]
 }
 
+struct GeminiNativeSlotDetail: Decodable, Identifiable {
+    var id: String { slot }
+    let slot: String
+    let email: String?
+    let tier: String?
+    let active: Bool?
+    let agy_id: String?
+    let note: String?
+}
+
+struct GeminiUnlinkedAccount: Decodable, Identifiable {
+    let id: String
+    let label: String
+    let email: String
+    let tier: String?
+    let note: String?
+}
+
 struct GeminiStatusPayload: Decodable {
     let app: GeminiAppMeta
     let running_id: String
@@ -425,6 +443,8 @@ struct GeminiStatusPayload: Decodable {
     let accounts: [GeminiAccountInfo]
     let native_slots: [String]?
     let active_slot: String?
+    let native_slot_details: [GeminiNativeSlotDetail]?
+    let unlinked_agy_accounts: [GeminiUnlinkedAccount]?
     let recent_tasks: [GeminiTaskItem]?
     let handoff_updated: String?
 }

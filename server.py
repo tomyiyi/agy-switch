@@ -109,6 +109,7 @@ def load_state() -> dict:
         "cooldowns": {},
         "notes": {},
         "gemini_notes": {},
+        "gemini_native_emails": {},
         "calibrations": {},
         "workspace": DEFAULT_WORKSPACE,
         "workspaces": [DEFAULT_WORKSPACE],
@@ -136,6 +137,8 @@ def load_state() -> dict:
                     base["notes"] = loaded["notes"]
                 if isinstance(loaded.get("gemini_notes"), dict):
                     base["gemini_notes"] = loaded["gemini_notes"]
+                if isinstance(loaded.get("gemini_native_emails"), dict):
+                    base["gemini_native_emails"] = loaded["gemini_native_emails"]
                 if isinstance(loaded.get("calibrations"), dict):
                     base["calibrations"] = loaded["calibrations"]
                 if isinstance(loaded.get("group_nodes"), dict):
@@ -4113,17 +4116,28 @@ def inspect_gemini_native_state() -> dict:
                 native_slots.append(entry.name)
 
     active_slot = ""
+    registered_slots: List[str] = []
     ac_file = app_sup / "account_config"
     if ac_file.is_file():
         try:
             raw = ac_file.read_bytes()
-            # 按 protobuf length-delimited 字段读取（例如 b'"\x05user2...' 中 \x05 表示后续 5 字节为槽位名）
+            # 按 protobuf length-delimited 字段读取（例如 b'"\x05user52\t\n\x05user1...'）
             if len(raw) >= 2 and raw[0] == 0x22:
                 slen = raw[1]
                 if 0 < slen <= len(raw) - 2:
                     cand = raw[2 : 2 + slen].decode("ascii", errors="ignore")
                     if re.match(r"^user\d+$", cand):
                         active_slot = cand
+            # 解析在册槽位列表（过滤已退出/残留的历史 user* 目录）
+            for m in re.finditer(rb"\x0a([\x04-\x10])(user\d+)", raw):
+                slen = m.group(1)[0]
+                slot_name = m.group(2).decode("ascii", errors="ignore")
+                if len(slot_name) == slen and slot_name not in registered_slots:
+                    registered_slots.append(slot_name)
+            if registered_slots:
+                if active_slot and active_slot not in registered_slots:
+                    registered_slots.append(active_slot)
+                native_slots = sorted(registered_slots, key=natural_sort_key)
             if not active_slot and native_slots:
                 for slot in reversed(native_slots):
                     if slot.encode("ascii") in raw:
@@ -4158,6 +4172,64 @@ def inspect_gemini_native_state() -> dict:
         "active_slot": active_slot,
         "recent_tasks": recent_tasks,
     }
+
+
+def build_gemini_native_account_map(state: dict, native_slots: List[str], active_slot: str) -> tuple:
+    """结合 state.gemini_native_emails 与 AGY 唯一账号池，生成原生槽位详情与未接入 Gemini App 的 AGY 账号列表。"""
+    slot_email_map = state.get("gemini_native_emails") if isinstance(state.get("gemini_native_emails"), dict) else {}
+    agy_accounts, _, _, _ = list_accounts(state)
+
+    email_to_agy: Dict[str, dict] = {}
+    for acc in agy_accounts:
+        em = str(acc.get("email") or "").strip().lower()
+        if not em:
+            continue
+        if em not in email_to_agy or (email_to_agy[em].get("duplicate_of") and not acc.get("duplicate_of")):
+            email_to_agy[em] = acc
+
+    def _infer_tier(note: str) -> str:
+        up = (note or "").upper()
+        if "FREE" in up or "免费" in (note or ""):
+            return "FREE"
+        if "ULTRA" in up:
+            return "ULTRA"
+        if "PRO" in up:
+            return "PRO"
+        return ""
+
+    native_slot_details: List[dict] = []
+    linked_emails = set()
+    for slot in native_slots:
+        em = str(slot_email_map.get(slot) or "").strip().lower()
+        agy_match = email_to_agy.get(em) if em else None
+        note = str(agy_match.get("note") or "") if agy_match else ""
+        tier = _infer_tier(note)
+        if em:
+            linked_emails.add(em)
+        native_slot_details.append({
+            "slot": slot,
+            "email": em,
+            "tier": tier,
+            "active": slot == active_slot,
+            "agy_id": str(agy_match.get("id") or "") if agy_match else "",
+            "note": note,
+        })
+
+    unlinked_agy_accounts: List[dict] = []
+    for em, acc in email_to_agy.items():
+        if em in linked_emails:
+            continue
+        note = str(acc.get("note") or "")
+        tier = _infer_tier(note)
+        unlinked_agy_accounts.append({
+            "id": str(acc.get("id") or ""),
+            "label": str(acc.get("label") or acc.get("id") or ""),
+            "email": em,
+            "tier": tier,
+            "note": note,
+        })
+    unlinked_agy_accounts.sort(key=lambda x: (x["tier"] == "FREE", natural_sort_key(x["label"])))
+    return native_slot_details, unlinked_agy_accounts
 
 
 def _bookmark_fingerprint(data: bytes) -> str:
@@ -5598,6 +5670,9 @@ def main():
             state = _read_state_snapshot()
             app_info, g_accounts, g_running = list_gemini_accounts(state)
             native_info = inspect_gemini_native_state()
+            slot_details, unlinked_agy = build_gemini_native_account_map(
+                state, native_info["native_slots"], native_info["active_slot"]
+            )
             ws = state.get("workspace", DEFAULT_WORKSPACE)
             check_and_handle_gemini_slot_change(ws, native_info["active_slot"])
             gh_file = Path(ws) / "HANDOFF_GEMINI.md"
@@ -5613,6 +5688,8 @@ def main():
                 "accounts": g_accounts,
                 "native_slots": native_info["native_slots"],
                 "active_slot": native_info["active_slot"],
+                "native_slot_details": slot_details,
+                "unlinked_agy_accounts": unlinked_agy,
                 "recent_tasks": native_info["recent_tasks"],
                 "handoff_updated": gh_updated,
             }, ensure_ascii=False))

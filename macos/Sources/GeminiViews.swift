@@ -186,6 +186,8 @@ struct GeminiAppView: View {
         let curWs = gStatus?.workspace ?? store.status?.workspace ?? ""
         let nativeSlots = gStatus?.native_slots ?? []
         let activeSlot = gStatus?.active_slot ?? ""
+        let slotDetails = gStatus?.native_slot_details ?? []
+        let unlinkedAgy = gStatus?.unlinked_agy_accounts ?? []
         let handoffUpdated = gStatus?.handoff_updated ?? ""
         let recentTasks = gStatus?.recent_tasks ?? []
         let cardColumns = Array(repeating: GridItem(.flexible(), spacing: 14), count: 2)
@@ -383,6 +385,9 @@ struct GeminiAppView: View {
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), alignment: .leading, spacing: 12) {
                                 ForEach(nativeSlots, id: \.self) { slot in
                                     let isActive = (slot == activeSlot)
+                                    let detail = slotDetails.first(where: { $0.slot == slot })
+                                    let slotEmail = (detail?.email ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let slotTier = (detail?.tier ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                                     Button {
                                         store.switchGeminiTo("main")
                                     } label: {
@@ -391,12 +396,24 @@ struct GeminiAppView: View {
                                                 .font(.system(size: 18))
                                                 .foregroundColor(isActive ? DS.brandPurple : .secondary)
                                             VStack(alignment: .leading, spacing: 2) {
-                                                Text(slot)
-                                                    .font(.system(size: 13, weight: .bold, design: .monospaced))
-                                                    .foregroundColor(.primary)
-                                                Text(isActive ? "正在使用" : "就绪备用")
+                                                HStack(spacing: 5) {
+                                                    Text(slotEmail.isEmpty ? slot : slotEmail.components(separatedBy: "@").first ?? slotEmail)
+                                                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                                        .foregroundColor(.primary)
+                                                        .lineLimit(1)
+                                                    if !slotTier.isEmpty {
+                                                        Text(slotTier)
+                                                            .font(.system(size: 9, weight: .bold))
+                                                            .foregroundColor(slotTier == "FREE" ? .secondary : DS.brandPurple)
+                                                            .padding(.horizontal, 5)
+                                                            .padding(.vertical, 1)
+                                                            .background(Capsule().fill((slotTier == "FREE" ? Color.secondary : DS.brandPurple).opacity(0.12)))
+                                                    }
+                                                }
+                                                Text(slotEmail.isEmpty ? (isActive ? "正在使用" : "就绪备用") : "\(slot) · \(isActive ? "正在使用" : "就绪备用")")
                                                     .font(.system(size: 10.5, weight: isActive ? .semibold : .regular))
                                                     .foregroundColor(isActive ? DS.brandPurple : .secondary)
+                                                    .lineLimit(1)
                                             }
                                             Spacer(minLength: 4)
                                         }
@@ -407,8 +424,62 @@ struct GeminiAppView: View {
                                         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(isActive ? DS.brandPurple.opacity(0.6) : DS.border, lineWidth: isActive ? 1.4 : 1))
                                     }
                                     .buttonStyle(.plain)
+                                    .help(slotEmail.isEmpty ? slot : "\(slotEmail) (\(slot))")
                                 }
                             }
+                        }
+
+                        if !unlinkedAgy.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Text("尚未接入 Gemini App（\(unlinkedAgy.count) 个 AGY 账号）")
+                                        .font(.system(size: 12.5, weight: .bold))
+                                        .foregroundColor(.primary)
+                                    Text("在 Gemini 点「+ 添加账号」补登后点上方「同步资产」，MCP 与 15 目录自动就位")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                }
+                                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), alignment: .leading, spacing: 8) {
+                                    ForEach(unlinkedAgy) { item in
+                                        let tier = (item.tier ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "plus.circle.dashed")
+                                                .font(.system(size: 14))
+                                                .foregroundColor(DS.brandOrange)
+                                            VStack(alignment: .leading, spacing: 1.5) {
+                                                HStack(spacing: 4) {
+                                                    Text(item.label)
+                                                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                                        .foregroundColor(.primary)
+                                                        .lineLimit(1)
+                                                    if !tier.isEmpty {
+                                                        Text(tier)
+                                                            .font(.system(size: 8.5, weight: .bold))
+                                                            .foregroundColor(tier == "FREE" ? .secondary : DS.brandOrange)
+                                                            .padding(.horizontal, 4.5)
+                                                            .padding(.vertical, 1)
+                                                            .background(Capsule().fill((tier == "FREE" ? Color.secondary : DS.brandOrange).opacity(0.12)))
+                                                    }
+                                                }
+                                                Text(item.email)
+                                                    .font(.system(size: 10, design: .monospaced))
+                                                    .foregroundColor(.secondary)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.middle)
+                                            }
+                                            Spacer(minLength: 2)
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(DS.brandOrange.opacity(0.05)))
+                                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(DS.brandOrange.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                                    }
+                                }
+                            }
+                            .padding(.top, 6)
                         }
                     }
                 } else {
