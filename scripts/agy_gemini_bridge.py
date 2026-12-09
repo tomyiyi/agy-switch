@@ -97,7 +97,7 @@ def _find_gemini_window(auto_launch: bool = False) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _get_tree(pid: int, window_id: int, max_elements: int = 220) -> Tuple[str, str, Dict[str, Any]]:
+def _get_tree(pid: int, window_id: int, max_elements: int = 220, timeout_ms: int = 6000) -> Tuple[str, str, Dict[str, Any]]:
     st = _cua_call(
         "get_window_state",
         {
@@ -106,8 +106,9 @@ def _get_tree(pid: int, window_id: int, max_elements: int = 220) -> Tuple[str, s
             "window_id": window_id,
             "include_screenshot": False,
             "max_elements": max_elements,
+            "timeout_ms": timeout_ms,
         },
-        timeout=20.0,
+        timeout=25.0,
     )
     snap = str(st.get("snapshot_id") or "")
     tree = str(st.get("tree_markdown") or "")
@@ -170,6 +171,44 @@ def _extract_last_reply(tree: str) -> str:
             return matches[-1].group(1).replace('\\"', '"').strip()
         return ""
     return candidates[-1]
+
+
+def _copy_last_reply_via_button(pid: int, wid: int, snap: str, tree: str) -> str:
+    """点击最新一条回复的 Copy response 按钮以无截断抓取完整 Markdown（自动备份/还原剪贴板）。"""
+    matches = list(re.finditer(r'\[(\d+)\]\s+AXButton\s+\(Copy response\)[^\n]*id=copy-button', tree))
+    if not matches or not snap:
+        return ""
+    token = f"{snap}:{matches[-1].group(1)}"
+    prev_clip: Optional[bytes] = None
+    try:
+        prev_clip = subprocess.run(["pbpaste"], capture_output=True, timeout=3).stdout
+    except Exception:
+        prev_clip = None
+    try:
+        subprocess.run(["pbcopy"], input=b"", timeout=3)
+        res = _cua_call("click", {"session": CUA_SESSION, "pid": pid, "window_id": wid, "element_token": token})
+        if res.get("status") == "refused" or res.get("error"):
+            return ""
+        time.sleep(0.45)
+        copied = subprocess.run(["pbpaste"], capture_output=True, timeout=3).stdout.decode("utf-8", errors="replace").strip()
+        return copied
+    except Exception:
+        return ""
+    finally:
+        if prev_clip is not None:
+            try:
+                subprocess.run(["pbcopy"], input=prev_clip, timeout=3)
+            except Exception:
+                pass
+
+
+def _extract_reply_full(pid: int, wid: int, snap: str, tree: str) -> str:
+    """优先用 Copy response 获取完整 Markdown，失败时回退到 AXStaticText 解析。"""
+    if not _is_generating(tree):
+        copied = _copy_last_reply_via_button(pid, wid, snap, tree)
+        if copied:
+            return copied
+    return _extract_last_reply(tree)
 
 
 def _append_log(record: Dict[str, Any]) -> None:
@@ -411,7 +450,7 @@ def gemini_wait_reply(timeout_sec: int = 180) -> Dict[str, Any]:
     deadline = started_at + max(10, int(timeout_sec))
     last_tree = ""
     while time.time() < deadline:
-        _, tree_now, _ = _get_tree(pid, wid, max_elements=260)
+        snap_now, tree_now, _ = _get_tree(pid, wid, max_elements=1500, timeout_ms=8000)
         last_tree = tree_now
         if not _is_generating(tree_now):
             return {
@@ -419,7 +458,7 @@ def gemini_wait_reply(timeout_sec: int = 180) -> Dict[str, Any]:
                 "completed": True,
                 "elapsed_sec": round(time.time() - started_at, 1),
                 "title": _parse_window_title(tree_now),
-                "reply": _extract_last_reply(tree_now),
+                "reply": _extract_reply_full(pid, wid, snap_now, tree_now),
             }
         time.sleep(3.0)
     return {
@@ -436,12 +475,12 @@ def gemini_read_last_reply() -> Dict[str, Any]:
     if not win:
         return {"ok": False, "error": "Gemini App 未运行"}
     pid, wid = int(win["pid"]), int(win["window_id"])
-    _, tree, _ = _get_tree(pid, wid, max_elements=260)
+    snap, tree, _ = _get_tree(pid, wid, max_elements=1500, timeout_ms=8000)
     return {
         "ok": True,
         "title": _parse_window_title(tree),
         "generating": _is_generating(tree),
-        "reply": _extract_last_reply(tree),
+        "reply": _extract_reply_full(pid, wid, snap, tree),
     }
 
 
@@ -581,15 +620,21 @@ def gemini_delegate(
                 if not _is_generating(t_chk):
                     # 确保在目标对话上读状态
                     gemini_switch_chat(bound_cid)
-            _, tree_now, _ = _get_tree(pid, wid, max_elements=260)
+            snap_now, tree_now, _ = _get_tree(pid, wid, max_elements=1500, timeout_ms=8000)
+            gen = _is_generating(tree_now)
+            reply_now = _extract_last_reply(tree_now)
+            has_feedback_bar = ("id=thumb-up-unselected" in tree_now) or ("id=copy-button" in tree_now)
+            done_now = (not gen) and (
+                (seen_generating and (has_feedback_bar or reply_now))
+                or (has_feedback_bar and reply_now and reply_now != prev_reply)
+            )
+            if done_now:
+                reply_now = _extract_reply_full(pid, wid, snap_now, tree_now)
         last_tree = tree_now
-        gen = _is_generating(tree_now)
         if gen:
             seen_generating = True
             continue
-        reply_now = _extract_last_reply(tree_now)
-        has_feedback_bar = ("id=thumb-up-unselected" in tree_now) or ("id=copy-button" in tree_now)
-        if (seen_generating and (has_feedback_bar or reply_now)) or (has_feedback_bar and reply_now and reply_now != prev_reply):
+        if done_now:
             elapsed = round(time.time() - started_at, 1)
             chats_now = _parse_chats(tree_now)
             top_chat_id = bound_cid or (chats_now[0]["id"] if chats_now else "")
@@ -655,9 +700,9 @@ def gemini_collect(lane: str, wait: bool = False, timeout_sec: int = 180, save_a
             sw = gemini_switch_chat(cid)
             if not sw.get("ok"):
                 return sw
-            _, tree, _ = _get_tree(pid, wid, max_elements=260)
-        gen = _is_generating(tree)
-        reply = _extract_last_reply(tree)
+            snap, tree, _ = _get_tree(pid, wid, max_elements=1500, timeout_ms=8000)
+            gen = _is_generating(tree)
+            reply = _extract_reply_full(pid, wid, snap, tree) if not gen else _extract_last_reply(tree)
         if not gen or not wait or time.time() >= deadline:
             saved_path = ""
             if (not gen) and save_as and reply:
