@@ -69,6 +69,25 @@ def _handle_tools_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             return {"content": [{"type": "text", "text": "已唤醒 AGY Switch"}], "structuredContent": {"ok": True}}
         return {"content": [{"type": "text", "text": f"未知操作: {act}"}], "isError": True}
 
+    if name == "agy_fleet_snapshot":
+        snap = _run_server_cli(["--cli-fleet-snapshot"], timeout=12.0)
+        if "error" in snap:
+            return {"content": [{"type": "text", "text": f"获取舰队快照失败: {snap['error']}"}], "isError": True}
+        agy = snap.get("antigravity") or {}
+        pool = agy.get("pool") or {}
+        br = snap.get("browser_risk") or {}
+        wl = snap.get("watch_locks") or {}
+        summary = (
+            f"AGY 运行: {agy.get('running_id') or '未运行'} "
+            f"(可用 {pool.get('ready', 0)}/{pool.get('total', 0)}) · "
+            f"观察锁 {wl.get('active_count', 0)} · "
+            f"浏览器风控 {br.get('status', 'unknown')} (混登 {br.get('mixed_profile_count', 0)})"
+        )
+        return {
+            "content": [{"type": "text", "text": summary}],
+            "structuredContent": snap,
+        }
+
     return {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}
 
 
@@ -148,6 +167,11 @@ def handle_request(req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                         "required": ["action"],
                     },
                     "_meta": {"ui": {"visibility": ["app"]}},
+                },
+                {
+                    "name": "agy_fleet_snapshot",
+                    "description": "获取 AGY Switch 全舰队统一只读快照（Antigravity 账号池、Gemini 原生槽位与冷却、6 条专题 Lane、48h 观察锁与浏览器多号混登预警）。",
+                    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
                 },
             ]
         })

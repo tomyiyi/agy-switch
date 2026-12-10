@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple, Iterable
 
 import browser_guard
+import fleet_telemetry
 
 APP_VERSION = "8.5.0"
 DIRTY_EXIT_IPS = {
@@ -920,6 +921,10 @@ def collect_usage_analytics(
         "heatmap": heatmap,
         "recent_sessions": recent_sessions,
         "active_context": active_context,
+        "local_telemetry": fleet_telemetry.summarize_local_rotation_and_bridge(
+            _read_state_snapshot(),
+            days=days,
+        ),
     }
 
 
@@ -2708,6 +2713,10 @@ def sync_handoff_to_3tb(content: str, filename: str = "HANDOFF_AUTO.md") -> Opti
         _atomic_write_text(target, content)
         latest = dest_dir / "HANDOFF_LATEST.md"
         _atomic_write_text(latest, content)
+        try:
+            fleet_telemetry.sync_projects_and_lanes_to_3tb(Path(DEFAULT_WORKSPACE), brain)
+        except Exception:
+            pass
         return str(target)
     except Exception:
         return None
@@ -5782,6 +5791,7 @@ def main():
     parser.add_argument("--cli-open-ego-profile", metavar="ACC_ID", help="打开账号已绑定的专属 Ego Profile 窗口")
     parser.add_argument("--cli-set-watch-lock", nargs=2, metavar=("ACC_ID", "HOURS"), help="设置或解除账号高敏观察锁（小时数，0=解除）")
     parser.add_argument("--reason", default="", help="配合 --cli-set-watch-lock 填写观察锁原因")
+    parser.add_argument("--cli-fleet-snapshot", action="store_true", help="输出全舰队统一只读快照 JSON（AGY池/Gemini槽位/6条Lane/观察锁/浏览器风控）")
     args = parser.parse_args()
 
     try:
@@ -6047,6 +6057,19 @@ def main():
         if args.cli_doctor:
             state = _read_state_snapshot()
             print(json.dumps(run_doctor(state), ensure_ascii=False))
+            return
+
+        if args.cli_fleet_snapshot:
+            state = _read_state_snapshot()
+            accounts, _, running_id, _ = list_accounts(state)
+            native_info = inspect_gemini_native_state()
+            snap = fleet_telemetry.build_fleet_snapshot(
+                state=state,
+                accounts=accounts,
+                running_id=running_id,
+                gemini_native_info=native_info,
+            )
+            print(json.dumps(snap, ensure_ascii=False))
             return
 
         if args.cli_list_ego_profiles:
