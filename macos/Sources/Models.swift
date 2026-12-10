@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION = "7.9.8"
+let APP_VERSION: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "8.5.0"
 
 enum ToastKind {
     case info, success, warning, error
@@ -74,6 +74,9 @@ struct AccountInfo: Decodable, Identifiable {
     var recommendTag: String { recommend_reason ?? "" }
     var displayEmail: String { (email ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var duplicateTarget: String { (duplicate_of ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    var isDuplicate: Bool { !duplicateTarget.isEmpty }
+    var isAnomalous: Bool { !logged_in || isFlagged || isEmailMismatch || isDuplicate }
+    var isRelayReady: Bool { logged_in && !running && health != "cooldown" && !isAnomalous }
     var hasGemini4: Bool { has_gemini4 ?? false }
     var modelTierCode: String { model_tier ?? "unknown" }
     var displayModelBadge: String { model_badge ?? "未探测" }

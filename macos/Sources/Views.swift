@@ -545,7 +545,7 @@ struct AccountsView: View {
 
     private func accountSortRank(_ acc: AccountInfo) -> Int {
         if acc.running { return 0 }
-        let isReady = acc.logged_in && acc.health != "cooldown" && !acc.isFlagged && !acc.isEmailMismatch
+        let isReady = acc.logged_in && acc.health != "cooldown" && !acc.isAnomalous
         if isReady {
             if acc.id == "main" { return 1 }
             return acc.hasGemini4 ? 2 : 3
@@ -559,9 +559,7 @@ struct AccountsView: View {
     }
 
     private func nextRelaySuggestions(_ items: [AccountInfo]) -> [AccountInfo] {
-        let candidates = sortAccountsForDisplay(items.filter {
-            !$0.running && $0.logged_in && $0.health != "cooldown" && !$0.isFlagged && !$0.isEmailMismatch
-        })
+        let candidates = sortAccountsForDisplay(items.filter { $0.isRelayReady })
         let tier1 = candidates.filter { $0.hasGemini4 && !isUsedToday($0) }
         let tier2 = candidates.filter { $0.hasGemini4 && isUsedToday($0) && $0.recencyTier != "recent_5h" }
         let tier3 = candidates.filter { !$0.hasGemini4 && !isUsedToday($0) }
@@ -570,8 +568,10 @@ struct AccountsView: View {
 
     @ViewBuilder
     private func renderPartitionedAccounts(_ items: [AccountInfo], activeGroupKey: String?, topRecId: String?) -> some View {
-        let fresh = items.filter { !isUsedToday($0) }
-        let usedToday = items.filter { isUsedToday($0) }.sorted { a, b in
+        let anomalous = items.filter { $0.isAnomalous }
+        let normalItems = items.filter { !$0.isAnomalous }
+        let fresh = normalItems.filter { !isUsedToday($0) }
+        let usedToday = normalItems.filter { isUsedToday($0) }.sorted { a, b in
             if a.running != b.running { return !a.running }
             let aDone = (a.turns_5h == 0 && a.recencyTier != "recent_5h" && a.health != "cooldown" && a.cooldown_remaining_min == 0)
             let bDone = (b.turns_5h == 0 && b.recencyTier != "recent_5h" && b.health != "cooldown" && b.cooldown_remaining_min == 0)
@@ -579,19 +579,33 @@ struct AccountsView: View {
             if a.estimatedResetMin != b.estimatedResetMin { return a.estimatedResetMin < b.estimatedResetMin }
             return a.label.localizedStandardCompare(b.label) == .orderedAscending
         }
-        if sinkUsedToday && !fresh.isEmpty && !usedToday.isEmpty {
+        if sinkUsedToday && (!fresh.isEmpty || !usedToday.isEmpty || !anomalous.isEmpty) && (
+            (!fresh.isEmpty && !usedToday.isEmpty) || !anomalous.isEmpty
+        ) {
             VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("今日未用 · 可直接选 (\(fresh.count))")
-                        .font(DS.fontSub)
-                        .foregroundColor(.secondary)
-                    renderAccounts(fresh, activeGroupKey: activeGroupKey, topRecId: topRecId)
+                if !fresh.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("今日未用 · 可直接选 (\(fresh.count))")
+                            .font(DS.fontSub)
+                            .foregroundColor(.secondary)
+                        renderAccounts(fresh, activeGroupKey: activeGroupKey, topRecId: topRecId)
+                    }
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("今日已用 · 按恢复时间排序 (\(usedToday.count))")
-                        .font(DS.fontSub)
-                        .foregroundColor(.secondary)
-                    renderAccounts(usedToday, activeGroupKey: activeGroupKey, topRecId: topRecId)
+                if !usedToday.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("今日已用 · 按恢复时间排序 (\(usedToday.count))")
+                            .font(DS.fontSub)
+                            .foregroundColor(.secondary)
+                        renderAccounts(usedToday, activeGroupKey: activeGroupKey, topRecId: topRecId)
+                    }
+                }
+                if !anomalous.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("异常 / 重复槽位 (\(anomalous.count))")
+                            .font(DS.fontSub)
+                            .foregroundColor(.secondary)
+                        renderAccounts(anomalous, activeGroupKey: activeGroupKey, topRecId: topRecId)
+                    }
                 }
             }
         } else {
@@ -641,7 +655,8 @@ struct AccountsView: View {
                         onDelete: {
                             deletingAcc = acc
                             showDeleteConfirm = true
-                        }
+                        },
+                        guardStore: store
                     )
                 }
             }
@@ -693,9 +708,9 @@ struct AccountsView: View {
         let topRecId = store.topRecommendedAccount?.id
         let filtered = sortAccountsForDisplay(all.filter { acc in
             let matchFilter = (filter == "all")
-                || (filter == "fresh" && !isUsedToday(acc) && acc.logged_in && !acc.isFlagged && !acc.isEmailMismatch)
-                || (filter == "used" && isUsedToday(acc))
-                || (filter == "pending" && (!acc.logged_in || acc.isFlagged || acc.isEmailMismatch || acc.health == "cooldown"))
+                || (filter == "fresh" && !isUsedToday(acc) && !acc.isAnomalous)
+                || (filter == "used" && isUsedToday(acc) && !acc.isAnomalous)
+                || (filter == "pending" && (acc.isAnomalous || acc.health == "cooldown"))
             let matchG4 = !onlyGemini4 || acc.hasGemini4
             let q = searchText.trimmingCharacters(in: .whitespaces)
             let matchSearch = q.isEmpty
@@ -746,12 +761,12 @@ struct AccountsView: View {
                 }
 
                 // 第 2 行：自适应状态筛选 + G4 专属过滤 + 分组/布局视图控制（窄窗自动换行绝不重叠）
-                let g4Count = all.filter { $0.hasGemini4 }.count
-                let pendingCount = all.filter { !$0.logged_in || $0.isFlagged || $0.isEmailMismatch || $0.health == "cooldown" }.count
+                let g4Count = all.filter { $0.hasGemini4 && !$0.isDuplicate }.count
+                let pendingCount = all.filter { $0.isAnomalous || $0.health == "cooldown" }.count
                 let statusPicker = Picker("", selection: $filter) {
                     Text("全部 (\(all.count))").tag("all")
-                    Text("今日未用 (\(all.filter { !isUsedToday($0) && $0.logged_in && !$0.isFlagged && !$0.isEmailMismatch }.count))").tag("fresh")
-                    Text("今日已用 (\(all.filter { isUsedToday($0) }.count))").tag("used")
+                    Text("今日未用 (\(all.filter { !isUsedToday($0) && !$0.isAnomalous }.count))").tag("fresh")
+                    Text("今日已用 (\(all.filter { isUsedToday($0) && !$0.isAnomalous }.count))").tag("used")
                     if pendingCount > 0 {
                         Text("异常 (\(pendingCount))").tag("pending")
                     }

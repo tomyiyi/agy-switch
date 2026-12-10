@@ -342,8 +342,9 @@ struct MainRootView: View {
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
                 let accounts = store.status?.accounts ?? []
-                let readyCnt = accounts.filter { !$0.running && $0.logged_in && $0.health != "cooldown" && !$0.isFlagged }.count
-                StatusDot(color: Theme.statusOk, label: "可接力 \(readyCnt)/\(accounts.count)", size: 6)
+                let effectiveAccounts = accounts.filter { !$0.isDuplicate }
+                let readyCnt = effectiveAccounts.filter { $0.isRelayReady }.count
+                StatusDot(color: Theme.statusOk, label: "可接力 \(readyCnt)/\(effectiveAccounts.count)", size: 6)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(Theme.subtleBg))

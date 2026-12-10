@@ -777,12 +777,16 @@ struct AccountListRow: View {
     let onToggleCooldown: () -> Void
     let onEditNote: () -> Void
     let onDelete: () -> Void
+    var guardStore: SwitchStore? = nil
 
     var body: some View {
         let fam = FamilyVisual.from(acc)
         let isCoolingOrRecent = acc.health == "cooldown" || acc.cooldown_remaining_min > 0 || acc.turns_5h > 0 || acc.recencyTier == "recent_5h"
-        let dotColor: Color = !acc.logged_in ? .secondary : (acc.running ? DS.brandBlue : (isCoolingOrRecent ? DS.brandOrange : DS.brandGreen))
-        let headlineColor: Color = !acc.logged_in ? .secondary : (acc.running ? DS.brandBlue : (isCoolingOrRecent ? DS.brandOrange : .primary))
+        let activeLock = guardStore?.watchLocks[acc.id]
+        let isLocked = activeLock?.isActiveNow == true
+        let boundEgo = guardStore?.egoProfiles.first(where: { $0.bound_account_id == acc.id })
+        let dotColor: Color = acc.isAnomalous ? Theme.statusWarn : (acc.running ? Theme.accent : (isCoolingOrRecent ? Theme.statusWarn : Theme.statusOk))
+        let headlineColor: Color = acc.isAnomalous ? Theme.textSecondary : Theme.textPrimary
 
         HStack(spacing: 16) {
             HStack(spacing: 10) {
@@ -848,10 +852,22 @@ struct AccountListRow: View {
             }
             .frame(width: 72, alignment: .trailing)
 
-            Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : "切换")) { onSwitch() }
-                .buttonStyle(PrimaryPillButtonStyle(compact: true))
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(acc.running || !acc.app_exists || isBusy)
+                    if isLocked, let lock = activeLock {
+                        StatusDot(color: Theme.statusWarn, label: "观察锁 \(lock.shortRemainingText)", size: 5.5)
+                    }
+                    if let gStore = guardStore, let ego = boundEgo {
+                        Button(action: { gStore.openEgoProfile(acc.id) }) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("打开专属 Ego 浏览器（\(ego.display_name)）")
+                    }
+                    Button(acc.isDuplicate ? "重复槽位" : (acc.running ? "使用中" : (!acc.logged_in ? "去登录" : "切换"))) { onSwitch() }
+                        .buttonStyle(PrimaryPillButtonStyle(compact: true))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .disabled(acc.isDuplicate || acc.running || !acc.app_exists || isBusy)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
