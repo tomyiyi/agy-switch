@@ -131,6 +131,7 @@ def load_state() -> dict:
         "model_tiers": {},
         "account_ego_profiles": {},
         "account_watch_locks": {},
+        "tabbit_account": "",
         "last_gemini_active_slot": "",
         "workspace_groups": {},
         "sync_agy_cli": True,
@@ -177,6 +178,8 @@ def load_state() -> dict:
                         k: v for k, v in loaded["account_watch_locks"].items()
                         if isinstance(k, str) and isinstance(v, dict)
                     }
+                if isinstance(loaded.get("tabbit_account"), str):
+                    base["tabbit_account"] = loaded["tabbit_account"].strip().lower()
                 if isinstance(loaded.get("last_gemini_active_slot"), str):
                     base["last_gemini_active_slot"] = loaded["last_gemini_active_slot"]
                 if isinstance(loaded.get("workspace_groups"), dict):
@@ -5792,6 +5795,9 @@ def main():
     parser.add_argument("--cli-set-watch-lock", nargs=2, metavar=("ACC_ID", "HOURS"), help="设置或解除账号高敏观察锁（小时数，0=解除）")
     parser.add_argument("--reason", default="", help="配合 --cli-set-watch-lock 填写观察锁原因")
     parser.add_argument("--cli-fleet-snapshot", action="store_true", help="输出全舰队统一只读快照 JSON（AGY池/Gemini槽位/6条Lane/观察锁/浏览器风控）")
+    parser.add_argument("--cli-browser-matrix", action="store_true", help="输出 Chrome / Tabbit / ego lite 3 浏览器隔离分工矩阵 JSON")
+    parser.add_argument("--cli-bind-tabbit", metavar="EMAIL", help="绑定或清除 Tabbit Browser 专职日常主力 2 号邮箱（空串清除）")
+    parser.add_argument("--cli-open-browser", nargs=2, metavar=("BROWSER", "PROFILE_DIR"), help="打开指定浏览器 (chrome|tabbit|ego) 的指定 Profile 窗口")
     args = parser.parse_args()
 
     try:
@@ -6079,6 +6085,24 @@ def main():
                 "profiles": browser_guard.list_ego_profiles(state=state),
                 "watch_locks": browser_guard.get_active_watch_locks(state),
             }, ensure_ascii=False))
+            return
+
+        if args.cli_browser_matrix:
+            state = _read_state_snapshot()
+            print(json.dumps(browser_guard.get_browser_matrix(state), ensure_ascii=False))
+            return
+
+        if args.cli_open_browser:
+            b_key, pdir = args.cli_open_browser
+            print(json.dumps(browser_guard.open_browser_app(b_key, pdir), ensure_ascii=False))
+            return
+
+        if args.cli_bind_tabbit is not None:
+            with state_lock(shared=False):
+                state = load_state()
+                res = browser_guard.bind_tabbit_account(state, args.cli_bind_tabbit)
+                save_state(state)
+            print(json.dumps(res, ensure_ascii=False))
             return
 
         if args.cli_open_ego_profile:

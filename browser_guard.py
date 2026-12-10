@@ -35,6 +35,20 @@ DEFAULT_EGO_APP_CANDIDATES: Tuple[Path, ...] = (
     HOME / "Applications" / "Ego.app",
 )
 
+CHROME_PRIMARY_EMAIL = "djgarbage@gmail.com"
+
+DEFAULT_BROWSER_BUNDLE_IDS: Dict[str, str] = {
+    "chrome": "com.google.Chrome",
+    "tabbit": "com.tab-browser.Tabbit",
+    "ego": "com.citrolabs.ego.lite",
+}
+
+DEFAULT_BROWSER_APP_CANDIDATES: Dict[str, Tuple[Path, ...]] = {
+    "chrome": (Path("/Applications/Google Chrome.app"), HOME / "Applications" / "Google Chrome.app"),
+    "tabbit": (Path("/Applications/Tabbit Browser.app"), HOME / "Applications" / "Tabbit Browser.app"),
+    "ego": DEFAULT_EGO_APP_CANDIDATES,
+}
+
 _EMAIL_BYTES_RE = re.compile(rb"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _EMAIL_STR_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 _MAX_WATCH_LOCK_HOURS = 720.0
@@ -595,3 +609,169 @@ def check_watch_lock(
     if not acc_clean:
         return None
     return get_active_watch_locks(state, now_ts=now_ts).get(acc_clean)
+
+
+def _read_defaults_key(bundle_id: str, key: str) -> str:
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/defaults", "read", bundle_id, key],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if proc.returncode == 0:
+            return (proc.stdout or "").strip().lower()
+        return "unset"
+    except Exception:
+        return "error"
+
+
+def _check_browser_policy(browser_key: str) -> Dict[str, Any]:
+    bundle_id = DEFAULT_BROWSER_BUNDLE_IDS.get(browser_key, "")
+    if not bundle_id:
+        return {"doh_mode": "unset", "doh_ok": False, "quic_allowed": "unset", "quic_ok": False}
+    doh = _read_defaults_key(bundle_id, "DnsOverHttpsMode")
+    quic = _read_defaults_key(bundle_id, "QuicAllowed")
+    return {
+        "doh_mode": doh,
+        "doh_ok": doh == "off",
+        "quic_allowed": quic,
+        "quic_ok": quic in ("0", "false", "no"),
+    }
+
+
+def _resolve_browser_app_bundle(browser_key: str, app_path: Optional[Path] = None) -> Optional[Path]:
+    candidates: List[Path] = []
+    if app_path is not None:
+        candidates.append(Path(app_path))
+    else:
+        candidates.extend(DEFAULT_BROWSER_APP_CANDIDATES.get(browser_key, ()))
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    return None
+
+
+def bind_tabbit_account(state: Dict[str, Any], email: str) -> Dict[str, Any]:
+    """设置或清除 Tabbit Browser 专职绑定的日常主力 2 号邮箱。"""
+    cleaned = (email or "").strip().lower()
+    if not cleaned or cleaned in ("clear", "none", "unbind"):
+        state["tabbit_account"] = ""
+        return {"ok": True, "tabbit_account": ""}
+    if not _EMAIL_STR_RE.match(cleaned):
+        raise ValueError(f"无效的邮箱地址: {email}")
+    if cleaned == CHROME_PRIMARY_EMAIL:
+        raise ValueError(f"{CHROME_PRIMARY_EMAIL} 已专职分配给 Google Chrome（主力 1 号），请为 Tabbit 选择其他主力 2 号")
+    state["tabbit_account"] = cleaned
+    return {"ok": True, "tabbit_account": cleaned}
+
+
+def open_browser_app(
+    browser: str,
+    profile_dir: str = "",
+    app_path: Optional[Path] = None,
+    launcher: Optional[Callable[[List[str]], Any]] = None,
+) -> Dict[str, Any]:
+    """直接拉起指定浏览器（chrome / tabbit / ego）并锁定 --profile-directory。"""
+    b_key = (browser or "").strip().lower()
+    if b_key not in DEFAULT_BROWSER_APP_CANDIDATES:
+        raise ValueError(f"不支持的浏览器标识: {browser}（仅支持 chrome / tabbit / ego）")
+
+    pdir = (profile_dir or "").strip()
+    if pdir and ("/" in pdir or "\\" in pdir or pdir in (".", "..")):
+        raise ValueError(f"非法的 Profile 目录名: {profile_dir}")
+
+    app_bundle = _resolve_browser_app_bundle(b_key, app_path=app_path)
+    if app_bundle is None:
+        raise FileNotFoundError(f"未在本机找到 {b_key} 浏览器应用包")
+
+    if pdir:
+        cmd = _resolve_ego_launch_command(app_bundle, pdir)
+    else:
+        cmd = ["open", "-a", str(app_bundle)]
+
+    if launcher is not None:
+        launcher(cmd)
+    else:
+        subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    return {
+        "ok": True,
+        "browser": b_key,
+        "profile_dir": pdir,
+        "app_path": str(app_bundle),
+        "command": cmd,
+    }
+
+
+def get_browser_matrix(
+    state: Dict[str, Any],
+    browser_roots: Optional[Dict[str, Tuple[str, Path]]] = None,
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    """一次性返回 Chrome / Tabbit / ego lite 3 浏览器分工矩阵、混登状态与 DoH/QUIC 策略。"""
+    roots = browser_roots if browser_roots is not None else DEFAULT_BROWSER_ROOTS
+    tabbit_acc = str(state.get("tabbit_account") or "").strip().lower()
+
+    reverse_ego_bind: Dict[str, str] = {}
+    raw_bindings = state.get("account_ego_profiles")
+    if isinstance(raw_bindings, dict):
+        for acc_id, pdir in raw_bindings.items():
+            if isinstance(acc_id, str) and isinstance(pdir, str) and pdir.strip():
+                reverse_ego_bind[pdir.strip()] = acc_id.strip()
+
+    meta_defs = [
+        ("chrome", "Google Chrome", "日常主力 1 号", "专职日常主力 1 号，永远单号独占", CHROME_PRIMARY_EMAIL, "Default"),
+        ("tabbit", "Tabbit Browser", "日常主力 2 号", "专职日常主力 2 号，永远单号独占", tabbit_acc, "Default"),
+        ("ego", "ego lite", "反重力 / AI 账号池", "承接其余反重力账号，严格 1 对 1 隔离", "1-to-1 独立 Profile 池", ""),
+    ]
+
+    browsers_out: List[Dict[str, Any]] = []
+    for b_key, default_label, role_title, role_desc, assigned, default_pdir in meta_defs:
+        label, root_path = roots.get(b_key, (default_label, Path("/nonexistent")))
+        profiles = scan_browser_profiles(b_key, label, Path(root_path)) if Path(root_path).is_dir() else []
+        for p in profiles:
+            p["bound_account_id"] = reverse_ego_bind.get(p["dir_name"], "") if b_key == "ego" else ""
+
+        mixed_cnt = sum(1 for p in profiles if p["is_mixed"])
+        installed = _resolve_browser_app_bundle(b_key) is not None or Path(root_path).is_dir()
+        policy = _check_browser_policy(b_key)
+
+        if not installed:
+            st, st_text = "warn", "未安装"
+        elif mixed_cnt > 0:
+            st, st_text = "error", f"混登预警 ({mixed_cnt})"
+        elif b_key == "tabbit" and not tabbit_acc:
+            st, st_text = "warn", "待指定主力 2 号"
+        elif not policy["doh_ok"]:
+            st, st_text = "warn", "DoH 未关闭"
+        else:
+            st, st_text = "ok", "单号独占" if b_key != "ego" else "1-to-1 隔离正常"
+
+        browsers_out.append({
+            "browser": b_key,
+            "label": label,
+            "role_title": role_title,
+            "role_desc": role_desc,
+            "installed": installed,
+            "assigned_account": assigned,
+            "default_profile_dir": default_pdir if profiles else "",
+            "status": st,
+            "status_text": st_text,
+            "mixed_count": mixed_cnt,
+            "profile_count": len(profiles),
+            "policy": policy,
+            "profiles": profiles,
+        })
+
+    return {
+        "ok": True,
+        "tabbit_account": tabbit_acc,
+        "browsers": browsers_out,
+        "watch_locks": get_active_watch_locks(state, now_ts=now_ts),
+    }

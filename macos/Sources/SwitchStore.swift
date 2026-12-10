@@ -53,6 +53,7 @@ final class SwitchStore: ObservableObject {
     @Published var lowQuotaThreshold: Int = UserDefaults.standard.object(forKey: "agy_low_threshold") == nil ? 15 : UserDefaults.standard.integer(forKey: "agy_low_threshold")
     @Published var egoProfiles: [EgoProfileInfo] = []
     @Published var watchLocks: [String: WatchLockInfo] = [:]
+    @Published var browserMatrix: BrowserMatrixPayload?
 
     private let cliQueue = DispatchQueue(label: "io.agyswitch.cli.serial", qos: .userInitiated)
     private let netQueue = DispatchQueue(label: "io.agyswitch.net.probe", qos: .utility)
@@ -86,6 +87,7 @@ final class SwitchStore: ObservableObject {
         probeNetwork(showFeedback: false)
         refreshAnalytics(showFeedback: false)
         refreshBrowserGuard(showFeedback: false)
+        refreshBrowserMatrix(showFeedback: false)
         pollTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             self.pollTickCount += 1
@@ -1101,6 +1103,7 @@ final class SwitchStore: ObservableObject {
             : "已为 \(accId) 绑定专属 Ego Profile (\(profileDir))"
         runMutation(["--cli-bind-ego-profile", accId, profileDir], successToast: msg) { [weak self] _ in
             self?.refreshBrowserGuard(showFeedback: false)
+            self?.refreshBrowserMatrix(showFeedback: false)
         }
     }
 
@@ -1139,6 +1142,66 @@ final class SwitchStore: ObservableObject {
             : "已解除 \(accId) 的观察锁"
         runMutation(args, successToast: msg) { [weak self] _ in
             self?.refreshBrowserGuard(showFeedback: false)
+            self?.refreshBrowserMatrix(showFeedback: false)
+        }
+    }
+
+    func refreshBrowserMatrix(showFeedback: Bool = false) {
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-browser-matrix"], timeoutSec: 12.0)
+            guard res.exitCode == 0,
+                  let data = res.data,
+                  let decoded = try? JSONDecoder().decode(BrowserMatrixPayload.self, from: data) else {
+                if showFeedback {
+                    DispatchQueue.main.async {
+                        self.showToast("刷新浏览器隔离矩阵失败", kind: .error)
+                    }
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                self.browserMatrix = decoded
+                if let ego = decoded.browsers.first(where: { $0.browser == "ego" }) {
+                    self.egoProfiles = ego.profiles
+                }
+                self.watchLocks = decoded.watch_locks
+                if showFeedback {
+                    self.showToast("已刷新 3 浏览器隔离矩阵", kind: .success)
+                }
+            }
+        }
+    }
+
+    func bindTabbitAccount(_ email: String) {
+        let msg = email.isEmpty ? "已清除 Tabbit Browser 主力 2 号绑定" : "已将 \(email) 绑定为 Tabbit Browser 主力 2 号"
+        runMutation(["--cli-bind-tabbit", email], successToast: msg) { [weak self] _ in
+            self?.refreshBrowserMatrix(showFeedback: false)
+        }
+    }
+
+    func openBrowserProfile(browser: String, profileDir: String) {
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-open-browser", browser, profileDir], timeoutSec: 12.0)
+            guard res.exitCode == 0,
+                  let data = res.data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async {
+                    self.showToast("打开浏览器失败：后端无响应", kind: .error)
+                }
+                return
+            }
+            if let err = obj["error"] as? String, !err.isEmpty {
+                DispatchQueue.main.async {
+                    self.showToast(err, kind: .warning)
+                }
+                return
+            }
+            let pLabel = profileDir.isEmpty ? "默认窗口" : profileDir
+            DispatchQueue.main.async {
+                self.showToast("已打开 \(browser)（\(pLabel)）", kind: .success)
+            }
         }
     }
 }

@@ -296,6 +296,8 @@ struct MainRootView: View {
                     DashboardView(store: store)
                 case .accounts:
                     AccountsHubView(store: store)
+                case .browserAccounts:
+                    BrowserAccountsView(store: store)
                 case .assets:
                     AssetsHubView(store: store)
                 case .search:

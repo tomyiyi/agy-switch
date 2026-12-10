@@ -43,11 +43,16 @@
   - 检查每个活跃反重力账号是否已绑定专属 Ego Profile（1 对 1，禁止共用 `榨男-主力` 等混登壳）。
   - 如检测到单一 Profile 关联或登录多个 Google 账号（或仍存在 `authuser > 0` 混登风险配置），在 `--cli-doctor` 输出 `warn` / `risk` 并指明具体 Profile 名称与整改建议。
 
-### 需求 2：账号 ↔ 独立 Ego Profile 1 对 1 绑定与一键拉起
-- **目标**：彻底杜绝用户手滑在 `榨男-主力` 里切号混登。
-- **交互与实现**：
-  - 在 `agy-switch` 账号配置中增加 `ego_profile_id`（如 `6-tomyi0705` → 专属独立 Profile）。
-  - 在 `agy-switch` 账号卡片/菜单增加 **「打开专属浏览器」** 按钮，直接以对应 `--profile-directory="<Profile>"` 拉起 Ego（确保该 Profile 内永远只有 `authuser=0` 单一账号）。
+### 需求 2：新增独立模块「浏览器账号管理」（3 浏览器分工 + 一键拉起防呆）
+- **目标**：彻底不用人脑记“哪个号在哪个浏览器/哪个 Profile”，避免手滑混登。
+- **3 浏览器固定分工基线**：
+  - **Google Chrome** → 专职日常主力 1 号：**`djgarbage@gmail.com`（DJ GARBAGE）**（永远只登这 1 个号，不混登）。
+  - **Tabbit Browser** → 专职日常主力 2 号（如 `tomyi0701@gmail.com` 或 `tomyi0702@gmail.com`，由用户在界面指定，永远只登这 1 个号）。
+  - **ego lite** → 专职其余反重力/AI 账号池（含 `6-tomyi0705`），10 个 Profile 严格 **1 Profile = 1 账号**，彻底废弃 `榨男-主力`（`Profile 12`）10 号混登。
+- **界面与交互实现**：
+  - 在 `agy-switch` 导航中单独设立 **「浏览器账号管理」** 视图，以卡片/列表清晰展示 **Chrome / Tabbit / ego lite** 各自绑定的 Google 账号、Profile 目录名、隔离状态（绿灯=单号独占 / 黄红灯=混登预警）与 DoH/QUIC 状态。
+  - 在「浏览器账号管理」和各账号卡片上均提供 **「打开专属浏览器」** 按钮（及 CLI 快捷命令如 `agy-open <编号>`），自动按绑定关系拉起对应浏览器与 `--profile-directory="<Profile>"`，确保窗口内永远只有 `authuser=0` 单一账号。
+  - 建议支持读取/显示 Ego Profile 名称并提示用户将 Profile 重命名为与账号编号一致（如 `6-tomyi0705`）以做视觉防呆。
 
 ### 需求 3：账号级「48h 高敏观察期」冷却锁
 - **目标**：防止刚做过敏感安全操作（改密、重置备用码、新设备登录、触发扫码）的账号在观察期内继续高频切号或换节点。

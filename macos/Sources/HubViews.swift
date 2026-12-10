@@ -5,6 +5,7 @@ import SwiftUI
 enum PrimaryNavTab: String, CaseIterable, Identifiable {
     case dashboard = "仪表盘"
     case accounts = "账号与通道"
+    case browserAccounts = "浏览器账号"
     case assets = "资产与规则"
     case search = "会话检索"
     case health = "健康与维护"
@@ -16,6 +17,7 @@ enum PrimaryNavTab: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard: return "square.grid.2x2"
         case .accounts: return "person.2"
+        case .browserAccounts: return "globe"
         case .assets: return "shippingbox"
         case .search: return "magnifyingglass"
         case .health: return "wrench.and.screwdriver"
@@ -464,7 +466,7 @@ private struct LocalAssetsOverviewView: View {
     }
 }
 
-// MARK: - ⑤ 健康与维护（16 项体检 / 用量看板）
+// MARK: - ⑤ 健康与维护（17 项体检 / 用量看板）
 struct HealthHubView: View {
     @ObservedObject var store: SwitchStore
     @State private var subTab: SubTab = .doctor
@@ -480,7 +482,7 @@ struct HealthHubView: View {
             HubSegmentBar(
                 title: "健康与维护",
                 items: [
-                    (.doctor, "16 项防风控体检"),
+                    (.doctor, "17 项防风控体检"),
                     (.analytics, "本机用量看板"),
                 ],
                 selection: $subTab
