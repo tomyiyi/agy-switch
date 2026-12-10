@@ -120,7 +120,7 @@ struct MainRootView: View {
     var body: some View {
         HStack(spacing: 0) {
             collapsibleSidebar
-                .frame(width: sidebarCollapsed ? 56 : 168)
+                .frame(width: sidebarCollapsed ? 56 : 182)
                 .background(Theme.sidebarBg)
                 .animation(.easeInOut(duration: 0.18), value: sidebarCollapsed)
 
