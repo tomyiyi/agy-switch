@@ -574,9 +574,9 @@ struct AccountsView: View {
     private func renderPartitionedAccounts(_ items: [AccountInfo], activeGroupKey: String?, topRecId: String?) -> some View {
         let anomalous = items.filter { $0.isAnomalous }
         let normalItems = items.filter { !$0.isAnomalous }
-        let watched = normalItems.filter { isWatchLocked($0) && !$0.running }.sorted { a, b in
-            let ra = store.watchLocks[a.id]?.remaining_sec ?? 0
-            let rb = store.watchLocks[b.id]?.remaining_sec ?? 0
+        let watched = normalItems.filter { isWatchLocked($0) && !$0.running }.sorted { (a: AccountInfo, b: AccountInfo) -> Bool in
+            let ra = store.watchLocks[a.id]?.until_ts ?? 0
+            let rb = store.watchLocks[b.id]?.until_ts ?? 0
             if ra != rb { return ra < rb }
             return a.label.localizedStandardCompare(b.label) == .orderedAscending
         }
