@@ -54,6 +54,8 @@ final class SwitchStore: ObservableObject {
     @Published var egoProfiles: [EgoProfileInfo] = []
     @Published var watchLocks: [String: WatchLockInfo] = [:]
     @Published var browserMatrix: BrowserMatrixPayload?
+    @Published var trafficLedger: TrafficLedgerSummaryPayload?
+    @Published var isLoadingTrafficLedger: Bool = false
 
     private let cliQueue = DispatchQueue(label: "io.agyswitch.cli.serial", qos: .userInitiated)
     private let netQueue = DispatchQueue(label: "io.agyswitch.net.probe", qos: .utility)
@@ -1211,6 +1213,60 @@ final class SwitchStore: ObservableObject {
             let pLabel = profileDir.isEmpty ? "默认窗口" : profileDir
             DispatchQueue.main.async {
                 self.showToast("已打开 \(browser)（\(pLabel)）", kind: .success)
+            }
+        }
+    }
+
+    func refreshTrafficLedger(hours: Int = 24, showFeedback: Bool = false) {
+        DispatchQueue.main.async {
+            self.isLoadingTrafficLedger = true
+        }
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-traffic-summary", "--cli-traffic-hours", "\(hours)"], timeoutSec: 12.0)
+            DispatchQueue.main.async {
+                self.isLoadingTrafficLedger = false
+            }
+            guard res.exitCode == 0,
+                  let data = res.data,
+                  let decoded = try? JSONDecoder().decode(TrafficLedgerSummaryPayload.self, from: data) else {
+                if showFeedback {
+                    DispatchQueue.main.async {
+                        self.showToast("刷新 Clash 流量账本失败", kind: .warning)
+                    }
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                self.trafficLedger = decoded
+                if showFeedback {
+                    self.showToast("已刷新 Clash 双通道流量账本", kind: .success)
+                }
+            }
+        }
+    }
+
+    func addDomainToVpsOffload(_ domain: String) {
+        let trimmed = domain.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-add-offload-domain", trimmed], timeoutSec: 12.0)
+            guard res.exitCode == 0,
+                  let data = res.data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async {
+                    self.showToast("追加分流规则失败：后端无响应", kind: .error)
+                }
+                return
+            }
+            let ok = (obj["ok"] as? Bool) ?? false
+            let msg = (obj["message"] as? String) ?? (obj["error"] as? String) ?? (ok ? "已将 \(trimmed) 加入 VPS 大流量分流，请在 Clash Verge 刷新配置生效" : "追加分流规则失败")
+            DispatchQueue.main.async {
+                self.showToast(msg, kind: ok ? .success : .warning)
+                if ok {
+                    self.refreshTrafficLedger(showFeedback: false)
+                }
             }
         }
     }

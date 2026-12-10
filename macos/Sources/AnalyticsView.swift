@@ -204,6 +204,12 @@ struct AnalyticsView: View {
                     kpiGrid(summary: payload.summary)
                     heatmapCard(days: payload.heatmap, usdToCny: payload.usd_to_cny)
                     UsageDistributionSplitCard(payload: payload)
+                    TrafficLedgerCard(
+                        summary: store.trafficLedger,
+                        isLoading: store.isLoadingTrafficLedger,
+                        onRefresh: { store.refreshTrafficLedger(showFeedback: true) },
+                        onAddOffload: { host in store.addDomainToVpsOffload(host) }
+                    )
                     accountRankCard(accounts: payload.by_account)
                     recentSessionsCard(sessions: payload.recent_sessions, usdToCny: payload.usd_to_cny)
                 } else if store.isLoadingAnalytics {
@@ -237,6 +243,9 @@ struct AnalyticsView: View {
         .onAppear {
             if store.analytics == nil && !store.isLoadingAnalytics {
                 store.refreshAnalytics(showFeedback: false)
+            }
+            if store.trafficLedger == nil && !store.isLoadingTrafficLedger {
+                store.refreshTrafficLedger(showFeedback: false)
             }
         }
     }

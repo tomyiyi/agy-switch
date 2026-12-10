@@ -14,7 +14,7 @@ if [ "${1:-}" = "--check-only" ]; then
 fi
 
 echo "0/5 工程质量门禁（Python 语法 + 单元测试）..."
-/usr/bin/python3 -m py_compile "$ROOT_DIR/server.py" "$ROOT_DIR/browser_guard.py" "$ROOT_DIR/fleet_telemetry.py" "$ROOT_DIR/scripts/agy_gemini_bridge.py"
+/usr/bin/python3 -m py_compile "$ROOT_DIR/server.py" "$ROOT_DIR/browser_guard.py" "$ROOT_DIR/fleet_telemetry.py" "$ROOT_DIR/clash_ledger.py" "$ROOT_DIR/scripts/agy_gemini_bridge.py"
 /usr/bin/python3 -m unittest discover -s "$ROOT_DIR/tests" -v >/dev/null
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
@@ -41,6 +41,7 @@ iconutil -c icns "$ICONSET" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 cp "$ROOT_DIR/server.py" "$APP_BUNDLE/Contents/Resources/server.py"
 cp "$ROOT_DIR/browser_guard.py" "$APP_BUNDLE/Contents/Resources/browser_guard.py"
 cp "$ROOT_DIR/fleet_telemetry.py" "$APP_BUNDLE/Contents/Resources/fleet_telemetry.py"
+cp "$ROOT_DIR/clash_ledger.py" "$APP_BUNDLE/Contents/Resources/clash_ledger.py"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>

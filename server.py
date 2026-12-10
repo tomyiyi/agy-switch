@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple, Iterable
 
 import browser_guard
+import clash_ledger
 import fleet_telemetry
 
 APP_VERSION = "8.6.0"
@@ -5721,6 +5722,7 @@ def run_doctor(state: dict) -> dict:
 
     doctor_accounts = ["main"] + sorted(d.name for d in inst_dirs)
     checks.append(browser_guard.audit_browser_multi_account_risk(state, doctor_accounts))
+    checks.append(clash_ledger.audit_clash_dual_channel_health())
 
     return {
         "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -5875,6 +5877,9 @@ def main():
     parser.add_argument("--reason", default="", help="配合 --cli-set-watch-lock 填写观察锁原因")
     parser.add_argument("--cli-fleet-snapshot", action="store_true", help="输出全舰队统一只读快照 JSON（AGY池/Gemini槽位/6条Lane/观察锁/浏览器风控）")
     parser.add_argument("--cli-browser-matrix", action="store_true", help="输出 Chrome / Tabbit / ego lite 3 浏览器隔离分工矩阵 JSON")
+    parser.add_argument("--cli-traffic-summary", action="store_true", help="输出 Clash 双通道流量账本与 BiuBiu Top10 统计 JSON")
+    parser.add_argument("--cli-traffic-hours", type=int, default=24, help="--cli-traffic-summary 统计窗口小时数（默认 24）")
+    parser.add_argument("--cli-add-offload-domain", default=None, help="将漏网非 AI 域名安全追加到 BiuBiu 分流脚本 downloadDomains")
     parser.add_argument("--cli-bind-tabbit", metavar="EMAIL", help="绑定或清除 Tabbit Browser 专职日常主力 2 号邮箱（空串清除）")
     parser.add_argument("--cli-open-browser", nargs=2, metavar=("BROWSER", "PROFILE_DIR"), help="打开指定浏览器 (chrome|tabbit|ego) 的指定 Profile 窗口")
     args = parser.parse_args()
@@ -6169,6 +6174,14 @@ def main():
         if args.cli_browser_matrix:
             state = _read_state_snapshot()
             print(json.dumps(browser_guard.get_browser_matrix(state), ensure_ascii=False))
+            return
+
+        if args.cli_traffic_summary:
+            print(json.dumps(clash_ledger.query_traffic_summary(hours=max(1, int(args.cli_traffic_hours or 24))), ensure_ascii=False))
+            return
+
+        if args.cli_add_offload_domain is not None:
+            print(json.dumps(clash_ledger.add_domain_to_biubiu_offload(args.cli_add_offload_domain), ensure_ascii=False))
             return
 
         if args.cli_open_browser:

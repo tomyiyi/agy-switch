@@ -466,7 +466,7 @@ private struct LocalAssetsOverviewView: View {
     }
 }
 
-// MARK: - ⑤ 健康与维护（17 项体检 / 用量看板）
+// MARK: - ⑤ 健康与维护（18 项体检 / 用量看板）
 struct HealthHubView: View {
     @ObservedObject var store: SwitchStore
     @State private var subTab: SubTab = .doctor
@@ -482,7 +482,7 @@ struct HealthHubView: View {
             HubSegmentBar(
                 title: "健康与维护",
                 items: [
-                    (.doctor, "17 项防风控体检"),
+                    (.doctor, "18 项防风控体检"),
                     (.analytics, "本机用量看板"),
                 ],
                 selection: $subTab
