@@ -1622,6 +1622,7 @@ def pick_best_candidates(accounts: list, running_id: str, preferred_group: str =
         and a["app_exists"]
         and not a["running"]
         and not a["flagged"]
+        and not a.get("watch_locked", False)
         and not a.get("email_mismatch", False)
         and not a.get("duplicate_of")
         and not (active_email and (a.get("email") or "").strip().lower() == active_email)
@@ -1891,6 +1892,7 @@ def list_accounts(state: dict):
 
     cockpit_map = _load_cockpit_quota_cache(known_emails=[c[4] for c in candidates if c[4]])
     manual_tiers = state.get("model_tiers") or {}
+    active_watch_locks = browser_guard.get_active_watch_locks(state) if browser_guard else {}
 
     for acc_id, label, app_path, metrics, real_email in candidates:
         cd_until = float(cooldowns.get(acc_id, 0) or 0)
@@ -2048,6 +2050,7 @@ def list_accounts(state: dict):
                 last_switch_ts=session_spans.get(acc_id, {}).get("last_switch_ts", 0),
             ),
             "cooldown_remaining_min": remaining_min,
+            "watch_locked": bool(acc_id in active_watch_locks),
             "duplicate_of": "",
         })
 

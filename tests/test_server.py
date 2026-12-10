@@ -2026,6 +2026,27 @@ class TestAgySwitchEngine(unittest.TestCase):
         ranked = server.pick_best_candidates(accounts, "cur")
         self.assertEqual([a["id"] for a in ranked], ["fresh-light", "heavy-7d", "used-5h"])
 
+    def test_pick_best_candidates_skips_watch_locked_accounts(self):
+        accounts = [
+            {
+                "id": "cur", "email": "cur@gmail.com", "family_group": "A", "solo_group": True,
+                "logged_in": True, "health": "ready", "app_exists": True, "running": True,
+                "flagged": False, "turns_5h": 5, "turns_7d": 50, "latest_mtime": 500, "has_gemini4": True,
+            },
+            {
+                "id": "8-tomyi0701", "email": "tomyi0701@gmail.com", "family_group": "B", "solo_group": True,
+                "logged_in": True, "health": "ready", "app_exists": True, "running": False,
+                "flagged": False, "watch_locked": True, "turns_5h": 0, "turns_7d": 10, "latest_mtime": 100, "has_gemini4": True,
+            },
+            {
+                "id": "main", "email": "tomyi0702@gmail.com", "family_group": "C", "solo_group": True,
+                "logged_in": True, "health": "ready", "app_exists": True, "running": False,
+                "flagged": False, "watch_locked": False, "turns_5h": 0, "turns_7d": 160, "latest_mtime": 200, "has_gemini4": True,
+            },
+        ]
+        ranked = server.pick_best_candidates(accounts, "cur")
+        self.assertEqual([a["id"] for a in ranked], ["main"])
+
 
 if __name__ == "__main__":
     unittest.main()

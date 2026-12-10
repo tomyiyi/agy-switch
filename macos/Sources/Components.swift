@@ -903,6 +903,17 @@ struct AccountListRow: View {
             if acc.logged_in {
                 Button(acc.health == "cooldown" ? "解除冷却" : "标记冷却 5h", action: onToggleCooldown)
             }
+            if let gStore = guardStore, acc.logged_in {
+                if isLocked {
+                    Button("移出观察区（解除观察锁）") {
+                        gStore.setWatchLock(acc.id, hours: 0)
+                    }
+                } else {
+                    Button("放入观察区（挂 24h 观察锁）") {
+                        gStore.setWatchLock(acc.id, hours: 24, reason: "手动移入观察区，暂缓轮换")
+                    }
+                }
+            }
             if acc.id != "main" {
                 Divider()
                 Button("移入废纸篓...", role: .destructive, action: onDelete)

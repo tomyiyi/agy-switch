@@ -554,6 +554,10 @@ struct AccountsView: View {
         return 5
     }
 
+    private func isWatchLocked(_ acc: AccountInfo) -> Bool {
+        store.watchLocks[acc.id]?.isActiveNow == true
+    }
+
     private func isUsedToday(_ acc: AccountInfo) -> Bool {
         acc.running || acc.health == "cooldown" || acc.recencyTier == "recent_5h" || acc.recencyBadgeText.hasPrefix("今日用过")
     }
@@ -570,7 +574,14 @@ struct AccountsView: View {
     private func renderPartitionedAccounts(_ items: [AccountInfo], activeGroupKey: String?, topRecId: String?) -> some View {
         let anomalous = items.filter { $0.isAnomalous }
         let normalItems = items.filter { !$0.isAnomalous }
-        let fresh = normalItems.filter { !isUsedToday($0) }.sorted { a, b in
+        let watched = normalItems.filter { isWatchLocked($0) && !$0.running }.sorted { a, b in
+            let ra = store.watchLocks[a.id]?.remaining_sec ?? 0
+            let rb = store.watchLocks[b.id]?.remaining_sec ?? 0
+            if ra != rb { return ra < rb }
+            return a.label.localizedStandardCompare(b.label) == .orderedAscending
+        }
+        let activePool = normalItems.filter { !isWatchLocked($0) || $0.running }
+        let fresh = activePool.filter { !isUsedToday($0) }.sorted { a, b in
             if let top = topRecId {
                 if a.id == top && b.id != top { return true }
                 if b.id == top && a.id != top { return false }
@@ -579,7 +590,7 @@ struct AccountsView: View {
             if a.turns_7d != b.turns_7d { return a.turns_7d < b.turns_7d }
             return (a.last_used_ts ?? 0) < (b.last_used_ts ?? 0)
         }
-        let usedToday = normalItems.filter { isUsedToday($0) }.sorted { a, b in
+        let usedToday = activePool.filter { isUsedToday($0) }.sorted { a, b in
             if a.running != b.running { return a.running }
             let aDone = (a.turns_5h == 0 && a.recencyTier != "recent_5h" && a.health != "cooldown" && a.cooldown_remaining_min == 0)
             let bDone = (b.turns_5h == 0 && b.recencyTier != "recent_5h" && b.health != "cooldown" && b.cooldown_remaining_min == 0)
@@ -587,8 +598,8 @@ struct AccountsView: View {
             if a.estimatedResetMin != b.estimatedResetMin { return a.estimatedResetMin < b.estimatedResetMin }
             return a.label.localizedStandardCompare(b.label) == .orderedAscending
         }
-        if sinkUsedToday && (!fresh.isEmpty || !usedToday.isEmpty || !anomalous.isEmpty) && (
-            (!fresh.isEmpty && !usedToday.isEmpty) || !anomalous.isEmpty
+        if sinkUsedToday && (!fresh.isEmpty || !usedToday.isEmpty || !watched.isEmpty || !anomalous.isEmpty) && (
+            (!fresh.isEmpty && !usedToday.isEmpty) || !watched.isEmpty || !anomalous.isEmpty
         ) {
             VStack(alignment: .leading, spacing: 14) {
                 if !fresh.isEmpty {
@@ -605,6 +616,14 @@ struct AccountsView: View {
                             .font(DS.fontSub)
                             .foregroundColor(.secondary)
                         renderAccounts(usedToday, activeGroupKey: activeGroupKey, topRecId: topRecId)
+                    }
+                }
+                if !watched.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("观察 / 待处理 (\(watched.count))")
+                            .font(DS.fontSub)
+                            .foregroundColor(Theme.statusWarn)
+                        renderAccounts(watched, activeGroupKey: activeGroupKey, topRecId: topRecId)
                     }
                 }
                 if !anomalous.isEmpty {
@@ -720,8 +739,9 @@ struct AccountsView: View {
         let topRecId = store.topRecommendedAccount?.id
         let filtered = sortAccountsForDisplay(all.filter { acc in
             let matchFilter = (filter == "all")
-                || (filter == "fresh" && !isUsedToday(acc) && !acc.isAnomalous)
-                || (filter == "used" && isUsedToday(acc) && !acc.isAnomalous)
+                || (filter == "fresh" && !isUsedToday(acc) && !isWatchLocked(acc) && !acc.isAnomalous)
+                || (filter == "used" && isUsedToday(acc) && !isWatchLocked(acc) && !acc.isAnomalous)
+                || (filter == "watch" && isWatchLocked(acc))
                 || (filter == "pending" && (acc.isAnomalous || acc.health == "cooldown"))
             let matchG4 = !onlyGemini4 || acc.hasGemini4
             let q = searchText.trimmingCharacters(in: .whitespaces)
@@ -774,11 +794,15 @@ struct AccountsView: View {
 
                 // 第 2 行：自适应状态筛选 + G4 专属过滤 + 分组/布局视图控制（窄窗自动换行绝不重叠）
                 let g4Count = all.filter { $0.hasGemini4 && !$0.isDuplicate }.count
+                let watchCount = all.filter { isWatchLocked($0) }.count
                 let pendingCount = all.filter { $0.isAnomalous || $0.health == "cooldown" }.count
                 let statusPicker = Picker("", selection: $filter) {
                     Text("全部 (\(all.count))").tag("all")
-                    Text("今日未用 (\(all.filter { !isUsedToday($0) && !$0.isAnomalous }.count))").tag("fresh")
-                    Text("今日已用 (\(all.filter { isUsedToday($0) && !$0.isAnomalous }.count))").tag("used")
+                    Text("满血可切 (\(all.filter { !isUsedToday($0) && !isWatchLocked($0) && !$0.isAnomalous }.count))").tag("fresh")
+                    Text("已用 (\(all.filter { isUsedToday($0) && !isWatchLocked($0) && !$0.isAnomalous }.count))").tag("used")
+                    if watchCount > 0 {
+                        Text("观察 (\(watchCount))").tag("watch")
+                    }
                     if pendingCount > 0 {
                         Text("异常 (\(pendingCount))").tag("pending")
                     }
