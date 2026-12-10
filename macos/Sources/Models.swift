@@ -40,8 +40,15 @@ struct AccountInfo: Decodable, Identifiable {
     let pid: Int
     let health: String
     let turns_5h: Int
+    let turns_today: Int?
     let limit_5h: Int
     let reset_5h_min: Int
+    let window_5h_start: String?
+    let reset_5h_at: String?
+    let active_min_5h: Int?
+    let active_min_today: Int?
+    let idle_hours: Double?
+    let weekly_load_tier: String?
     let turns_7d: Int
     let limit_7d: Int
     let kb_7d: Double
@@ -124,36 +131,73 @@ struct AccountInfo: Decodable, Identifiable {
         f.dateFormat = "HH:mm"
         return f.string(from: target)
     }
+    var activeMin5h: Int { active_min_5h ?? 0 }
+    var activeMinToday: Int { active_min_today ?? 0 }
+    var turnsToday: Int { turns_today ?? 0 }
+    var window5hStart: String { (window_5h_start ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    var reset5hAt: String { (reset_5h_at ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    var idleHours: Double { idle_hours ?? 0 }
+    var weeklyLoadTier: String {
+        if let t = weekly_load_tier, !t.isEmpty { return t }
+        if turns_7d >= 240 { return "heavy" }
+        if turns_7d >= 120 { return "medium" }
+        return "light"
+    }
+    var weeklyLoadShort: String {
+        switch weeklyLoadTier {
+        case "heavy": return "偏重"
+        case "medium": return "中载"
+        default: return "轻载"
+        }
+    }
+    var idleSummaryText: String {
+        if latest_active == "从未" { return "全新满血" }
+        if idleHours >= 48 { return "已静置 \(Int(idleHours / 24))天" }
+        if idleHours >= 1 { return "已静置 \(Int(idleHours))h" }
+        return "刚刚恢复"
+    }
     var recoveryHeadline: String {
         if !logged_in { return "待登录" }
-        if running { return "当前使用中" }
+        if running {
+            if activeMin5h > 0 { return "使用中 · 近5h聊 \(activeMin5h)m" }
+            if sessionDurationMin > 0 { return "使用中 · 已开 \(sessionDurationMin)m" }
+            return "当前使用中"
+        }
         if health == "cooldown" || cooldown_remaining_min > 0 {
             let m = max(1, cooldown_remaining_min)
-            return "约 \(m / 60)h\(m % 60)m 恢复"
+            return "冷却中 · 约 \(m / 60)h\(m % 60)m"
         }
         if turns_5h > 0 || recencyTier == "recent_5h" {
             let m = estimatedResetMin
-            return m > 0 ? "约 \(m / 60)h\(m % 60)m 恢复" : "5h 内已用"
+            return m > 0 ? "约 \(m / 60)h\(m % 60)m 满血" : "5h 内已用"
         }
-        if recencyBadgeText.hasPrefix("今日用过") {
-            return "已恢复 · 可再用"
+        if turnsToday > 0 || recencyBadgeText.hasPrefix("今日用过") {
+            return "已恢复 · 今日用过"
         }
-        return "今日未用 · 可用"
+        return "满血 · \(idleSummaryText)"
     }
     var recoverySubline: String {
         if !logged_in { return "需先登录" }
-        if running { return turns_5h > 0 ? "近 5h 已跑 \(turns_5h) 轮" : "活跃中" }
+        if running {
+            if !window5hStart.isEmpty && !reset5hAt.isEmpty {
+                return "5h窗 \(window5hStart)起 · 预计 \(reset5hAt) 重置"
+            }
+            return turns_5h > 0 ? "近 5h 已跑 \(turns_5h) 轮" : "5h 窗口尚未开启"
+        }
         if health == "cooldown" || cooldown_remaining_min > 0 {
-            return "预计 \(Self.formatETA(minutesFromNow: cooldown_remaining_min)) 解除冷却"
+            return "预计 \(Self.formatETA(minutesFromNow: cooldown_remaining_min)) 解除 · 上次 \(latest_active)"
         }
         if turns_5h > 0 || recencyTier == "recent_5h" {
+            if !window5hStart.isEmpty && !reset5hAt.isEmpty {
+                return "\(window5hStart)起聊\(max(1, activeMin5h))m · \(reset5hAt) 满血"
+            }
             let m = estimatedResetMin
             return m > 0 ? "预计 \(Self.formatETA(minutesFromNow: m)) 满血" : "等待 5h 窗口重置"
         }
-        if recencyBadgeText.hasPrefix("今日用过") {
-            return "今日 \(latest_active.suffix(5)) 用过"
+        if turnsToday > 0 || recencyBadgeText.hasPrefix("今日用过") {
+            return "今日聊 \(max(1, activeMinToday))m · 7d \(weeklyLoadShort)"
         }
-        return latest_active == "从未" ? "全新满血" : "上次 \(latest_active)"
+        return latest_active == "从未" ? "7d 轻载 · 推荐优先" : "上次 \(latest_active) · 7d \(weeklyLoadShort)"
     }
     var detectedModelsList: [String] { detected_models ?? [] }
     var shortTitle: String {

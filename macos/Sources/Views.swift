@@ -570,9 +570,17 @@ struct AccountsView: View {
     private func renderPartitionedAccounts(_ items: [AccountInfo], activeGroupKey: String?, topRecId: String?) -> some View {
         let anomalous = items.filter { $0.isAnomalous }
         let normalItems = items.filter { !$0.isAnomalous }
-        let fresh = normalItems.filter { !isUsedToday($0) }
+        let fresh = normalItems.filter { !isUsedToday($0) }.sorted { a, b in
+            if let top = topRecId {
+                if a.id == top && b.id != top { return true }
+                if b.id == top && a.id != top { return false }
+            }
+            if a.hasGemini4 != b.hasGemini4 { return a.hasGemini4 }
+            if a.turns_7d != b.turns_7d { return a.turns_7d < b.turns_7d }
+            return (a.last_used_ts ?? 0) < (b.last_used_ts ?? 0)
+        }
         let usedToday = normalItems.filter { isUsedToday($0) }.sorted { a, b in
-            if a.running != b.running { return !a.running }
+            if a.running != b.running { return a.running }
             let aDone = (a.turns_5h == 0 && a.recencyTier != "recent_5h" && a.health != "cooldown" && a.cooldown_remaining_min == 0)
             let bDone = (b.turns_5h == 0 && b.recencyTier != "recent_5h" && b.health != "cooldown" && b.cooldown_remaining_min == 0)
             if aDone != bDone { return aDone }
@@ -585,7 +593,7 @@ struct AccountsView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if !fresh.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("今日未用 · 可直接选 (\(fresh.count))")
+                        Text("满血可切 · 按 7d 轻载优先 (\(fresh.count))")
                             .font(DS.fontSub)
                             .foregroundColor(.secondary)
                         renderAccounts(fresh, activeGroupKey: activeGroupKey, topRecId: topRecId)
@@ -593,7 +601,7 @@ struct AccountsView: View {
                 }
                 if !usedToday.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("今日已用 · 按恢复时间排序 (\(usedToday.count))")
+                        Text("使用中 / 5h 冷却中 · 按回血时间排序 (\(usedToday.count))")
                             .font(DS.fontSub)
                             .foregroundColor(.secondary)
                         renderAccounts(usedToday, activeGroupKey: activeGroupKey, topRecId: topRecId)
@@ -656,6 +664,10 @@ struct AccountsView: View {
                             deletingAcc = acc
                             showDeleteConfirm = true
                         },
+                        isTopRecommended: (acc.id == topRecId),
+                        onExhaustAndSwitchNext: (acc.running && topRecId != nil && topRecId != acc.id)
+                            ? { store.markExhaustedAndSwitch(from: acc.id, to: topRecId!) }
+                            : nil,
                         guardStore: store
                     )
                 }

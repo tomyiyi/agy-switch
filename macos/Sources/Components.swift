@@ -777,6 +777,8 @@ struct AccountListRow: View {
     let onToggleCooldown: () -> Void
     let onEditNote: () -> Void
     let onDelete: () -> Void
+    var isTopRecommended: Bool = false
+    var onExhaustAndSwitchNext: (() -> Void)? = nil
     var guardStore: SwitchStore? = nil
 
     var body: some View {
@@ -814,6 +816,15 @@ struct AccountListRow: View {
                                 .foregroundColor(.secondary)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
+                        if isTopRecommended && !acc.running && !acc.isAnomalous {
+                            Text("首选")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(Theme.statusOk)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Theme.statusOk.opacity(0.12)))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
                     let subEmail = !acc.duplicateTarget.isEmpty
                         ? (acc.displayEmail.isEmpty ? "与 \(acc.duplicateTarget) 邮箱重复" : "\(acc.displayEmail) · 与 \(acc.duplicateTarget) 重复")
@@ -843,14 +854,14 @@ struct AccountListRow: View {
             .frame(minWidth: 135, alignment: .leading)
 
             VStack(alignment: .trailing, spacing: 2) {
-                Text(acc.logged_in ? "\(acc.turns_5h) 轮" : "—")
+                Text(acc.logged_in ? "5h \(acc.turns_5h) 轮" : "—")
                     .font(DS.fontSub.monospacedDigit())
                     .foregroundColor(acc.turns_5h > 0 ? .primary : .secondary)
-                Text(acc.logged_in ? "7d \(acc.turns_7d)" : "无记录")
+                Text(acc.logged_in ? "7d \(acc.turns_7d) · \(acc.weeklyLoadShort)" : "无记录")
                     .font(DS.fontCaption.monospacedDigit())
-                    .foregroundColor(.secondary)
+                    .foregroundColor(acc.weeklyLoadTier == "heavy" ? Theme.statusWarn : .secondary)
             }
-            .frame(width: 72, alignment: .trailing)
+            .frame(width: 88, alignment: .trailing)
 
                     if isLocked, let lock = activeLock {
                         StatusDot(color: Theme.statusWarn, label: "观察锁 \(lock.shortRemainingText)", size: 5.5)
@@ -864,10 +875,21 @@ struct AccountListRow: View {
                         .buttonStyle(.plain)
                         .help("打开专属 Ego 浏览器（\(ego.display_name)）")
                     }
-                    Button(acc.isDuplicate ? "重复槽位" : (acc.running ? "使用中" : (!acc.logged_in ? "去登录" : "切换"))) { onSwitch() }
-                        .buttonStyle(PrimaryPillButtonStyle(compact: true))
+                    if acc.running, let onNext = onExhaustAndSwitchNext {
+                        Button(action: onNext) {
+                            Text("打满换号")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .buttonStyle(SubtlePillButtonStyle())
                         .fixedSize(horizontal: true, vertical: false)
-                        .disabled(acc.isDuplicate || acc.running || !acc.app_exists || isBusy)
+                        .disabled(isBusy)
+                        .help("标记当前号 5h 冷却，并一键切到排名第 1 的满血轻载号")
+                    } else {
+                        Button(acc.isDuplicate ? "重复槽位" : (acc.running ? "使用中" : (!acc.logged_in ? "去登录" : "切换"))) { onSwitch() }
+                            .buttonStyle(PrimaryPillButtonStyle(compact: true))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .disabled(acc.isDuplicate || acc.running || !acc.app_exists || isBusy)
+                    }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

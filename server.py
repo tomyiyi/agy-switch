@@ -339,19 +339,53 @@ def _parse_iso_ts(ts_str: str) -> float:
         return 0.0
 
 
+def _compute_active_minutes(timestamps: list, gap_sec: float = 900.0, single_turn_min: int = 2) -> int:
+    """将连续间隔 <= gap_sec 的用户对话时间戳聚合成真实活跃分钟数，避免挂机空开虚增用时。"""
+    if not timestamps:
+        return 0
+    ordered = sorted(float(t) for t in timestamps if t > 0)
+    if not ordered:
+        return 0
+    total_sec = 0.0
+    seg_start = ordered[0]
+    seg_end = ordered[0]
+    for ts in ordered[1:]:
+        if ts - seg_end <= gap_sec:
+            seg_end = ts
+        else:
+            total_sec += max(single_turn_min * 60.0, seg_end - seg_start + 60.0)
+            seg_start = ts
+            seg_end = ts
+    total_sec += max(single_turn_min * 60.0, seg_end - seg_start + 60.0)
+    return max(1, int(round(total_sec / 60.0)))
+
+
+def classify_weekly_load(turns_7d: int) -> str:
+    """基于近 7 天纯本地对话轮数划分周负荷三档（轻/中/重），避免误选 5h 满血但周额偏紧的账号。"""
+    if turns_7d >= 240:
+        return "heavy"
+    if turns_7d >= 120:
+        return "medium"
+    return "light"
+
+
 def scan_account_metrics(gemini_dir: Path):
-    """统计该账号近 5 小时窗口与近 7 天窗口的真实本地对话轮数、重置倒计时与最近活跃时间"""
+    """统计该账号近 5 小时窗口、今日与近 7 天窗口的真实本地对话轮数、活跃时长、重置时间点与静置时长"""
     pattern = str(gemini_dir / "antigravity" / "brain" / "*" / ".system_generated" / "logs" / "transcript.jsonl")
     files = [f for f in glob.glob(pattern) if os.path.isfile(f) and os.path.getsize(f) > 0]
     now = time.time()
     cutoff_5h = now - 5 * 3600
     cutoff_7d = now - 7 * 86400
+    today_start = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
 
     turns_5h = 0
+    turns_today = 0
     turns_7d = 0
     bytes_7d = 0
     earliest_5h_ts = 0.0
     latest_mtime = 0.0
+    ts_5h = []
+    ts_today = []
     sessions = []
 
     for f in files:
@@ -377,20 +411,36 @@ def scan_account_metrics(gemini_dir: Path):
                         ts = _parse_iso_ts(obj.get("created_at", "")) or mtime
                         if ts >= cutoff_7d:
                             turns_7d += 1
+                        if ts >= today_start:
+                            turns_today += 1
+                            ts_today.append(ts)
                         if ts >= cutoff_5h:
                             turns_5h += 1
+                            ts_5h.append(ts)
                             if earliest_5h_ts == 0.0 or ts < earliest_5h_ts:
                                 earliest_5h_ts = ts
             except Exception:
                 pass
 
     reset_5h_min = int((earliest_5h_ts + 5 * 3600 - now) / 60) + 1 if earliest_5h_ts > 0 else 0
+    window_5h_start = datetime.fromtimestamp(earliest_5h_ts).strftime("%H:%M") if earliest_5h_ts > 0 else ""
+    reset_5h_at = datetime.fromtimestamp(earliest_5h_ts + 5 * 3600).strftime("%H:%M") if earliest_5h_ts > 0 else ""
+    active_min_5h = _compute_active_minutes(ts_5h)
+    active_min_today = _compute_active_minutes(ts_today)
+    idle_hours = round(max(0.0, (now - latest_mtime) / 3600.0), 1) if latest_mtime > 0 else 0.0
 
     return {
         "turns_5h": turns_5h,
+        "turns_today": turns_today,
         "turns_7d": turns_7d,
         "kb_7d": round(bytes_7d / 1024, 1),
         "reset_5h_min": max(0, reset_5h_min),
+        "window_5h_start": window_5h_start,
+        "reset_5h_at": reset_5h_at,
+        "active_min_5h": active_min_5h,
+        "active_min_today": active_min_today,
+        "idle_hours": idle_hours,
+        "weekly_load_tier": classify_weekly_load(turns_7d),
         "latest_mtime": latest_mtime,
         "latest_active": datetime.fromtimestamp(latest_mtime).strftime("%m-%d %H:%M") if latest_mtime else "从未",
         "sessions": sessions,
@@ -1577,11 +1627,16 @@ def pick_best_candidates(accounts: list, running_id: str, preferred_group: str =
         and not (active_email and (a.get("email") or "").strip().lower() == active_email)
     ]
 
+    now_ts = time.time()
+
     def sort_key(a: dict):
         same_grp = 1 if (active_grp and a["family_group"] == active_grp) else 0
         not_pref = 0 if (pref and pref != active_grp and a["family_group"] == pref) else 1
         not_solo = 0 if a["solo_group"] else 1
         cq = a.get("cockpit_quota") if isinstance(a.get("cockpit_quota"), dict) else None
+        # 超过 4 小时的旧 Cockpit 缓存不再干扰纯本地轮转排序
+        if cq and cq.get("updated_ts") and (now_ts - float(cq.get("updated_ts") or 0)) > 4 * 3600:
+            cq = None
         g4_pct = cq.get("g4_neon_pct") if cq else None
         if g4_pct is None and cq:
             g4_pct = cq.get("g4_carbon_pct")
@@ -1593,8 +1648,22 @@ def pick_best_candidates(accounts: list, running_id: str, preferred_group: str =
             tier_rank = 1
         else:
             tier_rank = 0
+        # 5h 满血优先于 5h 内已用；周负荷轻载优先于重载；再按 7d 轮数与最久未用时间均匀轮转
+        in_5h_window = 1 if (int(a.get("turns_5h") or 0) > 0 or a.get("recency_tier") == "recent_5h") else 0
+        weekly_heavy = 1 if int(a.get("turns_7d") or 0) >= 240 else 0
         g4_rank = -(g4_pct if g4_pct is not None else 50)
-        return (same_grp, tier_rank, not_pref, not_solo, g4_rank, a["turns_5h"], a["turns_7d"], a["latest_mtime"])
+        return (
+            same_grp,
+            tier_rank,
+            not_pref,
+            not_solo,
+            in_5h_window,
+            weekly_heavy,
+            g4_rank,
+            a["turns_5h"],
+            a["turns_7d"],
+            a["latest_mtime"],
+        )
 
     eligible.sort(key=sort_key)
     for idx, a in enumerate(eligible):
@@ -1952,8 +2021,15 @@ def list_accounts(state: dict):
             "pid": running_pid if running_id == acc_id else 0,
             "health": health,
             "turns_5h": metrics["turns_5h"],
+            "turns_today": metrics["turns_today"],
             "limit_5h": limit_5h,
             "reset_5h_min": metrics["reset_5h_min"],
+            "window_5h_start": metrics["window_5h_start"],
+            "reset_5h_at": metrics["reset_5h_at"],
+            "active_min_5h": metrics["active_min_5h"],
+            "active_min_today": metrics["active_min_today"],
+            "idle_hours": metrics["idle_hours"],
+            "weekly_load_tier": metrics["weekly_load_tier"],
             "turns_7d": metrics["turns_7d"],
             "limit_7d": limit_7d,
             "kb_7d": metrics["kb_7d"],

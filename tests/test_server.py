@@ -1985,6 +1985,47 @@ class TestAgySwitchEngine(unittest.TestCase):
                 self.assertEqual(final_state["notes"].get("6-tomyi0705"), "concurrent-note")
                 self.assertEqual(final_state["account_exit_ips"]["6-tomyi0705"]["ip"], "198.51.100.42")
 
+    def test_compute_active_minutes_and_weekly_load(self):
+        # 两个连续对话段：0..600s (11m) + 间隔 3600s 后孤立 1 轮 (2m) = 13m
+        ts = [1000.0, 1200.0, 1600.0, 5200.0]
+        self.assertEqual(server._compute_active_minutes(ts), 13)
+        self.assertEqual(server._compute_active_minutes([]), 0)
+        self.assertEqual(server.classify_weekly_load(50), "light")
+        self.assertEqual(server.classify_weekly_load(150), "medium")
+        self.assertEqual(server.classify_weekly_load(260), "heavy")
+
+    def test_pick_best_candidates_pure_local_fair_rotation_ignores_stale_cockpit(self):
+        stale_ts = time.time() - 8 * 3600
+        accounts = [
+            {
+                "id": "cur", "email": "cur@gmail.com", "family_group": "A", "solo_group": True,
+                "logged_in": True, "health": "ready", "app_exists": True, "running": True,
+                "flagged": False, "turns_5h": 20, "turns_7d": 100, "latest_mtime": 500, "has_gemini4": True,
+            },
+            {
+                # 5h 已用过，即使旧 Cockpit 缓存显示 100% 也应排在满血轻载号之后
+                "id": "used-5h", "email": "u1@gmail.com", "family_group": "B", "solo_group": True,
+                "logged_in": True, "health": "ready", "app_exists": True, "running": False,
+                "flagged": False, "turns_5h": 12, "turns_7d": 20, "latest_mtime": 400, "has_gemini4": True,
+                "cockpit_quota": {"g4_neon_pct": 100, "updated_ts": stale_ts},
+            },
+            {
+                # 5h 满血但 7d 重载 (280 轮)
+                "id": "heavy-7d", "email": "u2@gmail.com", "family_group": "C", "solo_group": True,
+                "logged_in": True, "health": "ready", "app_exists": True, "running": False,
+                "flagged": False, "turns_5h": 0, "turns_7d": 280, "latest_mtime": 200, "has_gemini4": True,
+            },
+            {
+                # 5h 满血 + 7d 轻载 (40 轮)，即使旧 Cockpit 缓存过期显示 5%，也应稳居第 1
+                "id": "fresh-light", "email": "u3@gmail.com", "family_group": "D", "solo_group": True,
+                "logged_in": True, "health": "ready", "app_exists": True, "running": False,
+                "flagged": False, "turns_5h": 0, "turns_7d": 40, "latest_mtime": 300, "has_gemini4": True,
+                "cockpit_quota": {"g4_neon_pct": 5, "updated_ts": stale_ts},
+            },
+        ]
+        ranked = server.pick_best_candidates(accounts, "cur")
+        self.assertEqual([a["id"] for a in ranked], ["fresh-light", "heavy-7d", "used-5h"])
+
 
 if __name__ == "__main__":
     unittest.main()

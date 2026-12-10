@@ -848,6 +848,16 @@ final class SwitchStore: ObservableObject {
         )
     }
 
+    func markExhaustedAndSwitch(from currentId: String, to nextId: String) {
+        guard !isBusy, !currentId.isEmpty, !nextId.isEmpty, currentId != nextId else { return }
+        runMutation(
+            ["--cli-cooldown", currentId, "5"],
+            successToast: "已将 \(currentId) 标为 5h 打满，正在切往 \(nextId)..."
+        ) { [weak self] _ in
+            self?.switchTo(nextId)
+        }
+    }
+
     func clearAllCooldowns() {
         runMutation(["--cli-clear-cooldowns"], successToast: "已一键解除全部账号冷却")
     }
