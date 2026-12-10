@@ -1187,32 +1187,41 @@ struct DoctorView: View {
                 }
                 Spacer()
                 Button(action: { store.syncSharedAssets() }) {
-                    Label("一键对齐 Skills 与插件", systemImage: "square.stack.3d.up.fill")
+                    Label("对齐资产", systemImage: "square.stack.3d.up")
                 }
                 .buttonStyle(SubtlePillButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(store.isBusy)
                 .help("将主号与全部隔离号的 Skills、官方插件与 Rules 合流到单一主目录并全池软链共享")
 
                 Button(action: { store.archiveOldSessions(days: 30) }) {
-                    Label("归档 30 天旧会话到 3TB", systemImage: "archivebox")
+                    Label("归档30天", systemImage: "archivebox")
                 }
                 .buttonStyle(SubtlePillButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(store.isBusy)
+                .help("将超过 30 天的旧会话归档到 3TB")
 
                 Button(action: { store.checkUpstreamReleases() }) {
-                    Label(store.isCheckingUpstream ? "探测中..." : "查上游新版", systemImage: "antenna.radiowaves.left.and.right")
+                    Label(store.isCheckingUpstream ? "探测中" : "查新版", systemImage: "antenna.radiowaves.left.and.right")
                 }
                 .buttonStyle(SubtlePillButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(store.isCheckingUpstream)
+                .help("并发检查反重力生态上游仓库最新版本")
 
                 Button(action: { store.auditCache() }) {
-                    Label(store.isAuditingCache ? "扫描中..." : "扫描缓存", systemImage: "internaldrive")
+                    Label(store.isAuditingCache ? "扫描中" : "扫缓存", systemImage: "internaldrive")
                 }
                 .buttonStyle(SubtlePillButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(store.isAuditingCache)
+                .help("扫描全池 Brain / Browser / Electron 缓存体积")
 
-                Button("重新体检") { store.runDoctor() }
+                Button("体检") { store.runDoctor() }
                     .buttonStyle(PrimaryPillButtonStyle(compact: true))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("立即重新运行 17 项本地防风控体检")
             }
 
             ScrollView {

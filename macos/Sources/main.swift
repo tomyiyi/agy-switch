@@ -120,7 +120,7 @@ struct MainRootView: View {
     var body: some View {
         HStack(spacing: 0) {
             collapsibleSidebar
-                .frame(width: sidebarCollapsed ? 60 : 184)
+                .frame(width: sidebarCollapsed ? 56 : 168)
                 .background(Theme.sidebarBg)
                 .animation(.easeInOut(duration: 0.18), value: sidebarCollapsed)
 
@@ -148,12 +148,31 @@ struct MainRootView: View {
     // MARK: - 极简 6 栏可折叠侧栏（无蓝/紫分区头，严格双色文字）
     private var collapsibleSidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // 顶部品牌区 + 一键折叠/展开按钮
-            HStack(spacing: 8) {
+            // 顶部品牌头像徽章 + 一键折叠/展开按钮
+            HStack(spacing: 9) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        sidebarCollapsed.toggle()
+                    }
+                } label: {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Theme.cardBg)
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Theme.border, lineWidth: 1)
+                        Image(systemName: "bolt.horizontal.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .frame(width: 36, height: 36)
+                }
+                .buttonStyle(.plain)
+                .help(sidebarCollapsed ? "AGY Switch v\(appVersion)（点击展开侧栏）" : "点击折叠为图标栏")
+
                 if !sidebarCollapsed {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("AGY Switch")
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
                         Text("v\(appVersion)")
@@ -161,25 +180,24 @@ struct MainRootView: View {
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                     }
-                    Spacer(minLength: 4)
-                }
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        sidebarCollapsed.toggle()
+                    Spacer(minLength: 2)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            sidebarCollapsed = true
+                        }
+                    } label: {
+                        Image(systemName: "sidebar.left")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .help("折叠为极窄图标栏")
                 }
-                .buttonStyle(.plain)
-                .help(sidebarCollapsed ? "展开侧栏" : "折叠为图标栏")
             }
             .frame(maxWidth: .infinity, alignment: sidebarCollapsed ? .center : .leading)
-            .padding(.horizontal, sidebarCollapsed ? 0 : 14)
+            .padding(.horizontal, sidebarCollapsed ? 0 : 12)
             .padding(.top, 14)
             .padding(.bottom, 12)
 
@@ -344,10 +362,14 @@ struct MainRootView: View {
                 let accounts = store.status?.accounts ?? []
                 let effectiveAccounts = accounts.filter { !$0.isDuplicate }
                 let readyCnt = effectiveAccounts.filter { $0.isRelayReady }.count
-                StatusDot(color: Theme.statusOk, label: "可接力 \(readyCnt)/\(effectiveAccounts.count)", size: 6)
+                let hasDoctorAlert = (store.doctor?.checks.contains { $0.status != "ok" } ?? false)
+                    || (store.browserMatrix?.browsers.contains { $0.mixed_count > 0 } ?? false)
+
+                StatusDot(color: Theme.statusOk, label: "\(readyCnt)/\(effectiveAccounts.count)", size: 6)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(Theme.subtleBg))
+                    .help("当前可接力账号 \(readyCnt) / \(effectiveAccounts.count)")
 
                 if let net = store.networkStatus ?? store.status?.network {
                     Button(action: { showToolbarNetworkPopover.toggle() }) {
@@ -355,7 +377,7 @@ struct MainRootView: View {
                             Circle()
                                 .fill(net.clean_for_antigravity ? Theme.statusOk : Theme.statusErr)
                                 .frame(width: 6, height: 6)
-                            Text(store.isProbingNetwork || store.isSwitchingClash ? "测活中..." : net.badgeTitle)
+                            Text(store.isProbingNetwork || store.isSwitchingClash ? "测活中" : net.badgeTitle)
                                 .font(Theme.metaFont)
                                 .foregroundStyle(Theme.textPrimary)
                                 .lineLimit(1)
@@ -365,37 +387,77 @@ struct MainRootView: View {
                     .popover(isPresented: $showToolbarNetworkPopover, arrowEdge: .bottom) {
                         NetworkSentinelPopover(store: store)
                     }
-                } else {
-                    Button(action: { store.probeNetwork(showFeedback: true) }) {
-                        Label("节点", systemImage: "globe")
-                            .font(Theme.metaFont)
-                    }
                 }
 
-                let tbOnline = store.status?.tb3_online ?? false
-                StatusDot(
-                    color: tbOnline ? Theme.statusOk : Theme.textSecondary.opacity(0.4),
-                    label: "3TB",
-                    size: 5.5
-                )
-                .help(tbOnline ? "3TB 知识库母本在线" : "3TB 离线")
-
-                Button(action: {
+                Button {
                     store.refresh(showFeedback: true)
                     store.refreshAnalytics(showFeedback: false)
-                }) {
+                    store.refreshBrowserMatrix(showFeedback: false)
+                } label: {
                     Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
                 }
-                .help("刷新账号池与 512K 上下文")
+                .help("刷新全部（账号池 / 用量 / 浏览器矩阵）")
 
-                Button(action: {
+                Button {
+                    store.saveHandoff(transcript: "", note: "")
+                } label: {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .help("一键生成交接单 (HANDOFF_AUTO.md)")
+
+                Button {
+                    tab = .health
+                    store.runDoctor()
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "bell")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                        if hasDoctorAlert {
+                            Circle()
+                                .fill(Theme.statusErr)
+                                .frame(width: 6, height: 6)
+                                .offset(x: 2, y: -2)
+                        }
+                    }
+                }
+                .help(hasDoctorAlert ? "防风控体检存在预警/混登项（点击前往处理）" : "防风控体检正常")
+
+                Button {
+                    let dir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".agy-switch")
+                    NSWorkspace.shared.open(dir)
+                } label: {
+                    Image(systemName: "folder")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .help("打开 ~/.agy-switch 本地数据目录")
+
+                Button {
+                    if let url = URL(string: "https://github.com/tomyiyi/agy-switch") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .help("打开 GitHub 仓库")
+
+                Button {
                     if store.inspectedAccountId != nil {
                         store.inspectedAccountId = nil
                     } else if let cur = store.status?.accounts.first(where: { $0.running }) ?? store.status?.accounts.first {
                         store.inspectedAccountId = cur.id
                     }
-                }) {
+                } label: {
                     Image(systemName: "sidebar.right")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
                 }
                 .help("显示/隐藏右侧账号详情栏")
             }

@@ -34,7 +34,7 @@ from typing import Optional, List, Dict, Any, Tuple, Iterable
 import browser_guard
 import fleet_telemetry
 
-APP_VERSION = "8.5.0"
+APP_VERSION = "8.6.0"
 DIRTY_EXIT_IPS = {
     "38.114.92.97",    # CNIX 16 个普通美区节点共用风控脏 IP
     "142.252.100.67",  # CNIX 2.4TB 21 个美区节点共用 EGIHosting 机房 IP（高延迟丢包）

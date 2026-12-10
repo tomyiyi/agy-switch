@@ -203,6 +203,7 @@ struct AnalyticsView: View {
 
                     kpiGrid(summary: payload.summary)
                     heatmapCard(days: payload.heatmap, usdToCny: payload.usd_to_cny)
+                    UsageDistributionSplitCard(payload: payload)
                     accountRankCard(accounts: payload.by_account)
                     recentSessionsCard(sessions: payload.recent_sessions, usdToCny: payload.usd_to_cny)
                 } else if store.isLoadingAnalytics {
