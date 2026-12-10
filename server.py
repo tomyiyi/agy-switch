@@ -31,7 +31,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple, Iterable
 
-APP_VERSION = "8.0.0"
+import browser_guard
+
+APP_VERSION = "8.5.0"
 DIRTY_EXIT_IPS = {
     "38.114.92.97",    # CNIX 16 个普通美区节点共用风控脏 IP
     "142.252.100.67",  # CNIX 2.4TB 21 个美区节点共用 EGIHosting 机房 IP（高延迟丢包）
@@ -126,6 +128,8 @@ def load_state() -> dict:
         "account_expected_countries": {},
         "account_exit_ips": {},
         "model_tiers": {},
+        "account_ego_profiles": {},
+        "account_watch_locks": {},
         "last_gemini_active_slot": "",
         "workspace_groups": {},
         "sync_agy_cli": True,
@@ -161,6 +165,16 @@ def load_state() -> dict:
                     base["model_tiers"] = {
                         k: str(v) for k, v in loaded["model_tiers"].items()
                         if isinstance(k, str) and v is not None
+                    }
+                if isinstance(loaded.get("account_ego_profiles"), dict):
+                    base["account_ego_profiles"] = {
+                        k: v for k, v in loaded["account_ego_profiles"].items()
+                        if isinstance(k, str) and isinstance(v, str) and v.strip()
+                    }
+                if isinstance(loaded.get("account_watch_locks"), dict):
+                    base["account_watch_locks"] = {
+                        k: v for k, v in loaded["account_watch_locks"].items()
+                        if isinstance(k, str) and isinstance(v, dict)
                     }
                 if isinstance(loaded.get("last_gemini_active_slot"), str):
                     base["last_gemini_active_slot"] = loaded["last_gemini_active_slot"]
@@ -5614,6 +5628,9 @@ def run_doctor(state: dict) -> dict:
                 "detail": f"已扫描当前实例本地日志 ({radar['scanned_files']} 个文件)，未发现 Google 风控或鉴权异常信号",
             })
 
+    doctor_accounts = ["main"] + sorted(d.name for d in inst_dirs)
+    checks.append(browser_guard.audit_browser_multi_account_risk(state, doctor_accounts))
+
     return {
         "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "checks": checks,
@@ -5760,6 +5777,11 @@ def main():
     parser.add_argument("--cli-sync-models", action="store_true", help="统一同步全池账号的 Orchestrator/Executor 默认模型与插件配置")
     parser.add_argument("--cli-sync-dock", action="store_true", help="清理 Dock 重复 Antigravity 图标并统一为主应用入口")
     parser.add_argument("--cli-sync-projects", action="store_true", help="跨全池同步 .gemini/config/projects/ 工作区配置（跳过 sidecar）")
+    parser.add_argument("--cli-list-ego-profiles", action="store_true", help="只读列出本机 Ego Profile 及绑定与观察锁状态")
+    parser.add_argument("--cli-bind-ego-profile", nargs=2, metavar=("ACC_ID", "PROFILE_DIR"), help="为账号绑定或解绑 1-to-1 专属 Ego Profile（空串解绑）")
+    parser.add_argument("--cli-open-ego-profile", metavar="ACC_ID", help="打开账号已绑定的专属 Ego Profile 窗口")
+    parser.add_argument("--cli-set-watch-lock", nargs=2, metavar=("ACC_ID", "HOURS"), help="设置或解除账号高敏观察锁（小时数，0=解除）")
+    parser.add_argument("--reason", default="", help="配合 --cli-set-watch-lock 填写观察锁原因")
     args = parser.parse_args()
 
     try:
@@ -6025,6 +6047,43 @@ def main():
         if args.cli_doctor:
             state = _read_state_snapshot()
             print(json.dumps(run_doctor(state), ensure_ascii=False))
+            return
+
+        if args.cli_list_ego_profiles:
+            state = _read_state_snapshot()
+            print(json.dumps({
+                "ok": True,
+                "profiles": browser_guard.list_ego_profiles(state=state),
+                "watch_locks": browser_guard.get_active_watch_locks(state),
+            }, ensure_ascii=False))
+            return
+
+        if args.cli_open_ego_profile:
+            state = _read_state_snapshot()
+            res = browser_guard.open_ego_profile(state, args.cli_open_ego_profile)
+            print(json.dumps(res, ensure_ascii=False))
+            return
+
+        if args.cli_bind_ego_profile:
+            acc_id, profile_dir = args.cli_bind_ego_profile
+            if acc_id != "main":
+                acc_id = validate_isolated_acc_id(acc_id)
+            with state_lock(shared=False):
+                state = load_state()
+                res = browser_guard.bind_ego_profile(state, acc_id, profile_dir)
+                save_state(state)
+            print(json.dumps(res, ensure_ascii=False))
+            return
+
+        if args.cli_set_watch_lock:
+            acc_id, hours_str = args.cli_set_watch_lock
+            if acc_id != "main":
+                acc_id = validate_isolated_acc_id(acc_id)
+            with state_lock(shared=False):
+                state = load_state()
+                res = browser_guard.set_watch_lock(state, acc_id, float(hours_str), reason=args.reason)
+                save_state(state)
+            print(json.dumps(res, ensure_ascii=False))
             return
 
         if args.cli_check_upstream:
