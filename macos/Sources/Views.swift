@@ -382,7 +382,8 @@ struct DashboardView: View {
                                     quotaLens: quotaLens,
                                     boundNode: store.status?.account_nodes?[acc.id] ?? "",
                                     clashCandidates: (store.clashStatus ?? store.status?.clash)?.candidates.map { $0.name } ?? [],
-                                    onSetAccountNode: { node in store.setAccountNode(acc.id, node: node) }
+                                    onSetAccountNode: { node in store.setAccountNode(acc.id, node: node) },
+                                    guardStore: store
                                 )
                             }
                         }
@@ -460,7 +461,8 @@ struct DashboardView: View {
                                     quotaLens: quotaLens,
                                     boundNode: store.status?.account_nodes?[acc.id] ?? "",
                                     clashCandidates: (store.clashStatus ?? store.status?.clash)?.candidates.map { $0.name } ?? [],
-                                    onSetAccountNode: { node in store.setAccountNode(acc.id, node: node) }
+                                    onSetAccountNode: { node in store.setAccountNode(acc.id, node: node) },
+                                    guardStore: store
                                 )
                             }
                         }
@@ -676,7 +678,8 @@ struct AccountsView: View {
                             deletingAcc = acc
                             showDeleteConfirm = true
                         },
-                        onSetModelTier: { tier in store.setModelTier(acc.id, tier: tier) }
+                        onSetModelTier: { tier in store.setModelTier(acc.id, tier: tier) },
+                        guardStore: store
                     )
                 }
             }

@@ -76,5 +76,6 @@ cp -R "$APP_BUNDLE" "/Applications/$APP_NAME"
 touch "/Applications/$APP_NAME"
 
 echo "5/5 启动 AGY Switch v${APP_VERSION}..."
+sleep 1
 open "/Applications/$APP_NAME"
 echo "✅ AGY Switch v${APP_VERSION} 构建与安装完成！"

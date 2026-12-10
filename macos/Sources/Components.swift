@@ -149,6 +149,7 @@ struct CockpitStyleAccountCard: View {
     var boundNode: String = ""
     var clashCandidates: [String] = []
     var onSetAccountNode: ((String) -> Void)? = nil
+    var guardStore: SwitchStore? = nil
 
     @State private var isHovered: Bool = false
 
@@ -542,6 +543,10 @@ struct CockpitStyleAccountCard: View {
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if let guardStore = guardStore {
+                AccountBrowserGuardStrip(store: guardStore, accId: acc.id)
             }
 
             // 底行：轻量工具图标 + 单一主操作

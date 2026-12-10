@@ -51,6 +51,8 @@ final class SwitchStore: ObservableObject {
     @Published var lastDecodeError: String = ""
     @Published var inspectedAccountId: String? = nil
     @Published var lowQuotaThreshold: Int = UserDefaults.standard.object(forKey: "agy_low_threshold") == nil ? 15 : UserDefaults.standard.integer(forKey: "agy_low_threshold")
+    @Published var egoProfiles: [EgoProfileInfo] = []
+    @Published var watchLocks: [String: WatchLockInfo] = [:]
 
     private let cliQueue = DispatchQueue(label: "io.agyswitch.cli.serial", qos: .userInitiated)
     private let netQueue = DispatchQueue(label: "io.agyswitch.net.probe", qos: .utility)
@@ -83,6 +85,7 @@ final class SwitchStore: ObservableObject {
         refreshGemini(showFeedback: false)
         probeNetwork(showFeedback: false)
         refreshAnalytics(showFeedback: false)
+        refreshBrowserGuard(showFeedback: false)
         pollTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             self.pollTickCount += 1
@@ -90,6 +93,7 @@ final class SwitchStore: ObservableObject {
             self.refreshGemini(showFeedback: false)
             if self.pollTickCount % 3 == 0 {
                 self.refreshAnalytics(showFeedback: false)
+                self.refreshBrowserGuard(showFeedback: false)
             }
         }
     }
@@ -722,6 +726,45 @@ final class SwitchStore: ObservableObject {
 
     func switchTo(_ targetId: String, force: Bool = false) {
         guard !isBusy else { return }
+        if !force {
+            let currentId = status?.running_id ?? ""
+            let lockedPair: (String, WatchLockInfo)? = {
+                if !targetId.isEmpty, let lock = watchLocks[targetId], lock.isActiveNow {
+                    return (targetId, lock)
+                }
+                if !currentId.isEmpty, currentId != targetId, let lock = watchLocks[currentId], lock.isActiveNow {
+                    return (currentId, lock)
+                }
+                return nil
+            }()
+            if let (lockedId, lock) = lockedPair {
+                let reasonNote = lock.reason.isEmpty ? "" : "\n原因：\(lock.reason)"
+                let msg = "账号 \(lockedId) 正处于 48h 高敏观察锁内（剩余约 \(lock.shortRemainingText)），频繁切号可能触发二次校验。\(reasonNote)"
+                let alertTitle = "账号处于观察期锁，已拦截切号"
+                let cancelTitle = "取消（保持观察期）"
+                let hasVisibleMain = NSApp.windows.contains { !($0 is HUDWindow) && $0.isVisible }
+                if hasVisibleMain {
+                    blockedSwitchAlert = BlockedSwitchAlert(
+                        targetId: targetId,
+                        title: alertTitle,
+                        message: msg,
+                        cancelTitle: cancelTitle
+                    )
+                } else {
+                    let alert = NSAlert()
+                    alert.messageText = alertTitle
+                    alert.informativeText = msg
+                    alert.alertStyle = .warning
+                    alert.addButton(withTitle: cancelTitle)
+                    alert.addButton(withTitle: "仍要强制启动")
+                    NSApp.activate(ignoringOtherApps: true)
+                    if alert.runModal() == .alertSecondButtonReturn {
+                        switchTo(targetId, force: true)
+                    }
+                }
+                return
+            }
+        }
         DispatchQueue.main.async {
             self.isBusy = true
             self.showToast(targetId.isEmpty ? "正在保存交接单并跨家庭组挑选最优满血号..." : "正在优雅退旧号并切换到 \(targetId)...")
@@ -1025,6 +1068,77 @@ final class SwitchStore: ObservableObject {
                 self.searchPayload = decoded
                 self.isSearching = false
             }
+        }
+    }
+
+    func refreshBrowserGuard(showFeedback: Bool = false) {
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-list-ego-profiles"], timeoutSec: 12.0)
+            guard res.exitCode == 0,
+                  let data = res.data,
+                  let decoded = try? JSONDecoder().decode(EgoProfilesResponse.self, from: data) else {
+                if showFeedback {
+                    DispatchQueue.main.async {
+                        self.showToast("刷新 Ego Profile 列表失败", kind: .error)
+                    }
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                self.egoProfiles = decoded.profiles
+                self.watchLocks = decoded.watch_locks
+                if showFeedback {
+                    self.showToast("已刷新 \(decoded.profiles.count) 个 Ego Profile", kind: .success)
+                }
+            }
+        }
+    }
+
+    func bindEgoProfile(_ accId: String, profileDir: String) {
+        let msg = profileDir.isEmpty
+            ? "已解绑 \(accId) 的专属 Ego Profile"
+            : "已为 \(accId) 绑定专属 Ego Profile (\(profileDir))"
+        runMutation(["--cli-bind-ego-profile", accId, profileDir], successToast: msg) { [weak self] _ in
+            self?.refreshBrowserGuard(showFeedback: false)
+        }
+    }
+
+    func openEgoProfile(_ accId: String) {
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-open-ego-profile", accId], timeoutSec: 12.0)
+            guard res.exitCode == 0,
+                  let data = res.data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async {
+                    self.showToast("打开专属浏览器失败：后端无响应", kind: .error)
+                }
+                return
+            }
+            if let err = obj["error"] as? String, !err.isEmpty {
+                DispatchQueue.main.async {
+                    self.showToast(err, kind: .warning)
+                }
+                return
+            }
+            let displayName = (obj["display_name"] as? String) ?? accId
+            DispatchQueue.main.async {
+                self.showToast("已启动 \(accId) 专属 Ego 窗口（\(displayName)）", kind: .success)
+            }
+        }
+    }
+
+    func setWatchLock(_ accId: String, hours: Double, reason: String = "") {
+        var args = ["--cli-set-watch-lock", accId, String(format: "%.1f", hours)]
+        if !reason.isEmpty {
+            args.append(contentsOf: ["--reason", reason])
+        }
+        let msg = hours > 0
+            ? "已为 \(accId) 开启 \(Int(hours.rounded()))h 高敏观察锁"
+            : "已解除 \(accId) 的观察锁"
+        runMutation(args, successToast: msg) { [weak self] _ in
+            self?.refreshBrowserGuard(showFeedback: false)
         }
     }
 }
