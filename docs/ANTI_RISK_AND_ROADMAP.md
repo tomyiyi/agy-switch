@@ -199,11 +199,11 @@ curl -sS -m 8 -x http://127.0.0.1:7897 https://ipinfo.io/json
 | Gemini / Antigravity | 美区住宅 → 香港家宽 → CNIX美国×8 → VPS | ♻️ 美港自动 (url-test) | Google 系对 VPS 无敌意，VPS 保留为最后梯队 |
 | 下载/大流量 | VPS + CNIX | 📦 组 (fallback) | 永不占 biubiu 30GB 共享额度 |
 
-### 12.3 自动组语义铁律：url-test，禁用 fallback
+### 12.3 自动组语义铁律（定稿）：fallback + timeout 2000，禁用 url-test
 
-- **fallback 只认「第一个测速通过」的节点**：biubiu 僵尸节点间歇通过测速 → 出口在 僵尸/CNIX/VPS 间横跳 → ChatGPT TLS 握手被重置。
-- **url-test 选「延迟最低的活节点」**：僵尸 6s 竞争不过 CNIX 190ms；biubiu 真恢复(~40ms)自动抢回；配合 `timeout: 2000`（半死节点判死）与 `tolerance: 80`（防贴线抖动）。
-- 重新激活订阅后 url-test 有约 1 个检测周期的收敛期，期间须清空旧连接（`DELETE /connections`）再验收。
+- **url-test 按「延迟最低」选节点是反模式**：VPS(184ms) 略快于 CNIX(190~280ms) 时会抢走出口，Google agent 长连接跑在机房 IP 上被终止（Agent execution terminated）——梯队必须按「住宅优先」而非延迟。
+- **fallback 按顺序取第一个活节点 = 梯队优先级语义**；biubiu 僵尸节点 TLS 握手 6s 过不了 `timeout: 2000` 测速线，不会横跳（2026-12-12 双向实测）。
+- 重新激活订阅后有约 1 个检测周期的收敛期，期间须清空旧连接（`DELETE /connections`）再验收，否则 URLTest 时代的残留链路会误导判断。
 
 ### 12.4 规则面增补
 

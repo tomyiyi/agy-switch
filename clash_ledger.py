@@ -600,7 +600,7 @@ def audit_clash_dual_channel_health(
       - 美国住宅始终是主锚点（Google 按近一年常用登录地自动调整账号关联地区）；
       - 香港节点只允许作为「美港自动」组的容灾兜底梯队，禁止长期固定；
       - CNIX 出口是共享机房 IP，只许做梯队（美区+香港全灭时顶上）不许做主力；
-      - 两组自动组必须 url-test（timeout 2s），禁用 fallback（僵尸节点横跳）；
+      - 两组自动组必须 fallback + timeout 2s（梯队优先级：住宅优先于机房）；禁用 url-test（按延迟选点会让 VPS 抢走出口，agent 长连接在机房 IP 上被终止）；
       - 美港自动落到香港/CNIX → warn（预期降级）；
       - 美港自动落到 VPS、美区自动落到 VPS → error（住宅梯队全灭或链路配错）。
     """
