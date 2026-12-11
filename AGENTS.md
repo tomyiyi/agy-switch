@@ -17,7 +17,7 @@
 1. **绝不做云端 OAuth 轮询与反代**：严禁后台自动刷新额度、提取 `refresh_token`、无重启热切号（`dual_switch_no_restart`）、定时/启动自动唤醒（`startup_wakeup`）、向官方客户端注入插件（`quota_capsule`）或搭建第三方反代网关。
 2. **绝不在 Cockpit Tools 切号或常驻**：切号 100% 只走 AGY Switch；Cockpit 全部 `*_auto_refresh_minutes` 必须为 `-1`，仅需查额度时手动刷完即 `Cmd + Q` 退出。
 3. **禁止破坏隔离与高频空切**：每个隔离实例独享 `brain` 日志、`installation_id` 与 `sidecar` UUID，绝不软链 `projects/` 或 `brain/`；禁止 10 分钟内连续空切多号，禁止跨 macOS↔Windows 强搬加密 Cookie。
-4. **网络与浏览器硬门禁**：Clash 仅用清洗后的单组美区节点 + 拦截 QUIC (`UDP 443 REJECT`)，避开脏 IP 与加拿大 OVH 假美区节点；Mac/Windows 全浏览器锁死 `DnsOverHttpsMode = off` 与 `QuicAllowed = 0`。
+4. **网络与浏览器硬门禁（2026-12-12 三级容灾版）**：Clash 仅用清洗订阅 + 拦截 QUIC (`UDP 443 REJECT`)，避开脏 IP 与加拿大 OVH 假美区节点。出口容灾规则：**ChatGPT/Codex 走「美区住宅→VPS」两级**（OpenAI 不支持香港，禁给港节点）；**Gemini/Antigravity 走「美区住宅→香港家宽→VPS」三级**（♻️ 美港自动组）。**美国住宅是唯一主锚点**——Google 按近一年常用登录地自动调整账号关联地区，香港只许做容灾兜底梯队，严禁长期固定香港出口（防关联漂移殃及 ChatGPT 与支付资料）；「美港自动」落到 VPS 视为 error 级告警。Mac/Windows 全浏览器锁死 `DnsOverHttpsMode = off` 与 `QuicAllowed = 0`。
 
 ## 已踩关键工程坑（改动前必看）
 

@@ -4,7 +4,9 @@ AGY Switch 纯本地只读 Mihomo 流量账本与双通道防漏哨兵 (Python 3
 
 硬红线约束:
   1. 100% 纯本地 Unix Socket / SQLite WAL 读写，绝不触碰任何云端接口。
-  2. 绝不调用 PUT /proxies 自动切 AI 节点，保障 Antigravity / Google 单美区稳定出口 IP。
+  2. 绝不调用 PUT /proxies 自动切 AI 节点，出口由容灾组自治：
+     ChatGPT/Codex 走 美区→VPS；Gemini/Antigravity 走 美区→香港→VPS（美区住宅为主锚点，
+     香港仅容灾兜底，防账号关联地区漂移——详见 audit_clash_dual_channel_health 注释）。
   3. 绝不打印或记录 sG3asWH5EQOT.js 正文与节点密码。
 """
 
@@ -39,8 +41,10 @@ DEFAULT_BIUBIU_SCRIPT_PATH = (
 )
 
 AI_GROUP_NAME = "🚀 BiuBiu"
+HK_AUTO_GROUP_NAME = "♻️ 美港自动"
 DL_GROUP_NAME = "📦 大流量下载(VPS+CNIX)"
 VPS_NODE_NAME = "VPS-美国-LA-Hysteria2"
+_HK_NODE_RE = re.compile(r"香港|\bHK\b", re.IGNORECASE)
 
 AI_EXPECTED_HOST_SUFFIXES: Tuple[str, ...] = (
     "google.com",
@@ -585,7 +589,15 @@ def audit_clash_dual_channel_health(
 ) -> Dict[str, Any]:
     """
     健康体检第 18 项：Clash Rule 模式与双通道防漏哨兵。
-    核验: mode == rule、顶部 QUIC UDP 443 REJECT、VPS+CNIX 存活、BiuBiu 锁美区单组。
+    核验: mode == rule、顶部 QUIC UDP 443 REJECT、VPS+CNIX 存活、
+          🚀 BiuBiu（ChatGPT/Codex：美区→VPS 两级容灾）、
+          ♻️ 美港自动（Gemini/Antigravity：美区→香港→VPS 三级容灾）。
+
+    2026-12-12 防漂移规则（源自 Google 官方口径 + 社区风控实测）：
+      - 美国住宅始终是主锚点（Google 按近一年常用登录地自动调整账号关联地区）；
+      - 香港节点只允许作为「美港自动」组的容灾兜底梯队，禁止长期固定；
+      - 美港自动落到香港 → warn（提示 2096 干扰中，属预期降级）；
+      - 美港自动落到 VPS → error（住宅梯队全灭，账号暴露机房 IP，须立即处理）。
     """
     resolved_sock = sock_path if sock_path is not None else detect_mihomo_socket()
     get_fn = fetcher if fetcher is not None else mihomo_get_json
@@ -623,8 +635,10 @@ def audit_clash_dual_channel_health(
             break
 
     ai_grp = proxies.get(AI_GROUP_NAME) if isinstance(proxies.get(AI_GROUP_NAME), dict) else None
+    hk_grp = proxies.get(HK_AUTO_GROUP_NAME) if isinstance(proxies.get(HK_AUTO_GROUP_NAME), dict) else None
     dl_grp = proxies.get(DL_GROUP_NAME) if isinstance(proxies.get(DL_GROUP_NAME), dict) else None
     ai_now = str(ai_grp.get("now") or "") if ai_grp else ""
+    hk_now = str(hk_grp.get("now") or "") if hk_grp else ""
     dl_now = str(dl_grp.get("now") or "") if dl_grp else ""
 
     errors: List[str] = []
@@ -635,7 +649,28 @@ def audit_clash_dual_channel_health(
     if not ai_grp or not ai_now:
         errors.append(f"未检测到 {AI_GROUP_NAME} 代理组")
     elif not _US_NODE_RE.search(ai_now):
-        warns.append(f"{AI_GROUP_NAME} 当前节点「{ai_now}」非美区标识")
+        # 美区全灭时 BiuBiu 组合法落到 VPS 兜底（ChatGPT 不支持香港），属预期降级
+        if VPS_NODE_NAME not in ai_now:
+            warns.append(f"{AI_GROUP_NAME} 当前节点「{ai_now}」非美区/兜底 VPS 标识")
+
+    # 美港自动（Gemini/Antigravity 三级容灾）核查
+    # 注意：VPS 节点名含「美国」字样，必须先于美区正则判断
+    if not hk_grp or not hk_now:
+        warns.append(f"未检测到 {HK_AUTO_GROUP_NAME} 组（Google AI 三级容灾缺失，建议升级清洗脚本）")
+    elif VPS_NODE_NAME in hk_now:
+        errors.append(
+            f"{HK_AUTO_GROUP_NAME} 已落到「{hk_now}」（美区+香港住宅梯队全灭，"
+            "Google AI 暴露机房 IP，须立即排查节点或催 biubiu 换端口）"
+        )
+    elif _US_NODE_RE.search(hk_now):
+        pass  # 美区住宅在线，最优状态
+    elif _HK_NODE_RE.search(hk_now):
+        warns.append(
+            f"{HK_AUTO_GROUP_NAME} 暂走「{hk_now}」香港容灾（美区 2096 疑似被干扰；"
+            "短期容灾合法，切勿长期固定香港以防账号关联地区漂移）"
+        )
+    else:
+        warns.append(f"{HK_AUTO_GROUP_NAME} 当前节点「{hk_now}」无法识别归属")
 
     if not has_quic_reject:
         warns.append("规则顶部缺少 UDP 443 (QUIC) REJECT 防漏规则")
@@ -670,7 +705,7 @@ def audit_clash_dual_channel_health(
     return {
         "name": "Clash Rule 模式与双通道防漏哨兵",
         "status": "ok",
-        "detail": f"Rule 模式正常 · QUIC 已阻断 · AI={ai_now} · 大流量={dl_now} · 近 24h 零漏网",
+        "detail": f"Rule 模式正常 · QUIC 已阻断 · ChatGPT={ai_now} · GoogleAI={hk_now} · 大流量={dl_now} · 近 24h 零漏网",
     }
 
 
