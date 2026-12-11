@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from relay_strategy import (  # noqa: E402
     FailoverCoordinator,
+    estimate_from_local,
     StrategyConfig,
     available_slots,
     exclusion_reason,
@@ -213,15 +214,90 @@ class TestSwitchDecision(unittest.TestCase):
         self.assertEqual(d.blocked_reason, "no_eligible_candidate")
 
     def test_unknown_current_quota_does_not_trigger_proactive_switch(self):
+        # remain=None 且不带本地轮次字段 => 三级来源全空
         accounts = [acc("cur", group="A", remain=None), acc("other", group="B", remain=90)]
         d = should_switch(accounts, "cur", StrategyConfig())
-        self.assertFalse(d.should_switch, "配额未知不等于耗尽，不得主动切号")
-        self.assertEqual(d.blocked_reason, "current_quota_unknown")
+        self.assertFalse(d.should_switch, "连本地轮次都没有时不得主动切号")
+        self.assertEqual(d.blocked_reason, "current_quota_no_data")
 
     def test_unknown_current_quota_still_fails_over_in_emergency(self):
         accounts = [acc("cur", group="A", remain=None), acc("other", group="B", remain=90)]
         d = should_switch(accounts, "cur", StrategyConfig(), emergency=True)
         self.assertTrue(d.should_switch, "真实报错时必须容灾")
+
+
+class TestLocalEstimate(unittest.TestCase):
+    """本地轮次估算：Cockpit 常年关闭时排序仍须有依据。"""
+
+    def _local_only(self, aid, group, r5, r7, idle=1.0, calibrated=False, **extra):
+        a = {
+            "id": aid, "label": aid.upper(), "family_group": group,
+            "logged_in": True, "health": "ok", "running": False, "app_exists": True,
+            "cockpit_quota": None,
+            "remain_5h_pct": r5, "remain_7d_pct": r7,
+            "calibrated": calibrated,
+            "turns_5h": 0, "turns_7d": 0,
+            "has_gemini4": True, "model_tier": "g4",
+        }
+        a.update(extra)
+        return a
+
+    def test_falls_back_to_local_turns_when_cockpit_missing(self):
+        a = self._local_only("a", "A", 100, 77)
+        q = read_quota(None, "gemini", acc=a)
+        self.assertIsNotNone(q)
+        self.assertTrue(q.is_known)
+        self.assertTrue(q.estimated)
+        self.assertEqual(q.source, "local_turns")
+        self.assertEqual(q.remain_pct, 77.0, "两窗口取剩余更少者")
+
+    def test_stale_cockpit_prefers_local_estimate(self):
+        stale = {"updated_ts": time.time() - 200 * 3600, "g4_neon_pct": 5, "g4_carbon_pct": 5}
+        a = self._local_only("a", "A", 100, 88)
+        a["cockpit_quota"] = stale
+        q = read_quota(stale, "gemini", acc=a)
+        self.assertTrue(q.estimated, "8 天前的快照不可信，应让位给本地轮次")
+        self.assertEqual(q.remain_pct, 88.0)
+        self.assertEqual(q.source, "local_turns")
+
+    def test_fresh_cockpit_wins_over_estimate(self):
+        fresh = {"updated_ts": time.time(), "g4_neon_pct": 40, "g4_carbon_pct": 40}
+        a = self._local_only("a", "A", 100, 92)
+        a["cockpit_quota"] = fresh
+        q = read_quota(fresh, "gemini", acc=a)
+        self.assertFalse(q.estimated)
+        self.assertEqual(q.source, "cockpit")
+        self.assertEqual(q.remain_pct, 60.0)
+
+    def test_calibrated_marked_as_such(self):
+        a = self._local_only("a", "A", 55, 60, calibrated=True)
+        q = read_quota(None, "gemini", acc=a)
+        self.assertEqual(q.source, "calibrated_local")
+
+    def test_no_local_fields_returns_none(self):
+        a = {"id": "a", "remain_5h_pct": None, "remain_7d_pct": None, "cockpit_quota": None}
+        self.assertIsNone(estimate_from_local(a))
+
+    def test_local_estimate_enables_proactive_decision(self):
+        # 当前账号本地估算见底 + 另一个账号估算充足 => 应当可以主动切
+        cur = self._local_only("cur", "A", 5, 8)
+        other = self._local_only("other", "B", 100, 95)
+        d = should_switch([cur, other], "cur", StrategyConfig())
+        self.assertTrue(d.should_switch, "有本地估算就不该再卡在未知不动")
+        self.assertEqual(d.target.account_id, "other")
+
+    def test_local_estimate_hysteresis_still_applies(self):
+        # delta = 18 - 12 = 6pct，小于 10pct 门槛
+        cur = self._local_only("cur", "A", 10, 12)
+        other = self._local_only("other", "B", 18, 18)
+        d = should_switch([cur, other], "cur", StrategyConfig(hysteresis_pct=10))
+        self.assertFalse(d.should_switch)
+        self.assertEqual(d.blocked_reason, "hysteresis")
+
+    def test_estimation_listed_in_reasons(self):
+        accounts = [self._local_only("cur", "A", 5, 5), self._local_only("other", "B", 95, 95)]
+        ranked = [c for c in rank_candidates(accounts, "cur", StrategyConfig()) if c.eligible]
+        self.assertTrue(any("估算" in r for r in ranked[0].reasons), "估算值必须在理由里标明")
 
 
 class TestCoordinator(unittest.TestCase):

@@ -207,6 +207,10 @@ struct CockpitStyleAccountCard: View {
         let sin = acc.displaySwitchIn
         let sout = acc.displaySwitchOut
         let smin = acc.sessionDurationMin
+        let idleSuffix: String = {
+            guard !acc.running, let h = acc.idle_hours, h > 0 else { return "" }
+            return h >= 24 ? " · 已冷 \(String(format: "%.1f", h / 24)) 天" : " · 已冷 \(String(format: "%.1f", h)) 小时"
+        }()
 
         if acc.running && !sin.isEmpty {
             HStack(spacing: 6) {
@@ -242,7 +246,7 @@ struct CockpitStyleAccountCard: View {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.uturn.left.circle")
                     .font(.system(size: 10, weight: .semibold))
-                Text("上次切出 \(sout)")
+                Text("上次切出 \(sout)\(idleSuffix)")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                 Spacer(minLength: 0)
             }
@@ -434,7 +438,9 @@ struct CockpitStyleAccountCard: View {
                 }
                 Spacer(minLength: 4)
                 if acc.logged_in {
-                    if let cq = acc.cockpit_quota {
+                    // Cockpit 只在其快照新鲜时作为实测来源；一旦过期（本项目常规形态是
+                    // Cockpit 常年关闭以防连刷风控）就改用本地 transcript 轮次估算。
+                    if let cq = acc.cockpit_quota, !cq.isStale {
                         let g4Pct = cq.g4_neon_pct ?? cq.g4_carbon_pct
                         let g4Color: Color = {
                             guard let p = g4Pct else { return DS.brandOrange }
@@ -467,7 +473,36 @@ struct CockpitStyleAccountCard: View {
                                 .fixedSize(horizontal: true, vertical: false)
                             }
                         }
-                        .help("同步自 Cockpit Tools 本地缓存（更新于 \(cq.updated_at)）")
+                        .help("实测：同步自 Cockpit Tools 本地缓存（更新于 \(cq.updated_at)）")
+                    } else if acc.logged_in && (acc.remain_5h_pct > 0 || acc.remain_7d_pct > 0) {
+                        // 本地轮次估算：完全不联网，也不碰 Token
+                        let localRemain = min(acc.remain_5h_pct, acc.remain_7d_pct)
+                        let localColor: Color = localRemain <= 15 ? DS.brandRed : (localRemain <= 35 ? DS.brandOrange : DS.brandGreen)
+                        HStack(spacing: 4) {
+                            HStack(spacing: 3.5) {
+                                Circle().fill(localColor).frame(width: 5, height: 5)
+                                Text("G4 估 \(localRemain)%")
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            }
+                            .foregroundColor(localColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(localColor.opacity(0.12)))
+                            .fixedSize(horizontal: true, vertical: false)
+
+                            HStack(spacing: 3) {
+                                Text("5h \(acc.remain_5h_pct)% · 7d \(acc.remain_7d_pct)%")
+                                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                            }
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.primary.opacity(0.055)))
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .help(acc.calibrated
+                              ? "本地测算（含手动校准）：5h 窗口剩 \(acc.remain_5h_pct)%，周窗口剩 \(acc.remain_7d_pct)%"
+                              : "纯本地轮次估算：(1 - 已用轮数/额度)，不联网、不碰 Token。Cockpit 开启并刷新一次可换成实测值。")
                     } else {
                         let tierColor: Color = acc.hasGemini4 ? DS.brandPurple : (acc.modelTierCode == "g38" ? DS.brandOrange : .secondary)
                         HStack(spacing: 4) {

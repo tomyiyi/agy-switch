@@ -28,8 +28,16 @@ AGY Switch 明确拒绝的风控高危动作（会触发 VALIDATION_REQUIRED / T
 因此本模块：
   · 不发起任何网络请求；
   · 不读取、不写入、不解析任何 OAuth Token；
-  · 全部配额数字来自已有的本地只读快照（Cockpit 本地缓存 / transcript 统计）；
-  · 快照过期即视为「未知」，未知**从不**被当作「可用」。
+  · 全部配额数字来自已有的本地只读数据，共三级来源：
+
+      ① cockpit      Cockpit Tools 本地 SQLite 快照（实测值，但需要 Cockpit 在跑）
+      ② calibrated   用户手动校准过的 remain_5h/7d（一次性人工输入，长期有效）
+      ③ local_turns  纯本地轮次估算 = (turns_5h/limit_5h, turns_7d/limit_7d)
+
+  · **过期不等于不可用**：Cockpit 快照超过 4h 时自动回退到 ②/③。前瞻性在于这
+    正是本项目的常规工作形态——Cockpit 会主动刷 Google 配额，多账号连续刷必被
+    要求二次验证，所以它平时是关闭的。**不用它，也必须能排序。**
+  · 三级来源都没有，才算真的「未知」，此时不主动切换。
 
 ============================== 用法 ==============================
     from relay_strategy import StrategyConfig, rank_candidates, should_switch
@@ -103,7 +111,10 @@ class QuotaReading:
     used_pct: Optional[float]
     resets_in_min: Optional[int] = None
     age_sec: Optional[float] = None
-    source: str = "cockpit_local"
+    # cockpit / calibrated_local / local_turns
+    source: str = "cockpit"
+    # 是否为估算值（true 时 UI 要标注"本地估算"）
+    estimated: bool = False
 
     @property
     def remain_pct(self) -> Optional[float]:
@@ -132,6 +143,41 @@ class RankedCandidate:
     blocked_reason: str = ""
     quota: Optional[QuotaReading] = None
     family_group: str = ""
+    # 本地使用时长快照（用户要看的「用了多久 / 冷了多久」）
+    active_min_today: Optional[int] = None
+    active_min_5h: Optional[int] = None
+    last_session_min: Optional[int] = None
+    idle_hours: Optional[float] = None
+    last_switch_in: str = ""
+    last_switch_out: str = ""
+    running: bool = False
+
+    def _dur(self, minutes: Optional[int]) -> str:
+        if not minutes or minutes <= 0:
+            return "0m"
+        if minutes >= 1440:
+            return f"{minutes // 1440}d{(minutes % 1440) // 60}h"
+        if minutes >= 60:
+            return f"{minutes // 60}h{minutes % 60:02d}m"
+        return f"{minutes}m"
+
+    @property
+    def used_for_text(self) -> str:
+        """这一轮用了多久（取今日活跃分钟，正在运行则直接用 5h 活跃分钟）。"""
+        mins = self.active_min_5h if self.running else self.active_min_today
+        return f"已用 {self._dur(mins)}"
+
+    @property
+    def idle_text(self) -> str:
+        """冷放多久了。"""
+        if self.running:
+            return "使用中"
+        h = self.idle_hours
+        if h is None:
+            return "闲置时长未知"
+        if h >= 24:
+            return f"闲置 {h / 24:.1f} 天"
+        return f"闲置 {h:.1f} 小时"
 
     def as_dict(self) -> dict:
         return {
@@ -145,9 +191,20 @@ class RankedCandidate:
             "used_pct": None if self.quota is None else self.quota.used_pct,
             "resets_in_min": None if self.quota is None else self.quota.resets_in_min,
             "quota_known": bool(self.quota and self.quota.is_known),
+            "quota_source": None if self.quota is None else self.quota.source,
+            "quota_estimated": bool(self.quota and self.quota.estimated),
             "quota_age_sec": None if self.quota is None else self.quota.age_sec,
             "quota_stale": bool(self.quota and self.quota.is_stale),
             "family_group": self.family_group,
+            "running": self.running,
+            "active_min_today": self.active_min_today,
+            "active_min_5h": self.active_min_5h,
+            "last_session_min": self.last_session_min,
+            "idle_hours": None if self.idle_hours is None else round(float(self.idle_hours), 1),
+            "last_switch_in": self.last_switch_in,
+            "last_switch_out": self.last_switch_out,
+            "used_for_text": self.used_for_text,
+            "idle_text": self.idle_text,
         }
 
 
@@ -162,10 +219,22 @@ def _safe_int(v) -> Optional[int]:
         return None
 
 
-def read_quota(cockpit_quota: Optional[dict], pool: str, now_ts: Optional[float] = None) -> Optional[QuotaReading]:
-    """从本地只读快照提取指定池的读数。返回 None 表示该池不存在，used_pct=None 表示未知。"""
+def read_quota(
+    cockpit_quota: Optional[dict],
+    pool: str,
+    now_ts: Optional[float] = None,
+    acc: Optional[dict] = None,
+) -> Optional[QuotaReading]:
+    """读取指定池的余量读数，按 cockpit → 本地轮次 的优先级回退。
+
+    acc 传入时就具备回退能力：Cockpit 快照缺失或过期（>4h）会自动改用
+    remain_5h_pct / remain_7d_pct 的本地轮次估算。这样即使 Cockpit 常年关闭
+    （本项目推荐的工作形态），排序依然有依据。
+    """
+    est = estimate_from_local(acc)
+
     if not isinstance(cockpit_quota, dict):
-        return None
+        return est
 
     now_ts = time.time() if now_ts is None else now_ts
     updated_ts = cockpit_quota.get("updated_ts")
@@ -185,7 +254,11 @@ def read_quota(cockpit_quota: Optional[dict], pool: str, now_ts: Optional[float]
 
     values = [v for v in (_safe_int(cockpit_quota.get(f)) for f in fields) if v is not None]
     if not values:
-        return QuotaReading(used_pct=None, resets_in_min=None, age_sec=age)
+        return est if est is not None else QuotaReading(used_pct=None, resets_in_min=None, age_sec=age)
+
+    # 快照过期：实测值不可信，优先用本地轮次
+    if age is not None and age > QUOTA_STALE_SEC and est is not None:
+        return est
 
     # 同一池内多个模型分开计时，取「最大已用」= 最保守估计（余量最小者才决定能否继续跑）
     used = float(max(values))
@@ -193,6 +266,42 @@ def read_quota(cockpit_quota: Optional[dict], pool: str, now_ts: Optional[float]
         used_pct=used,
         resets_in_min=_safe_int(cockpit_quota.get("g4_reset_in_min")),
         age_sec=age,
+        source="cockpit",
+        estimated=False,
+    )
+
+
+def estimate_from_local(acc: Optional[dict]) -> Optional["QuotaReading"]:
+    """用本地 transcript 轮次统计估算余量。零网络、零 Token。
+
+    输入是 server.py 已经算好的字段：
+      remain_5h_pct  = (1 - turns_5h / limit_5h) * 100
+      remain_7d_pct  = (1 - turns_7d / limit_7d) * 100
+      calibrated     = 用户是否手动校准过（校准过的视为更高置信度）
+      reset_5h_min   = 5h 窗口还剩多久重置（0 表示已重置或未知）
+
+    两个窗口取「剩余更少」的那个：5h 窗口决定此刻能不能继续跑，
+    周窗口决定这周还有多少总量，任何一个见底都该让路。
+    """
+    if not isinstance(acc, dict):
+        return None
+
+    r5 = _safe_int(acc.get("remain_5h_pct"))
+    r7 = _safe_int(acc.get("remain_7d_pct"))
+    vals = [v for v in (r5, r7) if v is not None]
+    if not vals:
+        return None
+
+    remain = float(min(vals))
+    reset_min = _safe_int(acc.get("reset_5h_min"))
+    calibrated = bool(acc.get("calibrated"))
+
+    return QuotaReading(
+        used_pct=max(0.0, min(100.0, 100.0 - remain)),
+        resets_in_min=reset_min if (reset_min and reset_min > 0) else None,
+        age_sec=None,   # 本地轮次是即时算的，没有"过期"概念
+        source="calibrated_local" if calibrated else "local_turns",
+        estimated=True,
     )
 
 
@@ -248,7 +357,7 @@ def score_account(
     cfg = cfg.normalized()
     reasons: List[str] = []
 
-    quota = read_quota(acc.get("cockpit_quota"), cfg.pool, now_ts)
+    quota = read_quota(acc.get("cockpit_quota"), cfg.pool, now_ts, acc=acc)
     remain = quota.remain_pct if quota and quota.is_known else None
 
     score = 50.0
@@ -271,18 +380,19 @@ def score_account(
 
     # --- 配额维度 ---
     if remain is None:
-        # 未知配额从不加分：保守按中性处理，且不给"全血"奖励
-        reasons.append("配额未知(按中性)")
+        # 三级来源都没有：保守按中性处理，且不给"全血"奖励
+        reasons.append("无余量数据(按中性)")
     else:
         score += remain * 0.40          # 0~40
+        src_tag = "估算" if (quota is not None and quota.estimated) else ""
         if remain >= 90:
-            score += 8.0
-            reasons.append(f"接近全血({remain:.0f}%)")
+            score += 8.0 if not src_tag else 6.0
+            reasons.append(f"接近全血({remain:.0f}%{('·'+src_tag) if src_tag else ''})")
         elif remain <= cfg.short_window_threshold:
             score -= 25.0
             reasons.append(f"短窗见底({remain:.0f}%)")
         else:
-            reasons.append(f"余量{remain:.0f}%")
+            reasons.append(f"余量{remain:.0f}%" + (f"·{src_tag}" if src_tag else ""))
 
     # --- consume-first：即将重置的配额要先用掉，否则过期作废 ---
     if cfg.strategy == "consume-first" and remain is not None:
@@ -358,7 +468,7 @@ def rank_candidates(
     active = next((a for a in accounts if a.get("id") == running_id), None)
     active_group = ((active or {}).get("family_group") or "").strip().upper()
     active_email = ((active or {}).get("email") or "").strip().lower()
-    active_quota = read_quota((active or {}).get("cockpit_quota"), cfg.pool, now_ts)
+    active_quota = read_quota((active or {}).get("cockpit_quota"), cfg.pool, now_ts, acc=active)
 
     out: List[RankedCandidate] = []
     for acc in accounts:
@@ -377,6 +487,13 @@ def rank_candidates(
             blocked_reason=blocked,
             quota=quota,
             family_group=(acc.get("family_group") or ""),
+            active_min_today=_safe_int(acc.get("active_min_today")),
+            active_min_5h=_safe_int(acc.get("active_min_5h")),
+            last_session_min=_safe_int(acc.get("last_session_min")),
+            idle_hours=(float(acc["idle_hours"]) if acc.get("idle_hours") is not None else None),
+            last_switch_in=str(acc.get("last_switch_in") or ""),
+            last_switch_out=str(acc.get("last_switch_out") or ""),
+            running=bool(acc.get("running")),
         )
         if blocked:
             item.reasons = [f"排除：{blocked}"] + reasons
@@ -422,7 +539,7 @@ def should_switch(
 
     target = ranked[0]
     active = next((a for a in accounts if a.get("id") == running_id), None)
-    active_quota = read_quota((active or {}).get("cockpit_quota"), cfg.pool, now_ts)
+    active_quota = read_quota((active or {}).get("cockpit_quota"), cfg.pool, now_ts, acc=active)
     active_remain = active_quota.remain_pct if active_quota and active_quota.is_known else None
     target_remain = target.quota.remain_pct if target.quota and target.quota.is_known else None
 
@@ -442,10 +559,12 @@ def should_switch(
     # 未知 ≠ 耗尽：盲目切号会让「一次快照过期」变成一次真实的风控暴露。
     # 只有 emergency（当前账号确实报错/请求失败）才允许在未知状态下切换。
     if active_remain is None:
+        # 三级来源（cockpit / 校准值 / 本地轮次）全都没有，才算真未知。
+        # 注意：Cockpit 关闭本身**不构成**未知——本地轮次一直在算。
         return Decision(
             False, target,
-            "当前账号配额未知（Cockpit 快照过期或未同步），不主动切换；如需换号请显式指定或使用 --relay-emergency",
-            "current_quota_unknown", delta,
+            "当前账号连本地轮次数据都没有（transcript 未找到），无法判断余量，不主动切换",
+            "current_quota_no_data", delta,
         )
 
     # 再看待切换账户是不是真的快没额度了
@@ -535,7 +654,11 @@ def explain(decision: Decision, ranked: List[RankedCandidate], top_n: int = 3) -
         if not cand.eligible:
             continue
         q = "未知" if not cand.quota or not cand.quota.is_known else f"{cand.quota.remain_pct:.0f}%"
-        lines.append(f"  {shown + 1}. {cand.label}  {cand.score:.0f} 分  余量 {q}  {'；'.join(cand.reasons)}")
+        src = "" if not cand.quota or not cand.quota.estimated else "·估算"
+        lines.append(
+            f"  {shown + 1}. {cand.label}  {cand.score:.0f} 分  余量 {q}{src}  "
+            f"{cand.used_for_text} / {cand.idle_text}"
+        )
         shown += 1
         if shown >= top_n:
             break

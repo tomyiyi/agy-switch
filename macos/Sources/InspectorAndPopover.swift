@@ -170,19 +170,34 @@ struct AccountInspectorView: View {
                                 .foregroundColor(.secondary)
                         }
                         if cq.isStale {
-                            HStack(spacing: 4) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 9))
-                                Text("快照已过期（\(cq.stalenessText)），以下余量不代表当前真实额度；启动 Cockpit Tools 重新抓取后才会更新")
-                                    .font(.system(size: 9.5))
-                                    .fixedSize(horizontal: false, vertical: true)
+                            // 这不是故障：Cockpit 会主动刷 Google 配额，多账号连续刷必然触发
+                            // 二次验证，所以常规形态就是关闭它。此处只做来源说明，不做告警。
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "info.circle")
+                                        .font(.system(size: 9))
+                                    Text("以下为 \(cq.stalenessText)的 Cockpit 实测快照，仅供参照")
+                                        .font(.system(size: 9.5))
+                                }
+                                .foregroundStyle(Theme.textSecondary)
+
+                                HStack(spacing: 4) {
+                                    Image(systemName: "function")
+                                        .font(.system(size: 9))
+                                    Text("排序与告警已改用本地轮次估算：5h 剩 \(acc.remain_5h_pct)% · 周剩 \(acc.remain_7d_pct)%（不联网、不碰 Token）")
+                                        .font(.system(size: 9.5))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .foregroundStyle(Theme.accent)
                             }
-                            .foregroundStyle(Theme.statusWarn)
                             .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 5)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.statusWarn.opacity(0.12)))
-                            .agyA11yCombine("配额快照已过期", value: "数据为 \(cq.stalenessText)，不代表当前真实额度")
+                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.accent.opacity(0.07)))
+                            .agyA11yCombine(
+                                "配额来源说明",
+                                value: "Cockpit 快照为 \(cq.stalenessText)，当前按本地轮次估算：5 小时窗口剩 \(acc.remain_5h_pct)%，周窗口剩 \(acc.remain_7d_pct)%"
+                            )
                         }
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
                             if let p = cq.g4_neon_pct {

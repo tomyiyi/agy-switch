@@ -45,11 +45,11 @@ struct DashboardView: View {
                 }
 
                 // 低余量预警横幅
-                if let a = activeAcc, a.calibrated, (a.remain_5h_pct <= store.lowQuotaThreshold || a.remain_7d_pct <= store.lowQuotaThreshold) {
+                if let a = activeAcc, (a.remain_5h_pct <= store.lowQuotaThreshold || a.remain_7d_pct <= store.lowQuotaThreshold) {
                     HStack(spacing: 10) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundColor(DS.brandOrange)
-                        Text("当前账号 \(a.label) 校准余量已 ≤ \(store.lowQuotaThreshold)%（5h: \(a.remain_5h_pct)% · 周: \(a.remain_7d_pct)%），建议立即跨家庭组接力。")
+                        Text("当前账号 \(a.label) 余量已 ≤ \(store.lowQuotaThreshold)%（5h: \(a.remain_5h_pct)% · 周: \(a.remain_7d_pct)%\(a.calibrated ? "，已校准" : "，本地估算")），建议立即跨家庭组接力。")
                             .font(.system(size: 12, weight: .medium))
                         Spacer()
                         Button("立即跨组接力") { store.switchTo("") }
