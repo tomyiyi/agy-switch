@@ -1,4 +1,4 @@
-# AGY Switch 视觉宪法 (v8.6.0)
+# AGY Switch 视觉宪法 (v8.7.0)
 
 > 每次修改 AGY Switch UI 必须遵守本规范，并联动 `.agents/skills/swiftui-pro` 与 `.agents/skills/swiftui-expert`。
 

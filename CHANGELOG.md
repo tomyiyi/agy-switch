@@ -2,7 +2,23 @@
 
 > 版本线与 tag 对应：`v4.0.0` · `v5.0.0` · `v8.6.0`。v6 / v7 系列按下列里程碑归档（此前未单独打 tag，可从对应提交回溯）。
 
-## v8.6.0 (2026-12-10) — 本仓当前版本
+## v8.7.0 (2026-12-12) — 接力策略引擎 + 无障碍/玻璃化
+
+> 对齐三家同赛道项目的策略层，但拒绝其主动刷配额的做法（需读 Token + 同 IP 并发，风控高危）。
+
+- **新增 `relay_strategy.py` 零网络策略引擎**：4 种策略（balanced / most-quota / consume-first / rotate）、Gemini 与 Claude 配额池分开判定、**滞回**（目标须明显更空才切，防乒乓）、**切换动作级冷却**（默认 300s）、**一次失败一次切换**（FailoverCoordinator）、每账号并发槽位。
+- **关键安全语义：配额未知即不动**。Cockpit 快照超过 4h 视为未知，而未知**不等于**耗尽——盲目切号会把「一次快照过期」变成一次真实的风控暴露。只有 `--relay-emergency`（当前账号确实报错）才允许在未知状态下切换。
+- **CLI**：`--cli-relay-plan` 输出候选排名 + 每项分数与理由 + 是否建议切；`--relay-strategy` / `--relay-pool` / `--relay-emergency` 三个开关。`--cli-status` 新增 `relay_plan` 供 UI 展示。
+- **短名入口 `bin/agys`**：生态里 `Antigravity-Tools-Lite` 的 CLI 命令就叫 `agy-switch`，装到 PATH 会撞名，命令行统一改用 `agys`。产品名仍是 AGY Switch。
+- **删除前私有快照**：`delete_account` 现在先把账号元数据与资产清单写入 `~/.agy-switch/delete_backups/`（借鉴 agy-cli-manager v0.2.0 曾误删 `~/.gemini` 等目录且无回退依据的教训）。
+- **设计系统收敛**：合并 9.5/10.5/11.5/12.5/13.5 共 **162 处碎片字号**到整数级，字号等级从 12 种降到 8 种。
+- **Liquid Glass 渐进增强**：新增 `GlassAndA11y.swift`，`.agyGlass()` 内部单一 `#available` 判断，macOS 26+ 用真 `glassEffect`，以下回退 `ultraThinMaterial`。接入菜单栏 popover、状态胶囊、空状态操作按钮。
+- **无障碍从 0 到可用**：账号卡整卡合并为一句朗读；工具栏 5 个按钮 + 接力 + 交接单按钮补 label/hint；装饰元素对 VoiceOver 隐藏。
+- **键盘快捷键从 0 到 5 组**：接力 ⌘R（兑现 README 早已宣称的快捷方式）、刷新 ⌘⇧R、交接 ⌘H、体检 ⌘D、详情栏 ⌘⇧I。
+- **动效与状态**：KPI 数值 `numericText` 滚动过渡；搜索无结果改用原生 `ContentUnavailableView`；首页新增接力决策结论行（含策略徽章与暂停原因）。
+- **工程质量**：新增版本一致性守卫（五处版本锚点不一致即阻断构建）与 GitHub Actions CI（版本守卫 + 单测 + 零警告 + 安全红线扫描）；单测 124 → **161 项**。
+
+## v8.6.0 (2026-12-10)
 
 - **界面换代（品牌侧栏 + 极简工具栏）**：侧栏改为品牌头像式导航（`8c40020`），顶部工具栏收敛为纯图标，带未读告警红点；所有标签加防截断处理；新增自绘 `MinimalDonutChart` 环形图替代进度条。
 - **异常槽位隔离**：重复实例 / 异常账号在 `AccountsView` 中与正常账号分区展示，接力可用数统一口径，补 `APP_VERSION` 硬编码回退缺陷（`84d6859`）。
