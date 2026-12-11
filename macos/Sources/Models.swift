@@ -9,12 +9,25 @@ enum ToastKind {
 
 struct CockpitQuotaInfo: Decodable {
     let updated_at: String
+    /// 快照距今多少分钟（由后端按 updated_ts 计算）
+    let updated_age_min: Int?
     let g4_neon_pct: Int?
     let g4_carbon_pct: Int?
     let g4_flash_pct: Int?
     let claude_pct: Int?
     let g4_reset_at: String?
     let g4_reset_in_min: Int?
+
+    /// 超过 4 小时即视为过期——与 relay_strategy 的 QUOTA_STALE_SEC 口径一致。
+    var isStale: Bool { (updated_age_min ?? 0) > 240 }
+
+    /// 人读的过期时长：8 天前 / 3.2 小时前
+    var stalenessText: String {
+        let m = updated_age_min ?? 0
+        if m >= 1440 { return "\(m / 1440) 天前" }
+        if m >= 60 { return String(format: "%.1f 小时前", Double(m) / 60.0) }
+        return "\(m) 分钟前"
+    }
 }
 
 struct AccountInfo: Decodable, Identifiable {

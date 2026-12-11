@@ -169,6 +169,21 @@ struct AccountInspectorView: View {
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundColor(.secondary)
                         }
+                        if cq.isStale {
+                            HStack(spacing: 4) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 9))
+                                Text("快照已过期（\(cq.stalenessText)），以下余量不代表当前真实额度；启动 Cockpit Tools 重新抓取后才会更新")
+                                    .font(.system(size: 9.5))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .foregroundStyle(Theme.statusWarn)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.statusWarn.opacity(0.12)))
+                            .agyA11yCombine("配额快照已过期", value: "数据为 \(cq.stalenessText)，不代表当前真实额度")
+                        }
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
                             if let p = cq.g4_neon_pct {
                                 cockpitBadge("G4 Neon", pct: p, tint: p <= 15 ? DS.brandRed : DS.brandPurple)
