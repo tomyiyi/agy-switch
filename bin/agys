@@ -1,0 +1,19 @@
+#!/bin/bash
+# agys — AGY Switch 的短名入口（零参数转换，直接转发给 server.py）
+#
+# 为什么不叫 agy-switch：
+#   anglee0323/Antigravity-Tools-Lite 的 CLI 命令名就叫 agy-switch
+#   （`agy-switch quota` / `agy-switch current --target app|ide`），
+#   直接装到 PATH 上会与它撞名，导致 `which agy-switch` 指向不确定的一方。
+#   本项目保留完整品牌名 AGY Switch，命令行入口统一用 agys。
+#
+# 用法：
+#   agys --cli-status                 查看账号池状态
+#   agys --cli-relay-plan             查看接力决策计划（含候选排名与理由）
+#   agys --cli-relay-plan --relay-strategy consume-first --relay-pool gemini
+#   agys --cli-switch                 一键跨家庭组接力
+#   agys --cli-doctor                 本地环境体检
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec /usr/bin/python3 "$ROOT_DIR/server.py" "$@"

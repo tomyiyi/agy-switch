@@ -1605,12 +1605,39 @@ def _load_cockpit_quota_cache(known_emails: Optional[Iterable[str]] = None) -> D
     return result
 
 
-def pick_best_candidates(accounts: list, running_id: str, preferred_group: str = "") -> list:
+def pick_best_candidates(accounts: list, running_id: str, preferred_group: str = "", strategy_cfg=None) -> list:
     """
     跨家庭组智能选号排序引擎：
     优先级：1. 排除同家庭组（含同邮箱自动关联）  2. Gemini 4 优先于仅 Flash  3. 项目首选家庭组  4. 独享组优先  5. 真实余量/近 5h 轮数
     自动跳过未登录、冷却中、启动器缺失、当前运行中、同邮箱重复实例及带风控/二次验证/串号标记的账号。
+
+    strategy_cfg 非空时（relay_strategy.StrategyConfig），改用可配置策略引擎排序
+    （滞回 / 切换冷却 / consume-first / most-quota / rotate / 配额池分组），
+    否则保持上述历史语义完全不变。
     """
+    if strategy_cfg is not None:
+        try:
+            from relay_strategy import rank_candidates
+
+            ranked = rank_candidates(
+                accounts, running_id, strategy_cfg,
+                preferred_group=preferred_group, include_blocked=False,
+            )
+            by_id = {a["id"]: a for a in accounts}
+            out = []
+            for item in ranked:
+                acc = by_id.get(item.account_id)
+                if acc is None:
+                    continue
+                acc = dict(acc)
+                acc["relay_score"] = round(item.score, 1)
+                acc["relay_reasons"] = list(item.reasons)
+                acc["recommend_reason"] = (" · ".join(item.reasons[:2]) or "空闲可用")
+                out.append(acc)
+            return out
+        except Exception:
+            pass  # 策略引擎异常时静默回退到历史排序，绝不阻断接力
+
     active_acc = next((a for a in accounts if a["id"] == running_id), None)
     active_grp = _infer_active_group(accounts, active_acc)
     active_email = (active_acc.get("email") or "").strip().lower() if active_acc else ""
@@ -4118,12 +4145,52 @@ exec "/Applications/Antigravity.app/Contents/MacOS/Antigravity" --user-data-dir=
     return {"ok": True, "id": acc_id, "app_path": str(app_bundle)}
 
 
+def _snapshot_before_delete(acc_id: str, state: dict, stamp: str) -> str:
+    """删除前先把账号元数据与资产清单写成私有恢复副本。
+
+    动机：agy-cli-manager v0.2.0 曾在切号时误删 ~/.gemini / ~/.local / ~/.cache /
+    ~/.config 下的文件，用户没有任何回退依据。本仓库虽然只移入废纸篓，但当用户
+    清空废纸篓后就永久丢失「这个账号原本叫什么、属于哪个家庭组、绑定哪个节点」。
+    因此删除动作必须先落一份不可变快照，且与废纸篓分离存放。
+    """
+    backup_dir = STATE_DIR / "delete_backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    snapshot = {
+        "account_id": acc_id,
+        "deleted_at": datetime.now().isoformat(timespec="seconds"),
+        "note": state.get("notes", {}).get(acc_id),
+        "calibration": state.get("calibrations", {}).get(acc_id),
+        "cooldown": state.get("cooldowns", {}).get(acc_id),
+        "family_group": state.get("family_groups", {}).get(acc_id),
+        "role": state.get("roles", {}).get(acc_id),
+        "bound_node": state.get("account_nodes", {}).get(acc_id),
+        "expected_country": state.get("account_expected_countries", {}).get(acc_id),
+        "assets": {
+            "instance_dir": str(MULTI_DIR / acc_id),
+            "app_bundle": str(APP_DIR / f"Antigravity-{acc_id}.app"),
+            "instance_exists": (MULTI_DIR / acc_id).exists(),
+            "app_exists": (APP_DIR / f"Antigravity-{acc_id}.app").exists(),
+        },
+        "restore_hint": (
+            f"从 ~/.Trash/agy_inst_{acc_id}_* 与 ~/.Trash/Antigravity-{acc_id}_*.app 移回原路径，"
+            f"再把本文件中的 note/family_group/bound_node 写回 state 即可复原。"
+        ),
+    }
+    path = backup_dir / f"{acc_id}_{stamp}.json"
+    try:
+        path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+        return str(path)
+    except Exception as exc:  # 快照失败不阻断删除，但要在返回值里说清楚
+        return f"SNAPSHOT_FAILED: {exc}"
+
+
 def delete_account(acc_id: str, state: dict) -> dict:
-    """安全删除隔离账号：白名单路径校验后移入 ~/.Trash 防误删"""
+    """安全删除隔离账号：白名单路径校验后移入 ~/.Trash 防误删，并保留私有元数据快照"""
     acc_id = validate_isolated_acc_id(acc_id)
     trash = HOME / ".Trash"
     trash.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    snapshot_path = _snapshot_before_delete(acc_id, state, stamp)
     inst_dir = MULTI_DIR / acc_id
     app_bundle = APP_DIR / f"Antigravity-{acc_id}.app"
     if inst_dir.exists():
@@ -4134,7 +4201,7 @@ def delete_account(acc_id: str, state: dict) -> dict:
     state.setdefault("notes", {}).pop(acc_id, None)
     state.setdefault("calibrations", {}).pop(acc_id, None)
     save_state(state)
-    return {"ok": True, "deleted": acc_id}
+    return {"ok": True, "deleted": acc_id, "snapshot": snapshot_path}
 
 
 # ==================== Gemini App 独立多账号隔离与双端联动模块 ====================
@@ -5853,6 +5920,10 @@ def main():
     parser.add_argument("--cli-handoff-save", nargs=2, metavar=("TRANSCRIPT", "NOTE"), help="按指定日志与特别交代生成交接单")
     parser.add_argument("--cli-config", nargs=3, metavar=("WORKSPACE", "LIMIT_5H", "LIMIT_7D"), help="更新工作区与预警阈值")
     parser.add_argument("--cli-switch", nargs="?", const="", default=None, help="一键切换账号（空串=跨家庭组智能选满血号）")
+    parser.add_argument("--cli-relay-plan", action="store_true", help="输出接力决策计划 JSON（候选排名 + 是否建议切换 + 理由，纯本地只读）")
+    parser.add_argument("--relay-strategy", choices=["balanced", "most-quota", "consume-first", "rotate"], default="balanced", help="接力排序策略（配合 --cli-relay-plan）")
+    parser.add_argument("--relay-pool", choices=["gemini", "claude", "all"], default="gemini", help="按哪个配额池判定余量（配合 --cli-relay-plan）")
+    parser.add_argument("--relay-emergency", action="store_true", help="容灾模式：豁免滞回与切换冷却（配合 --cli-relay-plan）")
     parser.add_argument("--force", action="store_true", help="配合 --cli-switch 跳过网络哨兵拦截强制启动")
     parser.add_argument("--sync-gemini", action="store_true", help="配合 --cli-switch 双端联动切换同名 Gemini App 隔离账号")
     parser.add_argument("--cli-gemini-detect", action="store_true", help="探测本机 Gemini App 安装路径与底层框架")
@@ -6282,8 +6353,43 @@ def main():
             ws_list = list(dict.fromkeys([ws] + [w for w in (state.get("workspaces") or []) if w]))
             tb3_dir = detect_3tb_brain_dir()
             cached_net = read_cached_network_status(max_age_sec=300.0)
+
+            # 接力决策计划（纯本地只读，零网络；异常时降级为 null，绝不阻断状态输出）
+            relay_plan = None
+            try:
+                from relay_strategy import StrategyConfig as _RelayCfg
+                from relay_strategy import explain as _relay_explain
+                from relay_strategy import rank_candidates as _relay_rank
+                from relay_strategy import should_switch as _relay_should
+
+                _pref = (state.get("workspace_groups") or {}).get(ws, "")
+                _cfg = _RelayCfg(
+                    strategy=getattr(args, "relay_strategy", "balanced") or "balanced",
+                    pool=getattr(args, "relay_pool", "gemini") or "gemini",
+                ).normalized()
+                _ranked = _relay_rank(accounts, running_id, _cfg, preferred_group=_pref, include_blocked=True)
+                _decision = _relay_should(
+                    accounts, running_id, _cfg,
+                    preferred_group=_pref,
+                    emergency=bool(getattr(args, "relay_emergency", False)),
+                )
+                relay_plan = {
+                    "strategy": _cfg.strategy,
+                    "pool": _cfg.pool,
+                    "emergency": bool(getattr(args, "relay_emergency", False)),
+                    "should_switch": _decision.should_switch,
+                    "blocked_reason": _decision.blocked_reason,
+                    "reason": _decision.reason,
+                    "running_label": next((a.get("label", "") for a in accounts if a.get("id") == running_id), ""),
+                    "delta_remain_pct": _decision.delta_remain,
+                    "reason_lines": _relay_explain(_decision, _ranked).splitlines()[:12],
+                }
+            except Exception:
+                relay_plan = None
+
             print(json.dumps({
                 "version": APP_VERSION,
+                "relay_plan": relay_plan,
                 "relay_prompt": RELAY_PROMPT,
                 "workspace": ws,
                 "workspaces": ws_list,
@@ -6313,6 +6419,60 @@ def main():
                 "clash": get_clash_status(),
                 "long_session_guard": check_long_session_guard(running_id, ws, sessions),
             }, ensure_ascii=False))
+            return
+
+        if args.cli_relay_plan:
+            from relay_strategy import StrategyConfig, explain, rank_candidates, should_switch
+
+            state = _read_state_snapshot()
+            ws = state.get("workspace", DEFAULT_WORKSPACE)
+            accounts, _sessions, running_id, _rec = list_accounts(state)
+            cfg = StrategyConfig(
+                strategy=args.relay_strategy,
+                pool=args.relay_pool,
+            ).normalized()
+            pref = (state.get("workspace_groups") or {}).get(ws, "")
+
+            last_switch_ts = None
+            raw_last = str(state.get("last_switch") or "").strip()
+            if raw_last:
+                for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+                    try:
+                        last_switch_ts = datetime.strptime(raw_last, fmt).timestamp()
+                        break
+                    except ValueError:
+                        continue
+
+            ranked = rank_candidates(accounts, running_id, cfg, preferred_group=pref, include_blocked=True)
+            decision = should_switch(
+                accounts, running_id, cfg,
+                last_switch_ts=last_switch_ts,
+                preferred_group=pref,
+                emergency=bool(args.relay_emergency),
+            )
+            active = next((a for a in accounts if a.get("id") == running_id), None)
+            print(json.dumps({
+                "ok": True,
+                "strategy": cfg.strategy,
+                "pool": cfg.pool,
+                "emergency": bool(args.relay_emergency),
+                "running_id": running_id,
+                "running_label": (active or {}).get("label", ""),
+                "preferred_group": pref,
+                "last_switch": raw_last,
+                "should_switch": decision.should_switch,
+                "blocked_reason": decision.blocked_reason,
+                "reason": decision.reason,
+                "delta_remain_pct": decision.delta_remain,
+                "target": decision.target.as_dict() if decision.target else None,
+                "candidates": [c.as_dict() for c in ranked if c.eligible][:8],
+                "excluded_count": sum(1 for c in ranked if not c.eligible),
+                "excluded": [
+                    {"label": c.label, "reason": c.blocked_reason}
+                    for c in ranked if not c.eligible
+                ][:12],
+                "human": explain(decision, ranked),
+            }, ensure_ascii=False, indent=2))
             return
 
         if args.cli_restore_handoff:
