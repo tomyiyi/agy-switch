@@ -64,7 +64,7 @@ struct MinimalDonutChart: View {
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
                     Text(centerSubtitle)
-                        .font(.system(size: 10.5, weight: .regular))
+                        .font(.system(size: 10, weight: .regular))
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                 }

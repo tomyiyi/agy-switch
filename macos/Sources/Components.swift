@@ -11,7 +11,7 @@ struct RealUsageMetric: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.system(size: 10.5, weight: .medium))
+                .font(.system(size: 10, weight: .medium))
                 .foregroundColor(.secondary)
                 .lineLimit(1)
             Text(valueText)
@@ -153,6 +153,41 @@ struct CockpitStyleAccountCard: View {
 
     @State private var isHovered: Bool = false
 
+    /// VoiceOver 朗读用的账号摘要（标签 + 家庭组 + 状态 + 余量）
+    private var cardA11yLabel: String {
+        var parts = [acc.label]
+        if let g = acc.family_group, !g.isEmpty { parts.append("\(g) 组") }
+        if acc.running { parts.append("使用中") }
+        else if acc.isRelayReady { parts.append("可接力") }
+        else if acc.health == "cooldown" { parts.append("冷却中") }
+        else if !acc.logged_in { parts.append("待登录") }
+        if acc.isEmailMismatch { parts.append("需重登") }
+        if isTopRecommended { parts.append("首选推荐") }
+        return parts.joined(separator: "，")
+    }
+
+    private var cardA11yValue: String {
+        var parts: [String] = []
+        if acc.calibrated {
+            parts.append("5 小时窗口余量 \(acc.remain_5h_pct)%，周余量 \(acc.remain_7d_pct)%")
+        }
+        if let cq = acc.cockpit_quota {
+            if let p = cq.g4_neon_pct ?? cq.g4_carbon_pct {
+                parts.append("Gemini 已用 \(p)%")
+            }
+            if let c = cq.claude_pct {
+                parts.append("Claude 已用 \(c)%")
+            }
+        }
+        if acc.cooldown_remaining_min > 0 {
+            parts.append("冷却还剩 \(acc.cooldown_remaining_min) 分钟")
+        }
+        if acc.turns_5h > 0 {
+            parts.append("近 5 小时已用 \(acc.turns_5h) 轮")
+        }
+        return parts.isEmpty ? "无余量数据" : parts.joined(separator: "，")
+    }
+
     private func formatDurationShort(_ mins: Int) -> String {
         if mins >= 1440 {
             let d = mins / 1440
@@ -178,7 +213,7 @@ struct CockpitStyleAccountCard: View {
                 Image(systemName: "play.fill")
                     .font(.system(size: 8.5, weight: .bold))
                 Text("切入 \(sin) · 已跑 \(formatDurationShort(max(1, smin)))")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
                 Spacer(minLength: 0)
             }
             .foregroundColor(DS.brandGreen)
@@ -191,7 +226,7 @@ struct CockpitStyleAccountCard: View {
                 Image(systemName: "clock.badge.checkmark")
                     .font(.system(size: 10, weight: .semibold))
                 Text("用过 \(sin) → 退出 \(sout)")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if smin > 0 {
@@ -208,7 +243,7 @@ struct CockpitStyleAccountCard: View {
                 Image(systemName: "arrow.uturn.left.circle")
                     .font(.system(size: 10, weight: .semibold))
                 Text("上次切出 \(sout)")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
                 Spacer(minLength: 0)
             }
             .foregroundColor(.secondary)
@@ -218,9 +253,9 @@ struct CockpitStyleAccountCard: View {
         } else if acc.turns_7d == 0 && acc.latest_active == "从未" {
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                 Text("近期未使用 · 全新满血")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                 Spacer(minLength: 0)
             }
             .foregroundColor(DS.brandTeal)
@@ -230,9 +265,9 @@ struct CockpitStyleAccountCard: View {
         } else if acc.logged_in && !acc.latest_active.isEmpty && acc.latest_active != "从未" {
             HStack(spacing: 6) {
                 Image(systemName: "clock")
-                    .font(.system(size: 9.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                 Text("最近活跃 \(acc.latest_active)")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
                 Spacer(minLength: 0)
             }
             .foregroundColor(.secondary)
@@ -253,7 +288,7 @@ struct CockpitStyleAccountCard: View {
                 Image(systemName: "snowflake")
                     .font(.system(size: 10, weight: .semibold))
                 Text("冷却解除：约 \(formatDurationShort(acc.cooldown_remaining_min)) 后")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
                 Spacer(minLength: 4)
                 if !resetAt.isEmpty {
                     Text("复位 \(resetAt)")
@@ -269,7 +304,7 @@ struct CockpitStyleAccountCard: View {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.system(size: 10, weight: .semibold))
                 Text("额度复位 \(resetAt)\(inMin > 0 ? "（\(formatDurationShort(inMin))后）" : "")")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if acc.reset_5h_min > 0 {
@@ -287,7 +322,7 @@ struct CockpitStyleAccountCard: View {
                 Image(systemName: "clock.fill")
                     .font(.system(size: 10, weight: .semibold))
                 Text("5h 窗口重置：\(formatDurationShort(acc.reset_5h_min)) 后")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
                 Spacer(minLength: 0)
             }
             .foregroundColor(DS.brandBlue)
@@ -299,7 +334,7 @@ struct CockpitStyleAccountCard: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 10, weight: .semibold))
                 Text("额度就绪 · 空闲随时可切")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                 Spacer(minLength: 0)
             }
             .foregroundColor(DS.brandGreen)
@@ -330,14 +365,14 @@ struct CockpitStyleAccountCard: View {
             HStack(alignment: .center, spacing: 7) {
                 if fam.isManager {
                     Image(systemName: "crown.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(acc.running ? DS.brandBlue : .secondary)
                 } else {
                     Circle().fill(badgeColor).frame(width: 6.5, height: 6.5)
                 }
 
                 Text(acc.label)
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -346,7 +381,7 @@ struct CockpitStyleAccountCard: View {
 
                 if isTopRecommended {
                     Label(activeGroupKey == nil ? "首选接力" : "跨组首选", systemImage: "sparkles")
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundColor(DS.brandGreen)
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
@@ -354,7 +389,7 @@ struct CockpitStyleAccountCard: View {
                         .fixedSize(horizontal: true, vertical: false)
                 } else if let bText = badgeText {
                     Text(bText)
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(badgeColor)
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
@@ -362,7 +397,7 @@ struct CockpitStyleAccountCard: View {
                         .fixedSize(horizontal: true, vertical: false)
                 } else if isSameGroupAsActive {
                     Text("同组")
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -386,13 +421,13 @@ struct CockpitStyleAccountCard: View {
                             : "\(acc.displayEmail) · 与 \(acc.duplicateTarget) 重复",
                         systemImage: "exclamationmark.triangle.fill"
                     )
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundColor(DS.brandOrange)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 } else if !acc.displayEmail.isEmpty {
                     Text(acc.displayEmail)
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -411,7 +446,7 @@ struct CockpitStyleAccountCard: View {
                             HStack(spacing: 3.5) {
                                 Circle().fill(g4Color).frame(width: 5, height: 5)
                                 Text(acc.displayModelBadge)
-                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             }
                             .foregroundColor(g4Color)
                             .padding(.horizontal, 6)
@@ -442,7 +477,7 @@ struct CockpitStyleAccountCard: View {
                                 Circle().fill(tierColor).frame(width: 5.5, height: 5.5)
                             }
                             Text(acc.displayModelBadge)
-                                .font(.system(size: 11.5, weight: acc.hasGemini4 ? .bold : .semibold))
+                                .font(.system(size: 11, weight: acc.hasGemini4 ? .bold : .semibold))
                         }
                         .foregroundColor(acc.hasGemini4 ? .white : tierColor)
                         .padding(.horizontal, 8)
@@ -457,7 +492,7 @@ struct CockpitStyleAccountCard: View {
             HStack(spacing: 5) {
                 if !fam.shortBadge.isEmpty {
                     Text(fam.isManager ? "\(fam.shortBadge)·主" : fam.shortBadge)
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 5.5)
                         .padding(.vertical, 1.5)
@@ -466,7 +501,7 @@ struct CockpitStyleAccountCard: View {
                 }
                 if fam.isSolo {
                     Text("独享")
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
@@ -475,7 +510,7 @@ struct CockpitStyleAccountCard: View {
                 }
                 if !fam.cleanNote.isEmpty {
                     Text(fam.cleanNote)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 10))
                         .foregroundColor(fam.isFlagged ? DS.brandOrange : .secondary.opacity(0.85))
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -489,7 +524,7 @@ struct CockpitStyleAccountCard: View {
                     Image(systemName: "network")
                         .font(.system(size: 9, weight: .semibold))
                     Text("专属节点：\(boundNode)")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .lineLimit(1)
                     Spacer(minLength: 0)
                 }
@@ -518,7 +553,7 @@ struct CockpitStyleAccountCard: View {
                             .foregroundColor(.secondary)
                     }
                     Text(sub5h + paceSuffix)
-                        .font(.system(size: 9.5))
+                        .font(.system(size: 10))
                         .foregroundColor(acc.paceCode == "exhaust" ? DS.brandRed : (acc.paceCode == "tight" ? DS.brandOrange : .secondary))
                         .lineLimit(1)
                 }
@@ -538,7 +573,7 @@ struct CockpitStyleAccountCard: View {
                             .foregroundColor(.secondary)
                     }
                     Text(sub7d)
-                        .font(.system(size: 9.5))
+                        .font(.system(size: 10))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
@@ -554,7 +589,7 @@ struct CockpitStyleAccountCard: View {
                 if acc.logged_in {
                     Button(action: onToggleCooldown) {
                         Image(systemName: acc.health == "cooldown" ? "bolt.heart" : "snowflake")
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 11))
                             .foregroundColor(acc.health == "cooldown" ? DS.brandGreen : .secondary.opacity(0.75))
                     }
                     .buttonStyle(.plain)
@@ -607,6 +642,12 @@ struct CockpitStyleAccountCard: View {
         )
         .opacity((!isReady && !acc.running && !isSelected) ? 0.68 : 1.0)
         .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        // VoiceOver：整张卡合成一句话朗读，否则一屏会念出十几段碎片
+        .agyA11yCombine(
+            cardA11yLabel,
+            value: cardA11yValue,
+            hint: acc.running ? "当前正在使用的账号" : "回车或点按可查看该账号详情"
+        )
         .onTapGesture {
             onSelect?()
         }
@@ -687,7 +728,7 @@ struct CompactMiniAccountCard: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 5) {
                 if fam.isManager {
-                    Image(systemName: "crown.fill").font(.system(size: 9.5)).foregroundColor(fam.tint)
+                    Image(systemName: "crown.fill").font(.system(size: 10)).foregroundColor(fam.tint)
                 } else {
                     Circle().fill(dotColor).frame(width: 6.5, height: 6.5)
                 }
@@ -697,14 +738,14 @@ struct CompactMiniAccountCard: View {
                 Spacer()
                 if acc.logged_in && acc.hasGemini4 {
                     Text(acc.displayModelBadge)
-                        .font(.system(size: 10.5, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundColor(.purple)
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(Color.purple.opacity(0.13)))
                 } else if acc.logged_in && acc.modelTierCode == "g38" {
                     Text("G3.8")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(DS.brandOrange)
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
@@ -712,7 +753,7 @@ struct CompactMiniAccountCard: View {
                 }
                 if !fam.shortBadge.isEmpty {
                     Text(fam.isManager ? "\(fam.shortBadge)·主" : fam.shortBadge)
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(fam.isManager ? .white : fam.tint)
                         .padding(.horizontal, 5.5)
                         .padding(.vertical, 1.5)
@@ -818,7 +859,7 @@ struct AccountListRow: View {
                         }
                         if isTopRecommended && !acc.running && !acc.isAnomalous {
                             Text("首选")
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(Theme.statusOk)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
@@ -878,7 +919,7 @@ struct AccountListRow: View {
                     if acc.running, let onNext = onExhaustAndSwitchNext {
                         Button(action: onNext) {
                             Text("打满换号")
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.system(size: 11, weight: .medium))
                         }
                         .buttonStyle(SubtlePillButtonStyle())
                         .fixedSize(horizontal: true, vertical: false)
@@ -1020,7 +1061,7 @@ struct QuickSwitchHUDView: View {
                 Spacer(minLength: 6)
 
                 Text("↑↓ 选 · ↩ 切 · ⌘1-5 · Esc")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                     .padding(.horizontal, 7)
@@ -1105,7 +1146,7 @@ struct QuickSwitchHUDView: View {
                                             }
                                         } else {
                                             Text(index < 5 ? "⌘\(index + 1)" : "·")
-                                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                                .font(.system(size: 10, weight: .bold, design: .monospaced))
                                                 .foregroundColor(isSelected ? DS.brandBlue : .secondary)
                                                 .frame(width: 26, height: 20)
                                                 .background(RoundedRectangle(cornerRadius: 5).fill(isSelected ? DS.brandBlue.opacity(0.14) : Color.primary.opacity(0.06)))
@@ -1120,12 +1161,12 @@ struct QuickSwitchHUDView: View {
                                                     .lineLimit(1)
                                                 if fam.isManager {
                                                     Image(systemName: "crown.fill")
-                                                        .font(.system(size: 9.5))
+                                                        .font(.system(size: 10))
                                                         .foregroundColor(.orange)
                                                 }
                                                 if !fam.shortBadge.isEmpty {
                                                     Text(fam.shortBadge)
-                                                        .font(.system(size: 9.5, weight: .semibold))
+                                                        .font(.system(size: 10, weight: .semibold))
                                                         .foregroundColor(fam.tint)
                                                         .padding(.horizontal, 5)
                                                         .padding(.vertical, 1)
@@ -1133,7 +1174,7 @@ struct QuickSwitchHUDView: View {
                                                 }
                                                 if isTopHero {
                                                     Text("跨组首选")
-                                                        .font(.system(size: 9.5, weight: .bold))
+                                                        .font(.system(size: 10, weight: .bold))
                                                         .foregroundColor(.white)
                                                         .padding(.horizontal, 6)
                                                         .padding(.vertical, 1.5)
@@ -1146,7 +1187,7 @@ struct QuickSwitchHUDView: View {
                                                 : (acc.recommendTag.isEmpty ? fam.cleanNote : acc.recommendTag)
                                             if !subtitle.isEmpty {
                                                 Text(subtitle)
-                                                    .font(.system(size: 10.5, design: !acc.displayEmail.isEmpty ? .monospaced : .default))
+                                                    .font(.system(size: 10, design: !acc.displayEmail.isEmpty ? .monospaced : .default))
                                                     .foregroundColor(.secondary)
                                                     .lineLimit(1)
                                                     .truncationMode(.middle)
@@ -1157,11 +1198,11 @@ struct QuickSwitchHUDView: View {
 
                                         VStack(alignment: .trailing, spacing: 2) {
                                             Text("5h \(acc.turns_5h)轮")
-                                                .font(.system(size: 10.5, weight: .medium))
+                                                .font(.system(size: 10, weight: .medium))
                                                 .foregroundColor(acc.turns_5h == 0 ? DS.brandGreen : .secondary)
                                             if isSelected {
                                                 Text("↩ 接力")
-                                                    .font(.system(size: 9.5, weight: .bold))
+                                                    .font(.system(size: 10, weight: .bold))
                                                     .foregroundColor(DS.brandBlue)
                                             }
                                         }
@@ -1311,14 +1352,14 @@ struct NetworkSentinelPopover: View {
                     .fill((net?.clean_for_antigravity ?? false) ? DS.brandGreen : DS.brandRed)
                     .frame(width: 8, height: 8)
                 Text("代理节点哨兵")
-                    .font(.system(size: 13.5, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
                 Spacer()
                 Button(action: { store.probeNetwork(showFeedback: true) }) {
                     HStack(spacing: 4) {
                         if store.isProbingNetwork {
                             ProgressView().controlSize(.mini)
                         } else {
-                            Image(systemName: "arrow.clockwise").font(.system(size: 10.5))
+                            Image(systemName: "arrow.clockwise").font(.system(size: 10))
                         }
                         Text(store.isProbingNetwork ? "测活中" : "重测出口")
                             .font(.system(size: 11, weight: .medium))
@@ -1350,12 +1391,12 @@ struct NetworkSentinelPopover: View {
                     }
                     if !n.clean_for_antigravity && !n.error_message.isEmpty {
                         Text(n.error_message)
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 10))
                             .foregroundColor(DS.brandRed)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if n.clean_for_antigravity && n.ip_type == "vps_dedicated" {
                         Text("独享 VPS 过渡模式：建议固定 1–2 个号，BiuBiu 重置后切回住宅 IP")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 10))
                             .foregroundColor(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -1392,7 +1433,7 @@ struct NetworkSentinelPopover: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundColor(.secondary)
                         Text("当前：\(currentNodeName)")
-                            .font(.system(size: 12.5, weight: .bold))
+                            .font(.system(size: 12, weight: .bold))
                             .lineLimit(1)
                     }
                     Spacer()
@@ -1401,7 +1442,7 @@ struct NetworkSentinelPopover: View {
                             if store.isSwitchingClash {
                                 ProgressView().controlSize(.mini)
                             } else {
-                                Image(systemName: "wand.and.stars").font(.system(size: 10.5))
+                                Image(systemName: "wand.and.stars").font(.system(size: 10))
                             }
                             Text(store.isSwitchingClash ? "优选中..." : "全组优选")
                         }
@@ -1431,7 +1472,7 @@ struct NetworkSentinelPopover: View {
                                         Spacer()
                                         if item.selected {
                                             Text("使用中")
-                                                .font(.system(size: 9.5, weight: .bold))
+                                                .font(.system(size: 10, weight: .bold))
                                                 .foregroundColor(DS.brandGreen)
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 2)
@@ -1439,7 +1480,7 @@ struct NetworkSentinelPopover: View {
                                         }
                                         if item.delay_ms > 0 {
                                             Text("\(item.delay_ms)ms")
-                                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                                .font(.system(size: 10, weight: .medium, design: .monospaced))
                                                 .foregroundColor(item.delay_ms < 220 ? DS.brandGreen : DS.brandOrange)
                                         } else if item.delay_ms < 0 {
                                             Text("点击切换")
@@ -1511,7 +1552,7 @@ struct MarkdownPreviewView: View {
                     }
                 } else if trimmed.hasPrefix("> ") {
                     Text(String(trimmed.dropFirst(2)))
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11))
                         .foregroundColor(.secondary)
                         .padding(.leading, 8)
                         .overlay(Rectangle().fill(DS.brandBlue.opacity(0.4)).frame(width: 2), alignment: .leading)

@@ -17,14 +17,14 @@ struct SearchView: View {
                         Text("跨账号全池历史检索")
                             .font(.system(size: 20, weight: .bold))
                         Text("原生 FTS5 · 零风控")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(DS.brandBlue)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2.5)
                             .background(Capsule().fill(DS.brandBlue.opacity(0.12)))
                     }
                     Text("只读检索全部隔离账号的历史对话与标题（空格分隔支持多词 AND 匹配），一键定位并抽成交接上下文")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }
                 Spacer()
@@ -98,7 +98,7 @@ struct SearchView: View {
                         }
                         Text("搜索")
                     }
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8.5)
@@ -114,7 +114,7 @@ struct SearchView: View {
                     VStack(spacing: 10) {
                         ProgressView()
                         Text("正在跨账号检索本地 FTS5 索引...")
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 12))
                             .foregroundColor(.secondary)
                     }
                     .frame(maxWidth: .infinity)
@@ -125,24 +125,23 @@ struct SearchView: View {
                             Text("找到 \(payload.total_hits) 个相关会话（展示前 \(payload.results.count) 条）")
                                 .font(.system(size: 12, weight: .semibold))
                             Text("· 已扫描 \(payload.scanned_accounts) 个账号库 · 耗时 \(payload.elapsed_ms)ms")
-                                .font(.system(size: 11.5))
+                                .font(.system(size: 11))
                                 .foregroundColor(.secondary)
                             Spacer()
                         }
 
                         if payload.results.isEmpty {
-                            VStack(spacing: 8) {
-                                Image(systemName: "doc.text.magnifyingglass")
-                                    .font(.system(size: 28))
-                                    .foregroundColor(.secondary)
-                                Text("未找到包含「\(payload.query)」的历史会话")
-                                    .font(.system(size: 13, weight: .semibold))
-                                Text("尝试缩短关键词或切换为「全池账号」")
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(.secondary)
+                            ContentUnavailableView {
+                                Label("未找到历史会话", systemImage: "doc.text.magnifyingglass")
+                            } description: {
+                                Text("没有匹配「\(payload.query)」的内容。可尝试缩短关键词，或把范围切回「全池账号」。")
+                            } actions: {
+                                Button("改为全池账号检索") { store.searchAccount = "" }
+                                    .buttonStyle(AgyGlassButtonStyle())
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 60)
+                            .padding(.vertical, 40)
+                            .agyA11yLabel("检索无结果")
                         } else {
                             LazyVStack(spacing: 10) {
                                 ForEach(payload.results) { item in
@@ -169,7 +168,7 @@ struct SearchView: View {
                                     store.runCrossAccountSearch(query: tag)
                                 } label: {
                                     Text(tag)
-                                        .font(.system(size: 11.5, weight: .medium))
+                                        .font(.system(size: 11, weight: .medium))
                                         .foregroundColor(DS.brandBlue)
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 5)
@@ -209,13 +208,13 @@ struct SearchView: View {
                     .background(Capsule().fill(roleColor.opacity(0.13)))
 
                 Text(item.title)
-                    .font(.system(size: 13.5, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
                     .lineLimit(1)
 
                 Spacer()
 
                 Text(item.account_id)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(isRunning ? .white : DS.brandBlue)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
@@ -223,7 +222,7 @@ struct SearchView: View {
 
                 if !item.workspace.isEmpty {
                     Text(item.workspace)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 10))
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -231,7 +230,7 @@ struct SearchView: View {
                 }
 
                 Text(item.updated_at)
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.secondary)
             }
 
@@ -249,7 +248,7 @@ struct SearchView: View {
 
             HStack(spacing: 8) {
                 Text("命中 \(item.match_chunks) 处 · ID \(String(item.conv_id.prefix(8)))")
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.secondary)
 
                 Spacer()

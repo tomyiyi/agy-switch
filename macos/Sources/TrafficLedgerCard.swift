@@ -172,7 +172,7 @@ struct TrafficLedgerCard: View {
 
             Button(action: onRefresh) {
                 Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)
                     .frame(width: 26, height: 26)
                     .background(
@@ -249,7 +249,7 @@ struct TrafficLedgerCard: View {
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                 Text(item.process)
-                                    .font(.system(size: 10.5, weight: .regular))
+                                    .font(.system(size: 10, weight: .regular))
                                     .foregroundStyle(Theme.textSecondary)
                                     .lineLimit(1)
                                     .truncationMode(.tail)

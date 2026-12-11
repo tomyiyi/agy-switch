@@ -57,18 +57,18 @@ struct ActiveContextBanner: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 Image(systemName: ctx.alert_level == "high" ? "exclamationmark.triangle.fill" : "drop.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(accentColor)
                 Text("512K 上下文成分")
                     .font(.system(size: 12, weight: .bold))
                 Text(ctx.account_id)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(DS.brandBlue)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(DS.brandBlue.opacity(0.12)))
                 Text(ctx.title)
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 11))
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -97,7 +97,7 @@ struct ActiveContextBanner: View {
                     .background(Capsule().fill(ctx.cacheTTLSec > 0 ? DS.brandGreen.opacity(0.12) : Color.primary.opacity(0.06)))
                     .help("Gemini 4 隐式 Prompt Cache 约 5 分钟过期；倒计时归零后再次提问会重新冷启动计费")
                 Text("命中 \(UsageFormat.percent(ctx.cache_hit_rate))")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(ctx.cache_hit_rate >= 0.6 ? DS.brandGreen : .secondary)
                 if let onRefresh = onRefresh {
                     Button(action: onRefresh) {
@@ -136,7 +136,7 @@ struct ActiveContextBanner: View {
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundColor(.primary)
                 Text("· \(ctx.updated_at)")
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 10))
                     .foregroundColor(.secondary)
             }
 
@@ -168,7 +168,7 @@ struct ActiveContextBanner: View {
         HStack(spacing: 4) {
             Circle().fill(color).frame(width: 6, height: 6)
             Text("\(label) \(UsageFormat.tokens(tok))")
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .foregroundColor(.primary.opacity(0.85))
             Text("(\(pct)%)")
                 .font(.system(size: 10, design: .monospaced))
@@ -216,7 +216,7 @@ struct AnalyticsView: View {
                     VStack(spacing: 12) {
                         ProgressView()
                         Text("正在只读扫描本地会话日志（零公网请求）...")
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 12))
                             .foregroundColor(.secondary)
                     }
                     .frame(maxWidth: .infinity)
@@ -258,7 +258,7 @@ struct AnalyticsView: View {
                     Text("全池用量与缓存看板")
                         .font(.system(size: 20, weight: .bold))
                     Text("100% 本地只读")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(DS.brandGreen)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2.5)
@@ -266,11 +266,11 @@ struct AnalyticsView: View {
                 }
                 if let p = store.analytics {
                     Text("更新于 \(p.generated_at) · 耗时 \(p.elapsed_ms)ms · 已自动去重 \(p.shared_deduped_count) 份共享会话")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 } else {
                     Text("只读解析全账号池本地 transcript.jsonl 与 SQLite，绝不触碰云端接口")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }
             }
@@ -285,7 +285,7 @@ struct AnalyticsView: View {
                         store.refreshAnalytics(days: opt.value, showFeedback: false)
                     } label: {
                         Text(opt.label)
-                            .font(.system(size: 11.5, weight: active ? .bold : .medium))
+                            .font(.system(size: 11, weight: active ? .bold : .medium))
                             .foregroundColor(active ? .white : .primary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
@@ -322,7 +322,7 @@ struct AnalyticsView: View {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9))
                 }
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.cardBg))
@@ -336,7 +336,7 @@ struct AnalyticsView: View {
                 store.analyticsCurrencyCNY.toggle()
             } label: {
                 Text(store.analyticsCurrencyCNY ? "¥ CNY" : "$ USD")
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.cardBg))
@@ -404,7 +404,7 @@ struct AnalyticsView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(tint)
                 Text(title)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.secondary)
                 Spacer()
             }
@@ -414,7 +414,7 @@ struct AnalyticsView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Text(subtitle)
-                .font(.system(size: 10.5))
+                .font(.system(size: 10))
                 .foregroundColor(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -437,7 +437,7 @@ struct AnalyticsView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("近 \(weeks.count) 周活跃热力图")
-                    .font(.system(size: 13.5, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
                 Spacer()
                 if let d = selectedDay {
                     Text("\(d.date) · \(d.requests) 次请求 · \(UsageFormat.tokens(d.total_tokens)) Token · \(UsageFormat.cost(usd: d.cost_usd, cny: d.cost_usd * usdToCny, useCNY: store.analyticsCurrencyCNY))")
@@ -499,7 +499,7 @@ struct AnalyticsView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("各账号用量分布")
-                    .font(.system(size: 13.5, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
                 Text("点击账号可下钻筛选")
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
@@ -537,7 +537,7 @@ struct AnalyticsView: View {
                                         .foregroundColor(.secondary)
                                     if acc.cache_drops > 0 {
                                         Text("掉缓存 ×\(acc.cache_drops)")
-                                            .font(.system(size: 9.5, weight: .bold))
+                                            .font(.system(size: 10, weight: .bold))
                                             .foregroundColor(DS.brandRed)
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1.5)
@@ -548,10 +548,10 @@ struct AnalyticsView: View {
                                         .font(.system(size: 11, weight: .semibold))
                                         .foregroundColor(acc.cache_hit_rate >= 0.5 ? DS.brandGreen : .secondary)
                                     Text(UsageFormat.tokens(acc.total_tokens))
-                                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
                                         .frame(width: 68, alignment: .trailing)
                                     Text(UsageFormat.cost(usd: acc.cost_usd, cny: acc.cost_cny, useCNY: store.analyticsCurrencyCNY))
-                                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                         .foregroundColor(DS.brandPurple)
                                         .frame(width: 66, alignment: .trailing)
                                 }
@@ -588,7 +588,7 @@ struct AnalyticsView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("最近活跃会话明细")
-                    .font(.system(size: 13.5, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
                 Text("展示 Top 20 最新会话的 Context 占用、缓存复用与压缩记录")
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
@@ -611,7 +611,7 @@ struct AnalyticsView: View {
                                         .lineLimit(1)
                                     if item.cache_drops > 0 {
                                         Text("掉缓存 ×\(item.cache_drops)")
-                                            .font(.system(size: 9.5, weight: .bold))
+                                            .font(.system(size: 10, weight: .bold))
                                             .foregroundColor(.white)
                                             .padding(.horizontal, 5.5)
                                             .padding(.vertical, 1)
@@ -619,7 +619,7 @@ struct AnalyticsView: View {
                                     }
                                     if item.compactions > 0 {
                                         Text("压缩 ×\(item.compactions)")
-                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .font(.system(size: 10, weight: .semibold))
                                             .foregroundColor(DS.brandOrange)
                                             .padding(.horizontal, 5.5)
                                             .padding(.vertical, 1)
@@ -628,15 +628,15 @@ struct AnalyticsView: View {
                                 }
                                 HStack(spacing: 6) {
                                     Text(item.account_id)
-                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .font(.system(size: 10, weight: .semibold))
                                         .foregroundColor(DS.brandBlue)
                                     if !item.workspace.isEmpty {
                                         Text("· \(item.workspace)")
-                                            .font(.system(size: 10.5))
+                                            .font(.system(size: 10))
                                             .foregroundColor(.secondary)
                                     }
                                     Text("· \(item.requests) 请求 / \(item.turns) 轮 · \(item.updated_at)")
-                                        .font(.system(size: 10.5))
+                                        .font(.system(size: 10))
                                         .foregroundColor(.secondary)
                                 }
                             }
@@ -648,7 +648,7 @@ struct AnalyticsView: View {
                                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                     .foregroundColor(item.context_tokens >= 500_000 ? DS.brandOrange : .primary)
                                 Text("命中 \(UsageFormat.percent(item.cache_hit_rate)) · \(UsageFormat.cost(usd: item.cost_usd, cny: item.cost_usd * usdToCny, useCNY: store.analyticsCurrencyCNY))")
-                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .font(.system(size: 10, design: .monospaced))
                                     .foregroundColor(.secondary)
                             }
                         }

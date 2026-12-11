@@ -300,7 +300,7 @@ struct GeminiAppView: View {
                                 .lineLimit(1)
                             if !slotTier.isEmpty {
                                 Text(slotTier)
-                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(Theme.textSecondary)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 1.5)
@@ -415,12 +415,12 @@ struct GeminiAppView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Text(item.label)
-                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
                     if !tier.isEmpty {
                         Text(tier)
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(Theme.textSecondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)

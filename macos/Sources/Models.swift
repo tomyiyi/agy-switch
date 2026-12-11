@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "8.5.0"
+let APP_VERSION: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "8.6.0"
 
 enum ToastKind {
     case info, success, warning, error
@@ -319,6 +319,25 @@ struct LongSessionGuard: Decodable {
     let reason: String
 }
 
+/// 接力决策计划（由 relay_strategy.py 计算，纯本地只读，零网络）
+struct RelayPlan: Decodable {
+    let strategy: String?
+    let pool: String?
+    let emergency: Bool?
+    let should_switch: Bool?
+    let blocked_reason: String?
+    let reason: String?
+    let running_label: String?
+    let delta_remain_pct: Double?
+    let reason_lines: [String]?
+
+    /// 给 UI 一句话结论
+    var headline: String { reason ?? "" }
+    var isBlocked: Bool { !(blocked_reason ?? "").isEmpty }
+    /// 是否建议切号（缺字段时按「不建议」处理，宁可不折腾）
+    var wantsSwitch: Bool { should_switch ?? false }
+}
+
 struct StatusPayload: Decodable {
     let version: String?
     let relay_prompt: String?
@@ -348,6 +367,7 @@ struct StatusPayload: Decodable {
     let network: NetworkStatusInfo?
     let clash: ClashStatusInfo?
     let long_session_guard: LongSessionGuard?
+    let relay_plan: RelayPlan?
 }
 
 struct WorkspaceGitRepoInfo: Decodable, Identifiable {

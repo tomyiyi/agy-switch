@@ -31,9 +31,9 @@ enum Theme {
 
     static let kpiNumberFont = Font.system(size: 26, weight: .semibold, design: .rounded).monospacedDigit()
     static let heroTitleFont = Font.system(size: 19, weight: .semibold, design: .rounded)
-    static let cardTitleFont = Font.system(size: 13.5, weight: .semibold)
+    static let cardTitleFont = Font.system(size: 13, weight: .semibold)
     static let bodyFont = Font.system(size: 13, weight: .regular)
-    static let metaFont = Font.system(size: 11.5, weight: .regular)
+    static let metaFont = Font.system(size: 11, weight: .regular)
     static let monoMetaFont = Font.system(size: 11, weight: .medium, design: .monospaced)
 
     private static func dynamic(

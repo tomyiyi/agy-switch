@@ -153,7 +153,7 @@ struct AccountBrowserGuardStrip: View {
                     .fill(Theme.statusOk)
                     .frame(width: 6.5, height: 6.5)
                 Image(systemName: "safari")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)
                 Text(activeWatchLock == nil ? "打开专属浏览器 · \(prof.display_name)" : prof.display_name)
                     .font(Theme.metaFont)

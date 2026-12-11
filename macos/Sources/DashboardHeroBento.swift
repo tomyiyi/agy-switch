@@ -133,11 +133,14 @@ struct DashboardHeroBento: View {
                     .font(Theme.kpiNumberFont)
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
+                    .agyNumericTransition()
+                    .agyStatusAnimation(value)
                 Text(subtitle)
                     .font(Theme.metaFont)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .agyA11yDecorative()
             }
         }
     }
@@ -227,6 +230,9 @@ struct DashboardHeroBento: View {
                             .lineLimit(1)
                     }
                     .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: Theme.accent))
+                    .keyboardShortcut(AgyShortcut.relay)
+                    .agyA11yLabel(targetBtnLabel)
+                    .agyA11yHint("按当前策略选出一个跨家庭组账号并切换")
                     .disabled(store.isBusy || recommended.isEmpty)
 
                     if let a = activeAcc {
@@ -241,9 +247,38 @@ struct DashboardHeroBento: View {
                     Spacer(minLength: 0)
                 }
 
+                // 接力决策结论（由 relay_strategy 计算，纯本地只读）
+                if let plan = store.status?.relay_plan {
+                    HStack(spacing: 6) {
+                        Image(systemName: plan.wantsSwitch ? "arrow.triangle.branch" : (plan.isBlocked ? "pause.circle" : "checkmark.circle"))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(plan.wantsSwitch ? Theme.accent : (plan.isBlocked ? Theme.statusWarn : Theme.statusOk))
+                        Text(plan.headline)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                            .help(plan.headline)
+                        if let st = plan.strategy, !st.isEmpty {
+                            Text(st)
+                                .font(.system(size: 9, weight: .medium))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Theme.subtleBg))
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .agyA11yCombine(
+                        plan.wantsSwitch ? "建议接力" : "暂不接力",
+                        value: plan.headline,
+                        hint: "该结论来自本地只读配额快照与家庭组排序，可在命令行用 agys --cli-relay-plan 查看完整候选"
+                    )
+                }
+
                 Rectangle()
                     .fill(Theme.border)
                     .frame(height: 1)
+                    .agyA11yDecorative()
 
                 // Gemini App 原生槽位紧凑联动行
                 HStack(spacing: 10) {
@@ -256,7 +291,7 @@ struct DashboardHeroBento: View {
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(gLabel)
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
                         StatusDot(

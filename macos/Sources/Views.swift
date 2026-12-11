@@ -32,7 +32,7 @@ struct DashboardView: View {
                         Image(systemName: "xmark.octagon.fill")
                             .foregroundColor(DS.brandRed)
                         Text(store.lastDecodeError)
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 11, weight: .medium))
                             .lineLimit(2)
                         Spacer()
                         Button("重试") { store.refresh(showFeedback: true) }
@@ -54,6 +54,8 @@ struct DashboardView: View {
                         Spacer()
                         Button("立即跨组接力") { store.switchTo("") }
                             .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: DS.brandOrange))
+                            .agyA11yLabel("立即跨组接力")
+                            .agyA11yHint("当前账号余量告急，切到其他家庭组的可用账号")
                             .disabled(store.isBusy)
                     }
                     .padding(.horizontal, 14)
@@ -85,10 +87,10 @@ struct DashboardView: View {
 
                         HStack(spacing: 6) {
                             Image(systemName: "drop.fill")
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundColor(DS.brandPurple)
                             Text("512K 上下文水晶瓶")
-                                .font(.system(size: 12.5, weight: .bold))
+                                .font(.system(size: 12, weight: .bold))
                             Spacer()
                             Text(ttlStr)
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -98,7 +100,7 @@ struct DashboardView: View {
                                 .background(Capsule().fill(ctx.cacheTTLSec > 0 ? DS.brandGreen.opacity(0.12) : Color.primary.opacity(0.06)))
                             Button(action: { store.refreshAnalytics(showFeedback: true) }) {
                                 Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .font(.system(size: 10, weight: .semibold))
                                     .foregroundColor(.secondary)
                             }
                             .buttonStyle(.plain)
@@ -109,11 +111,11 @@ struct DashboardView: View {
                                 .font(.system(size: 26, weight: .bold, design: .monospaced))
                                 .foregroundColor(ctx.vialPct >= 75 ? DS.brandRed : (ctx.vialPct >= 45 ? DS.brandOrange : .primary))
                             Text("\(UsageFormat.tokens(ctx.vialTotal)) / 512k")
-                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
                                 .foregroundColor(.secondary)
                             Spacer()
                             Text("命中 \(UsageFormat.percent(ctx.cache_hit_rate))")
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(ctx.cache_hit_rate >= 0.6 ? DS.brandGreen : .secondary)
                         }
 
@@ -142,27 +144,27 @@ struct DashboardView: View {
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
                             HStack(spacing: 5) {
                                 Circle().fill(DS.brandPurple).frame(width: 6, height: 6)
-                                Text("规则").font(.system(size: 10.5)).foregroundColor(.secondary)
+                                Text("规则").font(.system(size: 10)).foregroundColor(.secondary)
                                 Spacer()
-                                Text(UsageFormat.tokens(ctx.rulesTok)).font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                Text(UsageFormat.tokens(ctx.rulesTok)).font(.system(size: 10, weight: .semibold, design: .monospaced))
                             }
                             HStack(spacing: 5) {
                                 Circle().fill(DS.brandTeal).frame(width: 6, height: 6)
-                                Text("Skills(\(ctx.skillsCnt))").font(.system(size: 10.5)).foregroundColor(.secondary)
+                                Text("Skills(\(ctx.skillsCnt))").font(.system(size: 10)).foregroundColor(.secondary)
                                 Spacer()
-                                Text(UsageFormat.tokens(ctx.skillsTok)).font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                Text(UsageFormat.tokens(ctx.skillsTok)).font(.system(size: 10, weight: .semibold, design: .monospaced))
                             }
                             HStack(spacing: 5) {
                                 Circle().fill(DS.brandBlue).frame(width: 6, height: 6)
-                                Text("对话").font(.system(size: 10.5)).foregroundColor(.secondary)
+                                Text("对话").font(.system(size: 10)).foregroundColor(.secondary)
                                 Spacer()
-                                Text(UsageFormat.tokens(ctx.chatTok)).font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                Text(UsageFormat.tokens(ctx.chatTok)).font(.system(size: 10, weight: .semibold, design: .monospaced))
                             }
                             HStack(spacing: 5) {
                                 Circle().fill(DS.brandOrange).frame(width: 6, height: 6)
-                                Text("工具").font(.system(size: 10.5)).foregroundColor(.secondary)
+                                Text("工具").font(.system(size: 10)).foregroundColor(.secondary)
                                 Spacer()
-                                Text(UsageFormat.tokens(ctx.toolTok)).font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                Text(UsageFormat.tokens(ctx.toolTok)).font(.system(size: 10, weight: .semibold, design: .monospaced))
                             }
                         }
 
@@ -175,7 +177,7 @@ struct DashboardView: View {
                         HStack {
                             ProgressView().controlSize(.small)
                             Text("正在测算 512K 上下文成分...")
-                                .font(.system(size: 11.5))
+                                .font(.system(size: 11))
                                 .foregroundColor(.secondary)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -247,7 +249,7 @@ struct DashboardView: View {
                                                 .foregroundColor(.secondary)
                                             Spacer()
                                             Text(pctText)
-                                                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                                .font(.system(size: 11, weight: .bold, design: .monospaced))
                                                 .foregroundColor(pool.has_gemini4 ? DS.brandBlue : .secondary)
                                         }
                                         HStack {
@@ -258,7 +260,7 @@ struct DashboardView: View {
                                             Spacer()
                                             if !pool.reset_at.isEmpty {
                                                 Text("\(pool.reset_at) 复位")
-                                                    .font(.system(size: 9.5, design: .monospaced))
+                                                    .font(.system(size: 10, design: .monospaced))
                                                     .foregroundColor(.secondary)
                                             }
                                         }
@@ -296,7 +298,7 @@ struct DashboardView: View {
                                 )
                                 .frame(width: 28, height: 28)
                             Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 12.5, weight: .bold))
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(DS.brandGreen)
                         }
 
@@ -305,13 +307,13 @@ struct DashboardView: View {
                                 Text(hasFamilyGroups ? "待轮换 · 跨家庭接力" : "待轮换 · 可立即接力")
                                     .font(.system(size: 14, weight: .bold))
                                 Text("待轮换 \(readyToRotate.count)")
-                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                     .foregroundColor(readyToRotate.count > 0 ? DS.brandGreen : .secondary)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
                                     .background(Capsule().fill((readyToRotate.count > 0 ? DS.brandGreen : Color.secondary).opacity(0.12)))
                                 Text("支持 G4 \(g4ReadyCount)/\(accounts.count)")
-                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                     .foregroundColor(DS.brandPurple)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
@@ -407,7 +409,7 @@ struct DashboardView: View {
                                 .fill(DS.brandOrange.opacity(0.18))
                                 .frame(width: 28, height: 28)
                             Image(systemName: "clock.badge.checkmark")
-                                .font(.system(size: 12.5, weight: .bold))
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(DS.brandOrange)
                         }
 
@@ -416,7 +418,7 @@ struct DashboardView: View {
                                 Text("已用 · 休息 / 冷却中")
                                     .font(.system(size: 14, weight: .bold))
                                 Text("已用 \(usedAccounts.count)")
-                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                     .foregroundColor(DS.brandOrange)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
@@ -484,12 +486,12 @@ struct DashboardView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "clock.arrow.circlepath")
                                 .foregroundColor(DS.brandBlue)
-                                .font(.system(size: 11.5))
+                                .font(.system(size: 11))
                             Text("最近接力：\(latest.time)  \(latest.from_id) → \(latest.to_id)")
-                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
                             if latest.cross_group == true {
                                 Text("跨家庭组")
-                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .font(.system(size: 10, weight: .semibold))
                                     .foregroundColor(DS.brandGreen)
                                     .padding(.horizontal, 6).padding(.vertical, 1.5)
                                     .background(Capsule().fill(DS.brandGreen.opacity(0.12)))
@@ -501,7 +503,7 @@ struct DashboardView: View {
                     HStack(alignment: .top, spacing: 8) {
                         Label("无缝续接 3 步：", systemImage: "lightbulb.fill")
                             .foregroundColor(DS.brandBlue)
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                             .fixedSize(horizontal: true, vertical: false)
                         Text("① 点「一键跨组接力」自动生成 HANDOFF_AUTO.md 并安全退旧号  →  ② 新号窗口自动拉起并同步历史  →  ③ 新对话直接 Cmd+V 发送接力词")
                             .fixedSize(horizontal: false, vertical: true)
@@ -862,7 +864,7 @@ struct AccountsView: View {
                             Image(systemName: groupByFamily ? "rectangle.3.group.fill" : "square.grid.2x2")
                                 .font(.system(size: 11))
                             Text(groupByFamily ? "按家庭组" : "平铺")
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                         }
                         .foregroundColor(groupByFamily ? DS.brandBlue : .primary)
                         .padding(.horizontal, 10)
@@ -936,7 +938,7 @@ struct AccountsView: View {
                                             .fill(sec.tint)
                                             .frame(width: 4, height: 15)
                                         Text(sec.key)
-                                            .font(.system(size: 13.5, weight: .bold))
+                                            .font(.system(size: 13, weight: .bold))
                                             .foregroundColor(.primary)
                                         Text("\(sec.items.count) 个账号")
                                             .font(.system(size: 11, weight: .medium))
@@ -1093,22 +1095,22 @@ struct HandoffView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 10.5, weight: .bold))
+                                .font(.system(size: 10, weight: .bold))
                                 .foregroundColor(DS.brandPurple)
                             ForEach(gitRepos) { r in
                                 HStack(spacing: 4) {
-                                    Text(r.name).font(.system(size: 10.5, weight: .semibold))
+                                    Text(r.name).font(.system(size: 10, weight: .semibold))
                                     Text(r.branch)
                                         .font(.system(size: 10, design: .monospaced))
                                         .foregroundColor(DS.brandBlue)
                                     if r.dirty > 0 {
                                         Text("*\(r.dirty)")
-                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
                                             .foregroundColor(DS.brandOrange)
                                     }
                                     if r.worktrees > 1 {
                                         Text("wt:\(r.worktrees)")
-                                            .font(.system(size: 9.5, design: .monospaced))
+                                            .font(.system(size: 10, design: .monospaced))
                                             .foregroundColor(.secondary)
                                     }
                                 }
@@ -1265,7 +1267,7 @@ struct DoctorView: View {
                     if !store.upstreamRepos.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("反重力生态上游版本雷达（点击打开 Release 页）")
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundColor(.secondary)
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), spacing: 8)], spacing: 8) {
                                 ForEach(store.upstreamRepos) { r in
@@ -1274,11 +1276,11 @@ struct DoctorView: View {
                                     } label: {
                                         HStack {
                                             Text(r.name)
-                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .font(.system(size: 11, weight: .semibold))
                                                 .foregroundColor(.primary)
                                             Spacer()
                                             Text(r.latest_tag)
-                                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                                .font(.system(size: 10, weight: .bold, design: .monospaced))
                                                 .foregroundColor(DS.brandBlue)
                                         }
                                         .padding(.horizontal, 10)
@@ -1298,11 +1300,11 @@ struct DoctorView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Text("全池缓存体积雷达（\(ca.scanned_at) · 总计 \(String(format: "%.1f", ca.total_mb)) MB）")
-                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(.secondary)
                                 Spacer()
                                 Text("Brain \(String(format: "%.1f", ca.brain_mb))M · 浏览器 \(String(format: "%.1f", ca.browser_mb))M · 可清理 \(String(format: "%.1f", ca.cleanable_mb))M")
-                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .font(.system(size: 10, design: .monospaced))
                                     .foregroundColor(.secondary)
                                 Button("一键安全清理") { store.cleanSafeCaches() }
                                     .buttonStyle(SubtlePillButtonStyle())
@@ -1311,7 +1313,7 @@ struct DoctorView: View {
                             ForEach(ca.top_items.prefix(6)) { item in
                                 HStack(spacing: 8) {
                                     Text(item.account_id)
-                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
                                         .foregroundColor(DS.brandBlue)
                                         .frame(width: 96, alignment: .leading)
                                     Text(item.name)
@@ -1320,7 +1322,7 @@ struct DoctorView: View {
                                     Spacer()
                                     if item.cleanable {
                                         Text("可清理")
-                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .font(.system(size: 10, weight: .semibold))
                                             .foregroundColor(DS.brandGreen)
                                             .padding(.horizontal, 6).padding(.vertical, 2)
                                             .background(Capsule().fill(DS.brandGreen.opacity(0.12)))
@@ -1343,7 +1345,7 @@ struct DoctorView: View {
                         HStack(alignment: .top, spacing: 12) {
                             Image(systemName: icon).foregroundColor(color).font(.title3)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(item.name).font(.system(size: 13.5, weight: .semibold))
+                                Text(item.name).font(.system(size: 13, weight: .semibold))
                                 Text(item.detail).font(.caption).foregroundColor(.secondary)
                             }
                             Spacer()

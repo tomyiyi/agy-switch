@@ -152,7 +152,7 @@ struct BrowserAccountsView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                     Text("刷新矩阵")
                         .font(Theme.metaFont)
                 }
@@ -555,7 +555,7 @@ struct BrowserAccountsView: View {
             }
         } label: {
             Image(systemName: "link")
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Theme.textSecondary)
                 .frame(width: 28, height: 26)
                 .background(

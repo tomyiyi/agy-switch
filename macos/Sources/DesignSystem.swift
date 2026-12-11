@@ -132,7 +132,7 @@ struct PrimaryPillButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(compact ? .system(size: 11.5, weight: .semibold) : .system(size: 13, weight: .semibold))
+            .font(compact ? .system(size: 11, weight: .semibold) : .system(size: 13, weight: .semibold))
             .foregroundStyle(.white)
             .padding(.horizontal, compact ? 11 : 16)
             .padding(.vertical, compact ? 5 : 8)

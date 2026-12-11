@@ -187,7 +187,7 @@ struct MainRootView: View {
                         }
                     } label: {
                         Image(systemName: "sidebar.left")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(Theme.textSecondary)
                             .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
@@ -369,7 +369,8 @@ struct MainRootView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(Theme.subtleBg))
-                    .help("当前可接力账号 \(readyCnt) / \(effectiveAccounts.count)")
+                    .agyA11yCombine("可接力账号 \(readyCnt) / 共 \(effectiveAccounts.count)")
+                .help("当前可接力账号 \(readyCnt) / \(effectiveAccounts.count)")
 
                 if let net = store.networkStatus ?? store.status?.network {
                     Button(action: { showToolbarNetworkPopover.toggle() }) {
@@ -395,18 +396,24 @@ struct MainRootView: View {
                     store.refreshBrowserMatrix(showFeedback: false)
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.textSecondary)
                 }
+                .keyboardShortcut(AgyShortcut.refresh)
+                .agyA11yLabel("刷新全部")
+                .agyA11yHint("重新读取账号池、用量分析与浏览器账号矩阵")
                 .help("刷新全部（账号池 / 用量 / 浏览器矩阵）")
 
                 Button {
                     store.saveHandoff(transcript: "", note: "")
                 } label: {
                     Image(systemName: "doc.text")
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.textSecondary)
                 }
+                .keyboardShortcut(AgyShortcut.handoff)
+                .agyA11yLabel("生成交接单")
+                .agyA11yHint("提取最新会话与 git 状态写入 HANDOFF_AUTO.md 并复制接力词")
                 .help("一键生成交接单 (HANDOFF_AUTO.md)")
 
                 Button {
@@ -415,7 +422,7 @@ struct MainRootView: View {
                 } label: {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "bell")
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(Theme.textSecondary)
                         if hasDoctorAlert {
                             Circle()
@@ -425,6 +432,9 @@ struct MainRootView: View {
                         }
                     }
                 }
+                .keyboardShortcut(AgyShortcut.doctor)
+                .agyA11yLabel(hasDoctorAlert ? "体检有预警" : "体检正常")
+                .agyA11yHint("前往健康页运行防风控体检")
                 .help(hasDoctorAlert ? "防风控体检存在预警/混登项（点击前往处理）" : "防风控体检正常")
 
                 Button {
@@ -432,7 +442,7 @@ struct MainRootView: View {
                     NSWorkspace.shared.open(dir)
                 } label: {
                     Image(systemName: "folder")
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.textSecondary)
                 }
                 .help("打开 ~/.agy-switch 本地数据目录")
@@ -443,7 +453,7 @@ struct MainRootView: View {
                     }
                 } label: {
                     Image(systemName: "arrow.up.right.square")
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.textSecondary)
                 }
                 .help("打开 GitHub 仓库")
@@ -456,9 +466,12 @@ struct MainRootView: View {
                     }
                 } label: {
                     Image(systemName: "sidebar.right")
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.textSecondary)
                 }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+                .agyA11yLabel("账号详情栏")
+                .agyA11yHint("显示或隐藏右侧详情面板")
                 .help("显示/隐藏右侧账号详情栏")
             }
         }

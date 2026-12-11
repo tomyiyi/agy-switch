@@ -28,7 +28,7 @@ struct AccountInspectorView: View {
     private func cockpitBadge(_ name: String, pct: Int, tint: Color) -> some View {
         HStack(spacing: 5) {
             Circle().fill(tint).frame(width: 6, height: 6)
-            Text(name).font(.system(size: 10.5)).foregroundColor(.secondary)
+            Text(name).font(.system(size: 10)).foregroundColor(.secondary)
             Spacer()
             Text("\(pct)%")
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -74,7 +74,7 @@ struct AccountInspectorView: View {
                     Spacer()
                     Button(action: onClose) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(.secondary)
                             .frame(width: 22, height: 22)
                             .background(Circle().fill(Color.primary.opacity(0.06)))
@@ -125,7 +125,7 @@ struct AccountInspectorView: View {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("近 5 小时")
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 10))
                                 .foregroundColor(.secondary)
                             Text(acc.logged_in ? "\(acc.turns_5h) 轮" : "—")
                                 .font(.system(size: 16, weight: .bold, design: .monospaced))
@@ -139,7 +139,7 @@ struct AccountInspectorView: View {
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text("近 7 天累计")
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 10))
                                 .foregroundColor(.secondary)
                             Text(acc.logged_in ? "\(acc.turns_7d) 轮" : "—")
                                 .font(.system(size: 16, weight: .bold, design: .monospaced))
@@ -208,7 +208,7 @@ struct AccountInspectorView: View {
                             Button(opt.title) {
                                 store.setModelTier(acc.id, tier: opt.id)
                             }
-                            .font(.system(size: 10.5, weight: isCurrent ? .bold : .medium))
+                            .font(.system(size: 10, weight: isCurrent ? .bold : .medium))
                             .foregroundColor(isCurrent ? .white : tint)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 5)
@@ -253,7 +253,7 @@ struct AccountInspectorView: View {
 
                     TextField("补充备注（如 独享 AI Pro）", text: $editNote)
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11))
 
                     HStack {
                         Spacer()
@@ -374,7 +374,7 @@ struct MenuBarPopoverView: View {
                     .lineLimit(1)
                 if let a = activeAcc, a.hasGemini4 {
                     Text(a.displayModelBadge)
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundColor(DS.brandPurple)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
@@ -400,7 +400,7 @@ struct MenuBarPopoverView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Text("512K 上下文 · \(UsageFormat.tokens(ctx.vialTotal)) (\(String(format: "%.1f%%", ctx.vialPct)))")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         Spacer()
                         Text(ttlText(ctx.cacheTTLSec))
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -431,7 +431,7 @@ struct MenuBarPopoverView: View {
                         Text("对话 \(UsageFormat.tokens(ctx.chatTok))").foregroundColor(DS.brandBlue)
                         Text("工具 \(UsageFormat.tokens(ctx.toolTok))").foregroundColor(DS.brandOrange)
                     }
-                    .font(.system(size: 9.5, design: .monospaced))
+                    .font(.system(size: 10, design: .monospaced))
                 }
                 .padding(9)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.insetBg))
@@ -440,7 +440,7 @@ struct MenuBarPopoverView: View {
             // 跨组满血推荐 Top 3（1 秒切号）
             VStack(alignment: .leading, spacing: 5) {
                 Text("跨组推荐接力")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(.secondary)
                 if topRecs.isEmpty {
                     Text("暂无可用接力账号")
@@ -467,7 +467,7 @@ struct MenuBarPopoverView: View {
                                 }
                                 Spacer()
                                 Text("5h \(rec.turns_5h)轮")
-                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .font(.system(size: 10, design: .monospaced))
                                     .foregroundColor(.secondary)
                                 Image(systemName: "arrow.right.circle.fill")
                                     .font(.system(size: 12))
@@ -492,7 +492,7 @@ struct MenuBarPopoverView: View {
                             .fill(net.clean_for_antigravity ? DS.brandGreen : DS.brandRed)
                             .frame(width: 6, height: 6)
                         Text(net.badgeTitle)
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: 10, weight: .medium))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
@@ -502,6 +502,8 @@ struct MenuBarPopoverView: View {
                     store.saveHandoff(transcript: "", note: "")
                 }
                 .buttonStyle(SubtlePillButtonStyle())
+                .agyA11yLabel("生成交接单")
+                .agyA11yHint("写入 HANDOFF_AUTO.md 并复制接力词到剪贴板")
                 Button("控制台") {
                     onClosePopover()
                     onOpenMain()
@@ -511,6 +513,7 @@ struct MenuBarPopoverView: View {
         }
         .padding(13)
         .frame(width: 344)
-        .background(DS.cardBg)
+        .agyGlass(.prominent, cornerRadius: 14)
+        .agyA11yLabel("AGY Switch 菜单栏控制台")
     }
 }
