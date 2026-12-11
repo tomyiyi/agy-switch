@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: 质量门禁（版本一致性 + Python 单测 + Swift 零警告）
+    runs-on: macos-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 显示工具链版本
+        run: |
+          sw_vers
+          swiftc --version
+          /usr/bin/python3 --version
+
+      - name: 版本一致性守卫
+        run: /usr/bin/python3 scripts/check_version_consistency.py
+
+      - name: Python 语法编译
+        run: |
+          /usr/bin/python3 -m py_compile \
+            server.py browser_guard.py fleet_telemetry.py clash_ledger.py \
+            relay_strategy.py scripts/agy_gemini_bridge.py
+
+      - name: Python 单元测试
+        run: /usr/bin/python3 -m unittest discover -s tests -v
+
+      - name: Swift 零警告类型检查
+        run: swiftc -warnings-as-errors -typecheck macos/Sources/*.swift
+
+      - name: 安全红线扫描（禁止出现 Token 主动刷新 / 反向代理网关）
+        run: |
+          # 硬红线：不得主动调用 Google 配额接口，不得内置 API 反代
+          if grep -rn "retrieveUserQuotaSummary\|loadCodeAssist" --include='*.py' --include='*.swift' . ; then
+            echo "::error::检测到主动查询 Google 配额接口，违反 100% 本地只读红线"
+            exit 1
+          fi
+          if grep -rniE "reverse.?proxy|api.?gateway" --include='*.swift' macos/Sources ; then
+            echo "::error::检测到 API 反向代理痕迹，违反架构红线"
+            exit 1
+          fi
+          echo "✅ 安全红线扫描通过"

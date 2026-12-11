@@ -13,8 +13,9 @@ if [ "${1:-}" = "--check-only" ]; then
   CHECK_ONLY=1
 fi
 
-echo "0/5 工程质量门禁（Python 语法 + 单元测试）..."
-/usr/bin/python3 -m py_compile "$ROOT_DIR/server.py" "$ROOT_DIR/browser_guard.py" "$ROOT_DIR/fleet_telemetry.py" "$ROOT_DIR/clash_ledger.py" "$ROOT_DIR/scripts/agy_gemini_bridge.py"
+echo "0/5 工程质量门禁（版本一致性 + Python 语法 + 单元测试）..."
+/usr/bin/python3 "$ROOT_DIR/scripts/check_version_consistency.py"
+/usr/bin/python3 -m py_compile "$ROOT_DIR/server.py" "$ROOT_DIR/browser_guard.py" "$ROOT_DIR/fleet_telemetry.py" "$ROOT_DIR/clash_ledger.py" "$ROOT_DIR/relay_strategy.py" "$ROOT_DIR/scripts/agy_gemini_bridge.py"
 /usr/bin/python3 -m unittest discover -s "$ROOT_DIR/tests" -v >/dev/null
 
 if [ "$CHECK_ONLY" -eq 1 ]; then

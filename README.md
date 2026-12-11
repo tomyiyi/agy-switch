@@ -3,11 +3,11 @@
 > 专为 **macOS + Antigravity** 打造的原生多账号隔离池管理与**跨家庭组智能工作接力**工具。
 > 零第三方依赖（模块化 SwiftUI 原生桌面端 + Python 3 标准库后端），低内存、无浏览器外壳、严守本地只读安全边界。
 
-![Version](https://img.shields.io/badge/version-v7.6.0-111827?style=flat-square)
+![Version](https://img.shields.io/badge/version-v8.6.0-111827?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-0071E3?style=flat-square)
 ![Stack](https://img.shields.io/badge/stack-SwiftUI%20%2B%20Python%203-10B981?style=flat-square)
 
-## 核心能力（v7.6.0）
+## 核心能力（v8.6.0）
 
 - **全池本地只读用量看板 & 上下文健康度监控（零风控）**：
   - 只读解析全账号池 `transcript.jsonl` 与 `conversation_summaries.db`（带增量缓存与软链自动去重），展示真实 Token 吞吐、缓存命中率、短间隔异常掉缓存预警、等效 API 参考价（USD/CNY）、近 16 周活跃热力图、各账号排行及当前活跃会话的 Context 占用进度条。
@@ -28,6 +28,38 @@
   - 脏出口 IP 硬拦截（`DIRTY_EXIT_IPS`）与 Cockpit Tools 冲突/后台轮询哨兵；
   - 全池 Orchestrator 模型统一同步（`--cli-sync-models`）与 Dock 单图标自动去重（`--cli-sync-dock`）；
   - Gemini App 多账号同步与智能接力候选池（支持无家庭组独立号各自成池与 `首选接力`）。
+
+## 命令行入口与命名
+
+命令行统一用短名 **`agys`**（`bin/agys`），不用 `agy-switch`：
+
+- 生态里 `anglee0323/Antigravity-Tools-Lite` 的 CLI 命令名就是 `agy-switch`（`agy-switch quota`、`agy-switch current --target app|ide`），装到 PATH 上会撞名，`which agy-switch` 指向哪一方不确定。
+- 产品名仍是 **AGY Switch**，只是可执行文件叫 `agys`。
+
+```bash
+bin/agys --cli-status                                  # 账号池状态
+bin/agys --cli-relay-plan                              # 接力决策计划（候选排名 + 理由 + 是否建议切）
+bin/agys --cli-relay-plan --relay-strategy consume-first --relay-pool gemini
+bin/agys --cli-relay-plan --relay-emergency            # 容灾模式：豁免滞回与切换冷却
+bin/agys --cli-doctor                                  # 本地环境体检
+```
+
+### 接力策略引擎（`relay_strategy.py`）
+
+| 策略 | 语义 | 适用 |
+|---|---|---|
+| `balanced`（默认） | 跨家庭组 → 独享组优先 → G4 优先 → 余量高者 | 日常手动接力 |
+| `most-quota` | 余量权重拉满，跨组仅作轻惩罚 | 想尽快拿到最多余额 |
+| `consume-first` | 优先用「24h 内即将重置且余量 ≥40%」的号 | 周配额快过期，别浪费 |
+| `rotate` | 越久未用越靠前，几乎不看余量 | 均匀分摊，避免总用同一个号 |
+
+三个安全机制（**全部本地计算，零网络**）：
+
+1. **滞回（hysteresis，默认 10 个百分点）**：主动切换时目标必须比当前明显更空闲，否则宁可不动，防止两个号来回乒乓。
+2. **切换冷却（默认 300s）**：两次主动切换的最小间隔，避免短时间内连续暴露。
+3. **未知即不动**：当前账号配额快照过期（>4h）时**不主动切换**。未知不等于耗尽，盲目切号会把「一次快照过期」变成一次真实的风控暴露；只有 `--relay-emergency`（当前账号确实报错）才允许切。
+
+配额池按 **Gemini 池 / Claude 池** 分开判定（`--relay-pool gemini|claude|all`），同池多模型取最大已用值作保守估计。
 
 ## 安全边界与踩坑复盘
 
