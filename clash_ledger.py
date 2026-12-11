@@ -42,6 +42,8 @@ DEFAULT_BIUBIU_SCRIPT_PATH = (
 
 AI_GROUP_NAME = "🚀 BiuBiu"
 HK_AUTO_GROUP_NAME = "♻️ 美港自动"
+US_AUTO_GROUP_NAME = "♻️ 美区自动"
+CNIX_NODE_RE = re.compile(r"^CNIX-", re.IGNORECASE)
 DL_GROUP_NAME = "📦 大流量下载(VPS+CNIX)"
 VPS_NODE_NAME = "VPS-美国-LA-Hysteria2"
 _HK_NODE_RE = re.compile(r"香港|\bHK\b", re.IGNORECASE)
@@ -590,14 +592,17 @@ def audit_clash_dual_channel_health(
     """
     健康体检第 18 项：Clash Rule 模式与双通道防漏哨兵。
     核验: mode == rule、顶部 QUIC UDP 443 REJECT、VPS+CNIX 存活、
-          🚀 BiuBiu（ChatGPT/Codex：美区→VPS 两级容灾）、
-          ♻️ 美港自动（Gemini/Antigravity：美区→香港→VPS 三级容灾）。
+          🚀 BiuBiu→♻️ 美区自动（ChatGPT/Codex：美区住宅→CNIX美国，VPS 已剔除——
+          OpenAI 边缘对其机房 IP 稳定重置 TLS）、
+          ♻️ 美港自动（Gemini/Antigravity：美区→香港→CNIX→VPS 四级容灾）。
 
     2026-12-12 防漂移规则（源自 Google 官方口径 + 社区风控实测）：
       - 美国住宅始终是主锚点（Google 按近一年常用登录地自动调整账号关联地区）；
       - 香港节点只允许作为「美港自动」组的容灾兜底梯队，禁止长期固定；
-      - 美港自动落到香港 → warn（提示 2096 干扰中，属预期降级）；
-      - 美港自动落到 VPS → error（住宅梯队全灭，账号暴露机房 IP，须立即处理）。
+      - CNIX 出口是共享机房 IP，只许做梯队（美区+香港全灭时顶上）不许做主力；
+      - 两组自动组必须 url-test（timeout 2s），禁用 fallback（僵尸节点横跳）；
+      - 美港自动落到香港/CNIX → warn（预期降级）；
+      - 美港自动落到 VPS、美区自动落到 VPS → error（住宅梯队全灭或链路配错）。
     """
     resolved_sock = sock_path if sock_path is not None else detect_mihomo_socket()
     get_fn = fetcher if fetcher is not None else mihomo_get_json
@@ -636,9 +641,11 @@ def audit_clash_dual_channel_health(
 
     ai_grp = proxies.get(AI_GROUP_NAME) if isinstance(proxies.get(AI_GROUP_NAME), dict) else None
     hk_grp = proxies.get(HK_AUTO_GROUP_NAME) if isinstance(proxies.get(HK_AUTO_GROUP_NAME), dict) else None
+    us_grp = proxies.get(US_AUTO_GROUP_NAME) if isinstance(proxies.get(US_AUTO_GROUP_NAME), dict) else None
     dl_grp = proxies.get(DL_GROUP_NAME) if isinstance(proxies.get(DL_GROUP_NAME), dict) else None
     ai_now = str(ai_grp.get("now") or "") if ai_grp else ""
     hk_now = str(hk_grp.get("now") or "") if hk_grp else ""
+    us_now = str(us_grp.get("now") or "") if us_grp else ""
     dl_now = str(dl_grp.get("now") or "") if dl_grp else ""
 
     errors: List[str] = []
@@ -648,19 +655,37 @@ def audit_clash_dual_channel_health(
         errors.append(f"当前处于 {mode or 'unknown'} 模式（高危换 IP 风险，必须锁定 Rule 模式）")
     if not ai_grp or not ai_now:
         errors.append(f"未检测到 {AI_GROUP_NAME} 代理组")
-    elif not _US_NODE_RE.search(ai_now):
-        # 美区全灭时 BiuBiu 组合法落到 VPS 兜底（ChatGPT 不支持香港），属预期降级
+    elif ai_now != US_AUTO_GROUP_NAME and not _US_NODE_RE.search(ai_now) and not CNIX_NODE_RE.search(ai_now):
         if VPS_NODE_NAME not in ai_now:
-            warns.append(f"{AI_GROUP_NAME} 当前节点「{ai_now}」非美区/兜底 VPS 标识")
+            warns.append(f"{AI_GROUP_NAME} 当前节点「{ai_now}」非美区/CNIX/兜底 VPS 标识")
 
-    # 美港自动（Gemini/Antigravity 三级容灾）核查
+    # ♻️ 美区自动（ChatGPT/Codex 两级容灾：美区住宅→CNIX美国，VPS 已剔除）核查
+    # 2026-12-12：实测 OpenAI 边缘对 VPS 机房 IP 稳定重置 TLS，ChatGPT 链禁配 VPS。
+    if not us_grp or not us_now:
+        warns.append(f"未检测到 {US_AUTO_GROUP_NAME} 组（ChatGPT 容灾链缺失，建议升级清洗脚本）")
+    elif CNIX_NODE_RE.search(us_now):
+        warns.append(
+            f"{US_AUTO_GROUP_NAME} 暂走「{us_now}」CNIX 机房 IP（biubiu 美区异常；"
+            "属预期降级，biubiu 恢复后自动切回住宅锚点）"
+        )
+    elif VPS_NODE_NAME in us_now:
+        errors.append(f"{US_AUTO_GROUP_NAME} 落到 VPS（ChatGPT 链禁配 VPS，OpenAI 会重置其机房 IP，请核查清洗脚本）")
+    elif not _US_NODE_RE.search(us_now):
+        warns.append(f"{US_AUTO_GROUP_NAME} 当前节点「{us_now}」无法识别归属")
+
+    # 美港自动（Gemini/Antigravity 四级容灾）核查
     # 注意：VPS 节点名含「美国」字样，必须先于美区正则判断
     if not hk_grp or not hk_now:
-        warns.append(f"未检测到 {HK_AUTO_GROUP_NAME} 组（Google AI 三级容灾缺失，建议升级清洗脚本）")
+        warns.append(f"未检测到 {HK_AUTO_GROUP_NAME} 组（Google AI 四级容灾缺失，建议升级清洗脚本）")
     elif VPS_NODE_NAME in hk_now:
         errors.append(
-            f"{HK_AUTO_GROUP_NAME} 已落到「{hk_now}」（美区+香港住宅梯队全灭，"
-            "Google AI 暴露机房 IP，须立即排查节点或催 biubiu 换端口）"
+            f"{HK_AUTO_GROUP_NAME} 已落到「{hk_now}」（美区+香港+CNIX 梯队全灭，"
+            "Google AI 暴露 VPS 机房 IP，须立即排查节点或催 biubiu 换端口）"
+        )
+    elif CNIX_NODE_RE.search(hk_now):
+        warns.append(
+            f"{HK_AUTO_GROUP_NAME} 暂走「{hk_now}」CNIX 机房 IP（biubiu 美区+香港住宅全灭；"
+            "属预期降级，共享出口 IP 勿长期固定）"
         )
     elif _US_NODE_RE.search(hk_now):
         pass  # 美区住宅在线，最优状态

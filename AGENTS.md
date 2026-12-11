@@ -17,7 +17,7 @@
 1. **绝不做云端 OAuth 轮询与反代**：严禁后台自动刷新额度、提取 `refresh_token`、无重启热切号（`dual_switch_no_restart`）、定时/启动自动唤醒（`startup_wakeup`）、向官方客户端注入插件（`quota_capsule`）或搭建第三方反代网关。
 2. **绝不在 Cockpit Tools 切号或常驻**：切号 100% 只走 AGY Switch；Cockpit 全部 `*_auto_refresh_minutes` 必须为 `-1`，仅需查额度时手动刷完即 `Cmd + Q` 退出。
 3. **禁止破坏隔离与高频空切**：每个隔离实例独享 `brain` 日志、`installation_id` 与 `sidecar` UUID，绝不软链 `projects/` 或 `brain/`；禁止 10 分钟内连续空切多号，禁止跨 macOS↔Windows 强搬加密 Cookie。
-4. **网络与浏览器硬门禁（2026-12-12 三级容灾版）**：Clash 仅用清洗订阅 + 拦截 QUIC (`UDP 443 REJECT`)，避开脏 IP 与加拿大 OVH 假美区节点。出口容灾规则：**ChatGPT/Codex 走「美区住宅→VPS」两级**（OpenAI 不支持香港，禁给港节点）；**Gemini/Antigravity 走「美区住宅→香港家宽→VPS」三级**（♻️ 美港自动组）。**美国住宅是唯一主锚点**——Google 按近一年常用登录地自动调整账号关联地区，香港只许做容灾兜底梯队，严禁长期固定香港出口（防关联漂移殃及 ChatGPT 与支付资料）；「美港自动」落到 VPS 视为 error 级告警。Mac/Windows 全浏览器锁死 `DnsOverHttpsMode = off` 与 `QuicAllowed = 0`。
+4. **网络与浏览器硬门禁（2026-12-12 四级容灾版）**：Clash 仅用清洗订阅 + 拦截 QUIC (`UDP 443 REJECT`)，避开脏 IP 与加拿大 OVH 假美区节点。出口容灾规则（两组均为 url-test，timeout 2s，按延迟选活节点，禁止用 fallback——biubiu 僵尸节点间歇过测速会致出口横跳）：**ChatGPT/Codex 走「美区住宅→CNIX美国Gemini×8」**（♻️ 美区自动组；**VPS 彻底剔除**——实测 OpenAI 边缘对 HostPapa 机房 IP 稳定重置 TLS，OpenAI 不支持香港，禁给港节点）；**Gemini/Antigravity 走「美区住宅→香港家宽→CNIX美国→VPS」四级**（♻️ 美港自动组；Google 系对 VPS 无敌意，VPS 可作最后梯队）。CNIX 第四梯队 = 5 个机场「IPv6双栈 Gemini」标注 + 3 个低抖动备用（22 个美区节点 8 轮实测 21 个稳定，`us01.accuhearts.com` 全灭淘汰）。**美国住宅是唯一主锚点**——Google 按近一年常用登录地自动调整账号关联地区，香港只许做容灾兜底梯队，严禁长期固定香港出口（防关联漂移殃及 ChatGPT 与支付资料）；CNIX 出口是共享机房 IP，只许做梯队不许做主力；「美港自动」「美区自动」落到梯队末尾视为 error 级告警。Mac/Windows 全浏览器锁死 `DnsOverHttpsMode = off` 与 `QuicAllowed = 0`。
 
 ## 已踩关键工程坑（改动前必看）
 

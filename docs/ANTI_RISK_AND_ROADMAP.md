@@ -179,3 +179,42 @@ curl -sS -m 8 -x http://127.0.0.1:7897 https://ipinfo.io/json
 - **落地实现**：清洗订阅脚本 `sG3asWH5EQOT.js`（港节点从订阅动态提取，参数随刷新自动更新）；实测三服务（ChatGPT/Gemini/Antigravity）在美区全灭窗口期零中断。
 
 **遗留根治项**：2096 单端口抗干扰差，唯一根治是 biubiu 官方为美区更换端口（已建议联系客服）；若香港接管时长占比持续上升，应增加第二条美国住宅线路。
+
+## 12. 2026-12-12 四级容灾升级：CNIX 梯队 + OpenAI 对 VPS 的敌意实测（当前生效基线）
+
+### 12.1 当日实测结论
+
+| 项 | 结论 | 证据 |
+|---|---|---|
+| biubiu 美区(2096) | 僵尸化：TLS 握手拖到 6s、间歇 RST，测速时活时死 | mihomo 全组测速 6000ms 边缘值 ↔ 真实流量 SSL_ERROR_SYSCALL |
+| OpenAI 对 VPS 机房 IP | **稳定重置 TLS**（非间歇），ChatGPT 链彻底禁配 VPS | 经 VPS chatgpt.com 8/8 全灭（200 一次为旧连接残留）；Google 系同 IP 全 200 |
+| CNIX 出口跑 ChatGPT | 完全可用 | sing-box 直测 5/5 + mihomo 强制单节点 12/12 全 200 |
+| CNIX 美区节点稳定性 | 22 个 anytls 节点 8 轮实测 21 个 ≥7/8 通过 | `us01.accuhearts.com`（名「美国」）0/8 全灭淘汰；优选 = 5 个「IPv6双栈 Gemini」标注 + 3 个低抖动备用（E06/E20/E12） |
+
+### 12.2 容灾链路（升级后，写入 AGENTS.md 硬红线 #4）
+
+| 通道 | 容灾链路 | 分组 | 说明 |
+|---|---|---|---|
+| ChatGPT / Codex | 美区住宅 → CNIX美国×8 | ♻️ 美区自动 (url-test) | **VPS 彻底剔除**（OpenAI 敌意）；OpenAI 不支持香港，禁配港节点 |
+| Gemini / Antigravity | 美区住宅 → 香港家宽 → CNIX美国×8 → VPS | ♻️ 美港自动 (url-test) | Google 系对 VPS 无敌意，VPS 保留为最后梯队 |
+| 下载/大流量 | VPS + CNIX | 📦 组 (fallback) | 永不占 biubiu 30GB 共享额度 |
+
+### 12.3 自动组语义铁律：url-test，禁用 fallback
+
+- **fallback 只认「第一个测速通过」的节点**：biubiu 僵尸节点间歇通过测速 → 出口在 僵尸/CNIX/VPS 间横跳 → ChatGPT TLS 握手被重置。
+- **url-test 选「延迟最低的活节点」**：僵尸 6s 竞争不过 CNIX 190ms；biubiu 真恢复(~40ms)自动抢回；配合 `timeout: 2000`（半死节点判死）与 `tolerance: 80`（防贴线抖动）。
+- 重新激活订阅后 url-test 有约 1 个检测周期的收敛期，期间须清空旧连接（`DELETE /connections`）再验收。
+
+### 12.4 规则面增补
+
+- 国内直连补齐 `weibo.com / weibo.cn / sinaimg.cn`（此前漏到兜底组）。
+- 运行时规则分布（274 条）：AI 分流 19 → 美港自动；国内直连 122（含 GeoIP CN）；下载组 101；MATCH → 下载组。
+
+### 12.5 告警分级（clash_ledger.audit_clash_dual_channel_health v2）
+
+| 落点 | 美区自动(ChatGPT) | 美港自动(Gemini) |
+|---|---|---|
+| 美区住宅 | ok（主锚点） | ok（主锚点） |
+| 香港家宽 | —（ChatGPT 禁港） | warn（预期降级，防漂移提示） |
+| CNIX 机房 IP | warn（预期降级） | warn（预期降级） |
+| VPS | **error**（链路配错，OpenAI 必拒） | **error**（住宅+CNIX 全灭） |

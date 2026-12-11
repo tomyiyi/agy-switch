@@ -171,6 +171,7 @@ class TestClashLedger(unittest.TestCase):
             return 200, {
                 "proxies": {
                     cl.AI_GROUP_NAME: {"now": "US 美国04 ATT"},
+                    cl.US_AUTO_GROUP_NAME: {"now": "US 美国04 ATT"},
                     cl.HK_AUTO_GROUP_NAME: {"now": "US 美国05 Frontier"},
                     cl.DL_GROUP_NAME: {"now": cl.VPS_NODE_NAME},
                 }
@@ -180,7 +181,7 @@ class TestClashLedger(unittest.TestCase):
         self.assertEqual(res_ok["status"], "ok")
 
     def test_audit_hk_auto_group_tiering(self) -> None:
-        """美港自动组三级容灾核查：美区 ok / 香港 warn / VPS error。"""
+        """美港自动组四级容灾核查：美区 ok / 香港 warn / CNIX warn / VPS error。"""
         def make_fetcher(hk_now: str):
             def fetcher(_sock: str, path: str) -> Tuple[int, Dict[str, Any]]:
                 if path == "/configs":
@@ -190,6 +191,7 @@ class TestClashLedger(unittest.TestCase):
                 return 200, {
                     "proxies": {
                         cl.AI_GROUP_NAME: {"now": "US 美国07 COX"},
+                        cl.US_AUTO_GROUP_NAME: {"now": "US 美国07 COX"},
                         cl.HK_AUTO_GROUP_NAME: {"now": hk_now},
                         cl.DL_GROUP_NAME: {"now": cl.VPS_NODE_NAME},
                     }
@@ -204,10 +206,43 @@ class TestClashLedger(unittest.TestCase):
         self.assertIn("香港容灾", r_hk["detail"])
         self.assertIn("漂移", r_hk["detail"])
 
+        r_cnix = cl.audit_clash_dual_channel_health(sock_path="mock", db_path=self.db_path, fetcher=make_fetcher("CNIX-美国E01-Gemini"))
+        self.assertEqual(r_cnix["status"], "warn")
+        self.assertIn("CNIX", r_cnix["detail"])
+
         # VPS 节点名含「美国」字样，必须判为 error 而非误判为美区在线
         r_vps = cl.audit_clash_dual_channel_health(sock_path="mock", db_path=self.db_path, fetcher=make_fetcher(cl.VPS_NODE_NAME))
         self.assertEqual(r_vps["status"], "error")
         self.assertIn("机房 IP", r_vps["detail"])
+
+    def test_audit_us_auto_group_tiering(self) -> None:
+        """美区自动组（ChatGPT 链）核查：美区 ok / CNIX warn / VPS error（OpenAI 敌意机房 IP）。"""
+        def make_fetcher(us_now: str):
+            def fetcher(_sock: str, path: str) -> Tuple[int, Dict[str, Any]]:
+                if path == "/configs":
+                    return 200, {"mode": "rule"}
+                if path == "/rules":
+                    return 200, {"rules": [{"payload": "AND,((NETWORK,UDP),(DST-PORT,443))", "proxy": "REJECT"}]}
+                return 200, {
+                    "proxies": {
+                        cl.AI_GROUP_NAME: {"now": cl.US_AUTO_GROUP_NAME},
+                        cl.US_AUTO_GROUP_NAME: {"now": us_now},
+                        cl.HK_AUTO_GROUP_NAME: {"now": "US 美国05 Frontier"},
+                        cl.DL_GROUP_NAME: {"now": cl.VPS_NODE_NAME},
+                    }
+                }
+            return fetcher
+
+        r_us = cl.audit_clash_dual_channel_health(sock_path="mock", db_path=self.db_path, fetcher=make_fetcher("US 美国05 Frontier"))
+        self.assertEqual(r_us["status"], "ok")
+
+        r_cnix = cl.audit_clash_dual_channel_health(sock_path="mock", db_path=self.db_path, fetcher=make_fetcher("CNIX-美国E06-备稳"))
+        self.assertEqual(r_cnix["status"], "warn")
+        self.assertIn("预期降级", r_cnix["detail"])
+
+        r_vps = cl.audit_clash_dual_channel_health(sock_path="mock", db_path=self.db_path, fetcher=make_fetcher(cl.VPS_NODE_NAME))
+        self.assertEqual(r_vps["status"], "error")
+        self.assertIn("禁配 VPS", r_vps["detail"])
 
     def test_add_domain_to_biubiu_offload_dedup_backup_and_auth_guard(self) -> None:
         fake_script = self.base / "sG3asWH5EQOT.js"
