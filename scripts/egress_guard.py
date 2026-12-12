@@ -530,6 +530,9 @@ def _datacenter_candidates(proxies: Dict[str, Any]) -> List[str]:
     且属于数据中心段，Google 侧的账号风险高于住宅——这一点在 audit 里单独提示。
     """
     grp = proxies.get(EGRESS_GROUP) or {}
+    # 只收 🚀 BiuBiu 组内成员。VPS 虽然在同一个出口 IP 上（实测都是
+    # 142.252.100.67 / AS46783），但它不属于这个组，PUT 会返回 400 切不过去，
+    # 放进候选池只会让每轮巡检多记一次失败。要用 VPS 得改规则指向，不是改组。
     return [n for n in (grp.get("all") or []) if n.startswith("CNIX") and n in proxies]
 
 
@@ -540,6 +543,10 @@ def _residential_candidates(proxies: Dict[str, Any]) -> List[str]:
     for name in grp.get("all") or []:
         low = name.lower()
         if any(tok.lower() in low for tok in HOSTILE_NODE_TOKENS):
+            continue
+        # CNIX / VPS 是机房族，已由 _datacenter_candidates 单独收录，
+        # 这里必须排除，否则同一节点会被测两遍、统计口径也会重复计数
+        if name.startswith("CNIX") or name.startswith("VPS-"):
             continue
         if "美区自动" in name or "美港自动" in name or "下载" in name:
             continue
