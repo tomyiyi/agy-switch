@@ -434,3 +434,21 @@ CLI：
 
 ### 验证
 147 → 30，重载 204；`--leak` 通过；`--audit` 24/24 一致；`🔍 Google` 仍为 `美国 B09 IPv6双栈 Gemini`；`chatgpt.com` 200、`antigravity.google` 200、`accounts.google.com` 302。
+
+## v8.9.4 — 出口组动态识别 + 修三段 Google 域名漏网（2026-12-12）
+
+用户把订阅从 `cnix-原订阅`（`RaK16vDPZslH`）切回 `BiuBiu -清洗`（`RsMoUZfu5ZN4`，13:16:34），出口组名从 `🔍 Google` 变成 `🚀 BiuBiu`。硬编码的 `EGRESS_GROUP` 让 audit 把正确配置全判成错误、让 heal 往不存在的组注入规则。
+
+### 改动
+- 新增 `_refresh_egress_group()`：每次 audit / heal / 构建规则前用 `/proxies` 实测，按 `🔍 Google` → `🚀 BiuBiu` → `♻️ 美区自动` → `♻️ 美港自动` 优先级挑第一个存在的组。换订阅不再需要改代码。
+- `GOOGLE_SUFFIXES` 补 4 条实测漏网域名：
+  - `clients6.google.com`（`signaler-pa.clients6` / `alkalimakersuite-pa.clients6` 的实际后缀，原来只写了 `signaler-pa.googleapis.com`，差一层）
+  - `firestore.googleapis.com`（Orca Helper 实时数据库）
+  - `mtalk.google.com`（Google 云消息推送，多个浏览器 Helper 常驻）
+  - `firebasestorage.googleapis.com`
+
+### 为什么这 4 条必须补
+biubiu 订阅里 `📦 大流量下载(VPS+CNIX)` 组指 VPS（`107.150.27.20`），上面这些域名不在注入列表里就会掉进去，形成「同一个 Google 账号，主流量走 142.252.100.67、推送与实时库走 107.150.27.20」——两个 IP，是 Google 关联判定的直接诱因。
+
+### 验证
+`--audit` 28/28 规则一致、活跃出口单一 `🚀 BiuBiu → CNIX-美国E05-Gemini`；清连接后 23 条 AI 连接全部同源；`chatgpt.com` 200、`gemini.google.com` 302、`antigravity.google` 200、`aistudio.google.com` 302；出口 `142.252.100.67 / LAX / US`。

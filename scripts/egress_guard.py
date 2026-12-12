@@ -95,6 +95,12 @@ GOOGLE_SUFFIXES = [
     "oauth2.googleapis.com",
     "www.googleapis.com",
     "alkalimakersuite-pa.clients6.google.com",
+    # 2026-12-12 补：实测这三类会掉进兜底/大流量组，从 VPS 出口出去，
+    # 与主流量形成「同一 Google 账号两个 IP」，是关联判定的直接诱因。
+    "clients6.google.com",              # signaler-pa.clients6 / alkalimakersuite-pa.clients6
+    "firestore.googleapis.com",         # Orca Helper 实时数据库
+    "mtalk.google.com",                 # Google 云消息推送，多个浏览器 Helper 常驻
+    "firebasestorage.googleapis.com",
 ]
 
 GOOGLE_PROCESS_NAMES = [
@@ -146,16 +152,43 @@ CF_CHALLENGE_SUFFIXES = [
     "challenges.cloudflare.com",
 ]
 
-# Google 系落点：这个策略组只包含美国节点，实测 5 个「美国 Gemini」全部落
-# 38.114.92.67 / Los Angeles US / AS46783 EASY LINK LLC。
-# 注意：5 个节点名不同但共用同一台服务器同一出口 IP，没有真正的冗余，
-# 所以换节点不会改变 Google 看到的来源 IP。
+# Google 系落点：这个策略组只包含美国节点。
+# 注意：不同订阅的组名完全不同，这里只是默认值，实际以 _refresh_egress_group()
+# 在运行时探测到的组为准（见下方）。硬编码会让换订阅后 audit 全部误报。
 EGRESS_GROUP = "🔍 Google"
 
-# OpenAI 系落点：新订阅没有独立的 OpenAI 组，MATCH 兜底走 🐟 漏网之鱼，
-# 而那个组当前挂在日本节点上。让 OpenAI 与 Google 共用同一个美国出口组，
-# 保证 ChatGPT 不落日本。同一出口不影响 OpenAI 风控判定。
+# OpenAI 系落点：跟随 Google 同一个出口组，保证 ChatGPT 不落日本/香港。
 OPENAI_EGRESS = "🔍 Google"
+
+# 候选出口组，按优先级排列。换订阅后自动挑第一个存在的。
+_EGRESS_GROUP_CANDIDATES = [
+    "🔍 Google",        # cnix-原订阅
+    "🚀 BiuBiu",        # BiuBiu / BiuBiu -清洗
+    "♻️ 美区自动",       # BiuBiu fallback 组
+    "♻️ 美港自动",
+]
+
+
+def _refresh_egress_group() -> str:
+    """按当前实际加载的订阅确定 AI 出口组名。
+
+    换订阅是常事（本轮就从 cnix-原订阅 切到了 BiuBiu -清洗），组名从
+    🔍 Google 变成 🚀 BiuBiu，硬编码常量会让 audit 把正确配置判成错误、
+    让 heal 往不存在的组里注入规则（mihomo 直接 400）。
+    这里每次执行前用 /proxies 实测一遍，挑第一个存在的候选组。
+    """
+    global EGRESS_GROUP, OPENAI_EGRESS
+    try:
+        _, data = _api("GET", "/proxies", timeout=5)
+        ps = (data or {}).get("proxies") or {}
+    except Exception:
+        return EGRESS_GROUP
+    for name in _EGRESS_GROUP_CANDIDATES:
+        if name in ps:
+            EGRESS_GROUP = name
+            OPENAI_EGRESS = name
+            return name
+    return EGRESS_GROUP
 
 # 自建 VPS（Hysteria2，107.150.27.20，AS36352 HostPapa/ColoCrossing，洛杉矶）。
 # 实测 5 端点 × 3 轮：15/15、183–510ms，优于 CNIX 的 14/15、最高 1441ms。
@@ -236,6 +269,7 @@ def _rule_target_map(rules: List[Dict[str, Any]]) -> Dict[str, str]:
 
 
 def audit(verbose: bool = True) -> Dict[str, Any]:
+    _refresh_egress_group()
     """检查两件事：① 规则指向是否统一 ② 活跃连接的实际出口是否单一。"""
     problems: List[str] = []
     warnings: List[str] = []
@@ -416,6 +450,7 @@ def _set_sticky(name: str) -> None:
 
 
 def _build_prepend_rules() -> List[str]:
+    _refresh_egress_group()
     """顺序即优先级：静态资源直连 → Google 进程与域名 → OpenAI 进程与域名。
 
     cnix-原订阅 自带 DomainSuffix google.com/googleapis.com 分流，但漏了两类：
@@ -753,6 +788,7 @@ def detect_leak() -> List[str]:
 
 
 def heal(allow_switch: bool = False) -> Dict[str, Any]:
+    _refresh_egress_group()
     """审计 → 修规则 → 查泄漏 → 复检。
 
     allow_switch 默认 False：**自动流程永不更换出口节点**。
