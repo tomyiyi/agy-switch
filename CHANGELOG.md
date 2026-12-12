@@ -266,3 +266,20 @@ fallback 对**每条新连接独立**挑第一个健康节点，同一账号因�
 - VPS 跑 AI 流量不承担 biubiu 机房 IP 的连带风险
 - 下载走 VPS 不会挤占反重力的 CNIX 带宽（此前「抢同一台机器」的判断同样作废）
 - VPS 是当前池子里唯一「独立 IP + 独立带宽 + 不限额」的出口
+
+### 3. VPS 纳入 Google 出口组备选（不自动切换）
+
+新增 `VPS_NODE` 常量和 `_ensure_vps_in_egress_group()`，自愈时把
+`VPS-美国-LA-Hysteria2` 挂进 `🚀 BiuBiu` 组（19 → 20 个成员）。
+订阅生成时组里没有 VPS，导致 `PUT /proxies/🚀 BiuBiu` 选它会返回 400；现在可切。
+
+实测（节点级 5 端点 × 3 轮，走 `GET /proxies/{name}/delay`，不改规则）：
+
+| 节点 | 通过 | 延迟区间 |
+|---|---|---|
+| VPS-美国-LA-Hysteria2 | **15/15** | 183–510ms |
+| CNIX-美国E05-Gemini | 14/15 | 232–1441ms |
+
+VPS 出口 107.150.27.20（AS36352 HostPapa / ColoCrossing，洛杉矶），与 CNIX 的
+142.252.100.67（AS46783 EASY LINK）不同机不同 IP。切换等于换登录地，
+所以只保证「随时能切」，不替用户切。验证：切过去 204、实测 239ms、切回 204。

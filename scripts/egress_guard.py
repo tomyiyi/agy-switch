@@ -153,6 +153,12 @@ EGRESS_GROUP = "🚀 BiuBiu"
 # 用单节点而非 fallback：避免 fallback 为每条连接挑不同节点，ChatGPT 的长连接需要稳定会话
 OPENAI_EGRESS = "CNIX-美国E05-Gemini"
 
+# 自建 VPS（Hysteria2，107.150.27.20，AS36352 HostPapa/ColoCrossing，洛杉矶）。
+# 实测 5 端点 × 3 轮：15/15、183–510ms，优于 CNIX 的 14/15、最高 1441ms。
+# 它是池子里唯一「独立 IP + 独立带宽 + 不限额」的出口，但与 CNIX 不同机不同 IP，
+# 切换会让 Google/ChatGPT 看到新的登录地，所以只作为可选备选挂在组里，不擅自切换。
+VPS_NODE = "VPS-美国-LA-Hysteria2"
+
 # 节点质量探测用的判定端点。404 也算通 —— 它证明 TLS 握手 + HTTP 往返都成立。
 PROBE_TARGETS = [
     ("accounts.google.com", "https://accounts.google.com/"),
@@ -486,7 +492,31 @@ def _rebuild_prepend_in_runtime() -> int:
     block = [f"  {marker_start}"] + [f"- {r}" for r in _build_prepend_rules()] + [f"  {marker_end}"]
     out = lines[: idx + 1] + block + lines[idx + 1:]
     target.write_text("\n".join(out) + "\n", encoding="utf-8")
+    _ensure_vps_in_egress_group()
     return len(_build_prepend_rules())
+
+
+def _ensure_vps_in_egress_group() -> bool:
+    """把 VPS 挂进 Google 出口组，作为可选备选 —— 不改变当前选中项。
+
+    订阅生成的 🚀 BiuBiu 只有 19 个成员，VPS 不在其中，所以
+    PUT /proxies/🚀 BiuBiu 选 VPS 会返回 400（组内没有这个成员）。
+    实测 VPS 比 CNIX 更稳，但两者出口 IP 不同，切换等于换登录地，
+    因此这里只保证「随时能切」，不替用户切。
+    """
+    target = CLASH_DIR / "clash-verge.yaml"
+    raw = target.read_text(encoding="utf-8")
+    marker = f"- name: {EGRESS_GROUP}\n  type: select\n  proxies:\n"
+    i = raw.find(marker)
+    if i < 0:
+        return False
+    seg_start = i + len(marker)
+    seg_end = raw.find("\n- name:", seg_start)
+    seg = raw[seg_start: seg_end if seg_end > 0 else len(raw)]
+    if VPS_NODE in seg:
+        return False
+    target.write_text(raw[:seg_start] + f"  - {VPS_NODE}\n" + raw[seg_start:], encoding="utf-8")
+    return True
 
 
 def _inject_into_runtime() -> int:
