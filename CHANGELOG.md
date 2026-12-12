@@ -411,3 +411,26 @@ CLI：
 - `gstatic.com -> 🔍 Google` 移到第 3375 行，紧跟 `rules:`
 - `--leak` 通过：无 AI 流量走 DIRECT
 - 清连接后 11 条 AI 连接（含 gstatic / chatgpt.com / chat.openai.com / ws.chatgpt.com / signaler-pa.clients6.google.com）全部落 `美国 B09 IPv6双栈 Gemini`
+
+## v8.9.3 — 节点瘦身 147→30（2026-12-12）
+
+订阅 `cnix-原订阅` 给 147 个节点，实际只用得到其中一小撮。新增 `scripts/prune_nodes.py`（`bin/agys --cli-prune`），把节点表收敛到 30 个。
+
+### 为什么必须脚本化
+订阅每次刷新都会把节点表恢复成机场全量，GUI 里手删的会全部回来。所以清理必须可重复：**刷新订阅 → `--cli-prune`**。加 `--dry-run` 只看不删。
+
+### 保留规则
+- 五个 `美国 B0x IPv6双栈 Gemini`（AI 出口，硬钉）
+- `IPv6 日本 B01 移动宽带优化`（漏网之鱼 / GitHub 组当前链路）
+- 各组运行时 `now` 指向的节点（`GET /proxies` 实时读取，避免删掉当前选中项）
+- 每个地区前 2 个（B01/B02 类最优线路），保证换地区还有备选
+
+### 删除规则
+- 实测死节点：`国泰航空机上Wifi免认证` 9.4s、`美国东部` 000 不通、`1 官网 tcp.bet` 3.8s
+- 同地区第 3 个及以后
+
+### 关键坑
+删节点后**必须同步过滤每个 proxy-group 的 `proxies` 列表**，否则 mihomo 因引用不存在的成员直接返回 400。空组回退 `DIRECT`。脚本里已内置，失败自动回滚到备份。
+
+### 验证
+147 → 30，重载 204；`--leak` 通过；`--audit` 24/24 一致；`🔍 Google` 仍为 `美国 B09 IPv6双栈 Gemini`；`chatgpt.com` 200、`antigravity.google` 200、`accounts.google.com` 302。
