@@ -536,26 +536,14 @@ def _ensure_vps_in_egress_group() -> bool:
 
 
 def _inject_into_runtime() -> int:
-    """兼容入口：改为整段重建，避免旧规则残留。"""
+    """统一入口：整段重建注入区，永远插在 rules: 之后第一行。
+
+    历史上这里有两个同名定义，后面的「增量注入」把前面的「整段重建」覆盖了，
+    导致注入规则只能追加、不能前移：订阅的 GEOSITE/GEOLOCATION-CN 列表里
+    含 gstatic.com 一类 Google 域名，排在注入规则之前，于是 ssl.gstatic.com
+    被判定走 DIRECT，形成国内出口泄漏。只保留这一个实现，杜绝再次被覆盖。
+    """
     return _rebuild_prepend_in_runtime()
-
-
-def _inject_into_runtime() -> int:
-    """把规则写进 Clash Verge 生成的运行时配置文本，返回新增条数。"""
-    target = CLASH_DIR / "clash-verge.yaml"
-    if not target.exists():
-        raise RuntimeError(f"找不到运行时配置: {target}")
-    lines = target.read_text(encoding="utf-8").splitlines()
-    try:
-        idx = next(i for i, l in enumerate(lines) if re.match(r"^rules:\s*$", l))
-    except StopIteration:
-        raise RuntimeError("运行时配置里没有找到 rules: 段")
-    existing = {l[2:].strip() for l in lines[idx + 1:] if l.startswith("- ")}
-    insert = [f"- {r}" for r in _build_prepend_rules() if r not in existing]
-    if insert:
-        out = lines[: idx + 1] + insert + lines[idx + 1:]
-        target.write_text("\n".join(out) + "\n", encoding="utf-8")
-    return len(insert)
 
 
 def _probe_url(url: str, timeout: float) -> Tuple[str, float]:

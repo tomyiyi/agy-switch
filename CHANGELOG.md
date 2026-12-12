@@ -395,3 +395,19 @@ CLI：
 
 ### 验证
 `--leak` 通过、`--audit` 24/24 规则一致、`--cli-preflight` 四项通过（仅「封禁」因 0705 已封而过不了）、14 条 AI 连接全部同源美国 B09。
+
+## v8.9.2 — 修注入规则被重复定义覆盖导致的 gstatic 泄漏（2026-12-12）
+
+### 根因
+`scripts/egress_guard.py` 里 `_inject_into_runtime()` **定义了两次**。Python 后定义覆盖前定义，实际执行的是旧版「增量注入」：只把规则追加进 `rules:` 段、并靠 `existing` 跳过已存在的条目。首次注入时这笔规则落在 `rules:` 段第 3546 行，之后订阅刷新、`--heal` 反复运行都只判定「已存在」而不会前移。
+
+订阅的 GEOSITE / GEOLOCATION-CN 类规则里含 `gstatic.com`，位置在 3372 附近，**排在注入规则之前**，于是 `ssl.gstatic.com` / `www.gstatic.com` 被判定走 DIRECT —— 即 Google 域名的请求从中国大陆出口发出，属于明确的泄漏信号。
+
+### 改动
+- 删除重复的 `_inject_into_runtime()`，只保留唯一实现并委托给 `_rebuild_prepend_in_runtime()`（整段重建 + 插到 `rules:` 之后第一行）
+- 注入区带 `# >>> agy-egress-guard` / `# <<< agy-egress-guard` 标记，后续重建只替换标记块，不碰订阅规则
+
+### 验证
+- `gstatic.com -> 🔍 Google` 移到第 3375 行，紧跟 `rules:`
+- `--leak` 通过：无 AI 流量走 DIRECT
+- 清连接后 11 条 AI 连接（含 gstatic / chatgpt.com / chat.openai.com / ws.chatgpt.com / signaler-pa.clients6.google.com）全部落 `美国 B09 IPv6双栈 Gemini`
