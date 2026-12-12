@@ -152,7 +152,10 @@ PROBE_TARGETS = [
 PROBE_OK_CODES = {"200", "204", "301", "302", "303", "307", "401", "403", "404"}
 
 # 允许出现在出口链路里、但本身不参与 AI 身份判定的节点名特征
-HOSTILE_NODE_TOKENS = ("香港", "HK ", "HK-", "CNIX", "VPS", "Hysteria")
+# 绝对不能作为 AI 出口的节点特征：香港会让美区账号跨地区（Google 明确判可疑），
+# VPS 是下载专用且机房段更差。CNIX 不在此列——它是机房但确实是当前唯一能撑住
+# 反重力多路连接的通道，作为「降级可用」保留，由 audit 单独给风险提示。
+HOSTILE_NODE_TOKENS = ("香港", "HK ", "HK-", "VPS", "Hysteria")
 
 OFFICIAL_PAGES = {
     "antigravity_terms": "https://antigravity.google/terms",
@@ -269,7 +272,13 @@ def audit(verbose: bool = True) -> Dict[str, Any]:
         if grp.get("type") != "Selector":
             problems.append(f"{EGRESS_GROUP} 类型是 {grp.get('type')}，不是 Selector —— 无法手动固定")
         if any(tok.lower() in cur_node.lower() for tok in HOSTILE_NODE_TOKENS):
-            problems.append(f"{EGRESS_GROUP} 当前落在 {cur_node}，属于非住宅/机房或香港节点")
+            problems.append(f"{EGRESS_GROUP} 当前落在 {cur_node}，属于香港/VPS 节点，必须换掉")
+        elif "CNIX" in cur_node:
+            warnings.append(
+                f"{EGRESS_GROUP} 当前使用机房出口 {cur_node}（8 个 CNIX 共用 142.252.100.67，"
+                "AS46783 数据中心段）。可用性最好，但对 Google 账号的风险高于住宅——"
+                "住宅节点属于限额式，撑不住反重力的多路长连接，这是当前唯一能稳定跑的选择"
+            )
 
     # ③ 活跃连接层（真实证据，比规则更可信）
     # 分组各自判定：同一组内必须单一出口；两组之间允许不同（Google 走住宅、OpenAI 走机房）
@@ -508,6 +517,22 @@ def _probe_url(url: str, timeout: float) -> Tuple[str, float]:
         return "000", timeout
 
 
+def _datacenter_candidates(proxies: Dict[str, Any]) -> List[str]:
+    """CNIX 机房节点（AnyTLS）。
+
+    为什么会走到这里：biubiu 的美国住宅节点是「限额式」——
+    切过去第一轮能通，紧接着第二轮就全 000（固定 5 秒即拒），
+    说明每个住宅 IP 有很低的请求配额，撑不住反重力的多路长连接。
+    实测同一时刻：
+        美国08 CenturyLink  第1轮 302，第2/3轮 accounts/aicode/jetski/daily 全 000
+        CNIX-美国E05        3 轮 × 5 个端点全部 302/404/200
+    所以可用性上只有机房能给反重力用的通道。代价是 8 个 CNIX 共用一个出口 IP
+    且属于数据中心段，Google 侧的账号风险高于住宅——这一点在 audit 里单独提示。
+    """
+    grp = proxies.get(EGRESS_GROUP) or {}
+    return [n for n in (grp.get("all") or []) if n.startswith("CNIX") and n in proxies]
+
+
 def _residential_candidates(proxies: Dict[str, Any]) -> List[str]:
     """从出口组的成员里挑出「类住宅」节点，剔除香港 / 机房 / VPS。"""
     grp = proxies.get(EGRESS_GROUP) or {}
@@ -525,16 +550,19 @@ def _residential_candidates(proxies: Dict[str, Any]) -> List[str]:
 
 
 def probe_nodes(verbose: bool = True, timeout: float = 9.0) -> List[Dict[str, Any]]:
-    """逐个实测住宅节点的 Google 可达性，按可用性 + 延迟排序。
+    """逐个实测节点，按可用性 + 延迟排序。
 
-    这是「别靠猜」的落地：节点能不能用，只能用真实 TLS 往返来判，
-    不能靠名字、不能靠延迟排序（机房永远更快，但机房会被掐）。
+    候选池 = CNIX 机房 + 美国住宅。机房排在前面是基于实测：
+    住宅节点第一轮能通、第二轮起全 000（配额极低），机房能连续三轮全通。
+    这不是偏好机房，是住宅撑不住反重力的多路长连接。
     """
     proxies = _proxies()
-    cands = _residential_candidates(proxies)
+    dc = _datacenter_candidates(proxies)
+    res = _residential_candidates(proxies)
+    cands = dc + res
     if not cands:
         if verbose:
-            print("没有可探测的住宅节点")
+            print("没有可探测的节点")
         return []
 
     enc = urllib.parse.quote(EGRESS_GROUP, safe="")
@@ -542,7 +570,7 @@ def probe_nodes(verbose: bool = True, timeout: float = 9.0) -> List[Dict[str, An
     results: List[Dict[str, Any]] = []
 
     if verbose:
-        print(f"住宅节点质量巡检（{len(cands)} 个，每项超时 {timeout}s）")
+        print(f"节点质量巡检（{len(dc)} 机房 + {len(res)} 住宅，每项超时 {timeout}s）")
         print(f"  {'节点':<30} {'账号域':<20} {'aicode':<20} 得分")
 
     for name in cands:
@@ -552,24 +580,45 @@ def probe_nodes(verbose: bool = True, timeout: float = 9.0) -> List[Dict[str, An
         time.sleep(0.8)
         row: Dict[str, Any] = {"node": name, "score": 0, "probes": {}}
         for label, url in PROBE_TARGETS:
-            http_code, total = _probe_url(url, timeout)
-            ok = http_code in PROBE_OK_CODES
-            row["probes"][label] = {"code": http_code, "sec": round(total, 2), "ok": ok}
+            # 每个端点连打两次：住宅节点是「限额式」，第一次能通、第二次就 000。
+            # 只测一次会把这种节点误判成可用，装上去用几分钟就断——这是本轮排查
+            # 反复踩的坑（CenturyLink 第1轮 302、第2/3轮全 000）。
+            c1, t1 = _probe_url(url, timeout)
+            c2, t2 = _probe_url(url, timeout)
+            ok = c1 in PROBE_OK_CODES and c2 in PROBE_OK_CODES
+            row["probes"][label] = {
+                "code": f"{c1}/{c2}",
+                "sec": round(t1 + t2, 2),
+                "ok": ok,
+                "first_only": c1 in PROBE_OK_CODES and c2 not in PROBE_OK_CODES,
+            }
             if ok:
                 row["score"] += 1
         row["latency"] = round(
             sum(p["sec"] for p in row["probes"].values() if p["ok"]) / max(row["score"], 1), 2
         )
+        row["datacenter"] = name.startswith("CNIX")
         results.append(row)
         if verbose:
             def fmt(label: str) -> str:
                 p = row["probes"][label]
-                return f"{p['code']}/{p['sec']}s" + ("" if p["ok"] else " ✗")
+                if p["ok"]:
+                    return f"{p['code']}/{p['sec']}s"
+                if p["first_only"]:
+                    return f"{p['code']} 首通即断"
+                return f"{p['code']}/✗"
             print(f"  {name:<30} {fmt('accounts.google.com'):<20} {fmt('aicode.googleapis.com'):<20} {row['score']}/2")
 
-    # 排序：sticky 节点优先（粘住就不动），其次全通优先，最后延迟低
+    # 排序：住宅全通优先（账号风险最低）→ CNIX 全通 → 其余按得分与延迟
     sticky = _sticky()
-    results.sort(key=lambda r: (0 if r["node"] == sticky else 1, -r["score"], r["latency"]))
+    results.sort(
+        key=lambda r: (
+            0 if (r["score"] == len(PROBE_TARGETS) and not r["datacenter"]) else
+            1 if r["score"] == len(PROBE_TARGETS) else 2,
+            0 if r["node"] == sticky else 1,
+            r["latency"],
+        )
+    )
     best = ""
     for r in results:
         if r["score"] == len(PROBE_TARGETS):
@@ -587,9 +636,14 @@ def probe_nodes(verbose: bool = True, timeout: float = 9.0) -> List[Dict[str, An
 
     if verbose:
         avail = [r["node"] for r in results if r["score"] == len(PROBE_TARGETS)]
-        print(f"\n  全部可达: {len(avail)}/{len(results)}" + (f" → {avail[0]}" if avail else " → 无一可用"))
+        res_avail = [r["node"] for r in results if r["score"] == len(PROBE_TARGETS) and not r["datacenter"]]
+        broken = [r["node"] for r in results if any(p.get("first_only") for p in r["probes"].values())]
+        print(f"\n  连打两轮全通: {len(avail)}/{len(results)}" + (f" → {avail[0]}" if avail else " → 无一可用"))
+        print(f"  其中住宅: {len(res_avail)} 个")
+        if broken:
+            print(f"  首通即断（限额式，勿用）: {broken}")
         if not avail:
-            print("  ⚠ 没有任何住宅节点能双通 Google 账号域 + aicode，需要补充订阅节点")
+            print("  ⚠ 没有任何节点能连打两轮全通，需要补充订阅")
 
     _save_state({"probe_at": time.strftime("%Y-%m-%d %H:%M:%S"), "nodes": results})
     return results
