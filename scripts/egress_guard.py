@@ -724,8 +724,37 @@ def _node_family(name: str) -> str:
     return n.split()[0] if n else ""
 
 
-def heal() -> Dict[str, Any]:
-    """审计 → 修复 → 复检。返回最终审计结果。"""
+# AI 流量的域名特征。任何一条命中这些特征却走 DIRECT 的连接，
+# 都意味着请求从中国大陆出口发出去 —— Google 会看到 CN，这是账号风险最高的状态。
+LEAK_MARKERS = ("google", "googleapis", "gstatic", "googleusercontent", "openai", "chatgpt")
+
+
+def detect_leak() -> List[str]:
+    """列出当前走了 DIRECT 的 AI 相关连接。
+
+    2026-12-12 事故链：11:07:55 反重力启动，11:08:03 `fetchLicenses` 被判
+    `Detected location: CN`，12:37:16 账号被判 tos_violation。
+    也就是 Clash 内核重载/规则回落到订阅默认的那几秒里，AI 请求直连了出去。
+    这件事说明：规则守护不能停，一旦停掉，重启一次就等于主动暴露一次。
+    """
+    leaks: List[str] = []
+    for v in _connections():
+        md = v.get("metadata") or {}
+        host = str(md.get("host") or md.get("destinationIP") or "")
+        chains = v.get("chains") or []
+        if chains and str(chains[-1]).upper() == "DIRECT":
+            if any(m in host.lower() for m in LEAK_MARKERS):
+                leaks.append(host)
+    return sorted(set(leaks))
+
+
+def heal(allow_switch: bool = False) -> Dict[str, Any]:
+    """审计 → 修规则 → 查泄漏 → 复检。
+
+    allow_switch 默认 False：**自动流程永不更换出口节点**。
+    换节点会改变出口 IP，等于改变 Google 看到的登录地，只能人工决定。
+    默认关闭是 2026-12-12 封号事故后的硬性约束。
+    """
     before = audit(verbose=False)
     actions: List[str] = []
 
@@ -740,8 +769,22 @@ def heal() -> Dict[str, Any]:
     except Exception as e:
         actions.append(f"热重载失败: {e}")
 
-    # 出口节点健康度：先测当前节点，不通才动用整池巡检（常态不切，避免打断在用连接）
-    # 注意：不按节点名判「非法」。用户手动切到 VPS 是合法选择，不能被定时任务推翻。
+    # 泄漏检查：有 AI 流量走了 DIRECT 就等于从国内出口暴露给 Google。
+    # 这是比节点快慢严重一个等级的问题 —— 一旦被发现就是 tos_violation。
+    try:
+        time.sleep(1.0)
+        leaks = detect_leak()
+        if leaks:
+            actions.append(f"⚠ 检出 {len(leaks)} 条 AI 流量走 DIRECT（等于国内出口）: {leaks[:4]}")
+            dc, _ = _api("DELETE", "/connections", timeout=5.0)
+            actions.append(f"已清空连接强制重连 (HTTP {dc})")
+        else:
+            actions.append("泄漏检查: 无 AI 流量走 DIRECT")
+    except Exception as e:
+        actions.append(f"泄漏检查失败: {e}")
+
+    # 出口节点健康度：只做体检和告警，**不自动更换**。
+    # 换节点会改变出口 IP = 改变 Google 看到的登录地，只能人工决定。
     proxies = _proxies()
     cur = str((proxies.get(EGRESS_GROUP) or {}).get("now") or "")
     healthy = False
@@ -749,17 +792,17 @@ def heal() -> Dict[str, Any]:
         codes = [_probe_url(url, 9.0)[0] for _, url in PROBE_TARGETS]
         hits = [c for c in codes if c in PROBE_OK_CODES]
         # 抖动大：只要有一个判定端点通，就认为节点是活的。
-        # 判据不能设成「全通」，否则每 10 分钟都会误判成故障并去整池巡检，
+        # 判据不能设成「全通」，否则每轮都会误判成故障并去整池巡检，
         # 而巡检本身的高频请求会加重上游限流 —— 越修越坏。
         healthy = bool(hits)
         if healthy:
             actions.append(f"当前节点可用: {cur}（{len(hits)}/{len(codes)} 端点通过 {codes}）")
         else:
-            actions.append(f"当前节点完全不通: {cur} → 启动同族巡检")
+            actions.append(f"⚠ 当前节点不通: {cur}（仅告警，不自动更换）")
     else:
-        actions.append("当前节点为空 → 启动整池巡检")
+        actions.append("⚠ 当前节点为空（仅告警，不自动更换）")
 
-    if not healthy:
+    if not healthy and allow_switch:
         ranked = probe_nodes(verbose=False)
         fam = _node_family(cur)
         # 只在同族内挑：同族 = 同一个出口 IP，Google 看到的来源不变。
@@ -901,7 +944,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="AI 出口一致性守卫")
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--audit", action="store_true", help="只检查，不修改")
-    g.add_argument("--heal", action="store_true", help="自动修复并复检")
+    g.add_argument("--heal", action="store_true", help="修规则 + 查泄漏（默认不换节点）")
+    g.add_argument("--allow-switch", action="store_true", help="配合 --heal：允许在同族内更换节点（人工显式启用）")
+    g.add_argument("--leak", action="store_true", help="只检查是否有 AI 流量走 DIRECT（国内出口）")
     g.add_argument("--watch-official", action="store_true", help="巡检官方文档变化")
     g.add_argument("--probe", action="store_true", help="实测整池住宅节点的 Google 可达性并选出最优")
     args = ap.parse_args()
@@ -909,11 +954,20 @@ def main() -> int:
     if args.audit:
         r = audit(verbose=True)
         return 0 if r["ok"] else 1
+    if args.leak:
+        leaks = detect_leak()
+        if leaks:
+            print(f"⚠ 检出 {len(leaks)} 条 AI 流量走 DIRECT（= 国内出口，高风险）:")
+            for h in leaks[:20]:
+                print(f"    · {h}")
+            return 1
+        print("泄漏检查通过：无 AI 流量走 DIRECT")
+        return 0
     if args.probe:
         rows = probe_nodes(verbose=True)
         return 0 if any(r["score"] == len(PROBE_TARGETS) for r in rows) else 1
     if args.heal:
-        r = heal()
+        r = heal(allow_switch=bool(args.allow_switch))
         return 0 if r["after_ok"] else 1
     watch_official()
     return 0

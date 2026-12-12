@@ -315,3 +315,35 @@ VPS 出口 107.150.27.20（AS36352 HostPapa / ColoCrossing，洛杉矶），与 
 
 结论：自动化只允许做「无感知的等价替换」（同 IP 换入口），
 任何改变出口 IP 的动作都必须人工触发。
+
+## v8.8.4 — 自动流程彻底禁止换节点，新增 DIRECT 泄漏检查（2026-12-12）
+
+### 封号事故的完整因果链（已定位到具体账号与时刻）
+
+`6-tomyi0705` 实例的 `language_server.log`：
+
+```
+11:07:58  [auth-status] rpc=has_auth_token has_token=true
+11:08:03  [auth-status] rpc=get_auth_status valid=true
+11:08:03  AICode rejected: LOCATION_NOT_ELIGIBLE
+11:08:04  fetchLicenses 403 → "Detected location: CN" (error_number 1008)
+12:37:16  [auth-status] reason=tos_violation valid=false
+```
+
+即：启动后 8 秒，有 AI 请求从中国大陆出口发了出去（Clash 内核重载/规则回落
+到订阅默认的窗口期），Google 记下「这个账号在中国」；29 分钟后判定 ToS 违规。
+
+叠加因素：当天自愈两次把出口跨 IP 切换（→ US 美国05 Frontier、→ US 美国08
+CenturyLink），以及 3 个账号同时从同一个 IP 跑反重力。
+
+### 修改
+
+1. `heal(allow_switch=False)` 默认**永不更换出口节点**，只体检+告警。
+   要换必须显式 `--heal --allow-switch`，且仍限制在同族内。
+2. 新增 `detect_leak()` 与 `--leak` 命令：列出所有走 DIRECT 的 AI 连接。
+   heal 里自动调用，检出即清空连接池强制重连。
+3. launchd 恢复装载，只做「规则守护 + 泄漏检查」，不做任何 IP 变更。
+
+设计原则定稿：
+- **规则守护必须持续**（停了就会泄漏，泄漏一次等于自曝一次）
+- **出口 IP 绝不能自动变**（变了就是换登录地，只能人工决定）
