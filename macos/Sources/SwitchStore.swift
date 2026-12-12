@@ -35,6 +35,8 @@ final class SwitchStore: ObservableObject {
     @Published var toastKind: ToastKind = .info
     @Published var isBusy: Bool = false
     @Published var isRefreshing: Bool = false
+    /// true 表示当前 status 来自冷启动快照（仅供首屏占位，等真刷新覆盖）
+    @Published var snapshotOnly: Bool = false
     @Published var autoStartEnabled: Bool = false
     @Published var autoPasteEnabled: Bool = false
     @Published var zhUIEnabled: Bool = false
@@ -69,8 +71,27 @@ final class SwitchStore: ObservableObject {
     private var lastContextAlertTime: Date = .distantPast
     private var lastZhAppliedRunId: String = ""
 
+    /// 解释器选择（顺序即优先级）。
+    ///
+    /// 关键坑：macOS 的 `/usr/bin/python3` 只是 Xcode 的 shim，真正会 re-exec 到
+    /// `/Applications/Xcode.app/.../Python3.framework/.../Python.app/Contents/MacOS/Python` ——
+    /// 那是一个 **GUI .app 内可执行**。由 Finder 启动的 App 里 fork 它时，进程会挂成
+    /// `ps` 状态 `?`、CPU 0%、trace 只写一行 `enter` 就再也不动，30s 后被熔断杀掉，
+    /// UI 于是永远「账号池 0/0」。终端里跑同样命令却只要 2.5s，所以极难复现。
+    /// 因此优先选真正的 CLI 解释器（Xcode 官方 CLI 版 / Homebrew 版），最后才退回 shim。
     private var pythonPath: String {
-        FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") ? "/usr/bin/python3" : "/usr/bin/env"
+        let override = ProcessInfo.processInfo.environment["AGYS_PYTHON"]
+        let candidates = [
+            override ?? "",
+            "/Applications/Xcode.app/Contents/Developer/usr/bin/python3",
+            "/opt/homebrew/bin/python3",
+            "/usr/local/bin/python3",
+            "/usr/bin/python3"
+        ]
+        for c in candidates where !c.isEmpty {
+            if FileManager.default.isExecutableFile(atPath: c) { return c }
+        }
+        return "/usr/bin/python3"
     }
 
     private var scriptPath: String {
@@ -84,20 +105,38 @@ final class SwitchStore: ObservableObject {
     }
 
     init() {
+        // 冷启动先用上次成功快照把界面点亮（避免首屏「账号池 0 / 0」的假空状态），
+        // 再按优先级错峰跑真刷新——六个 Python 同时起会互相抢 IO，首个 status 往往 >30s。
+        loadStatusSnapshot()
         refresh()
-        refreshGemini(showFeedback: false)
-        probeNetwork(showFeedback: false)
-        refreshAnalytics(showFeedback: false)
-        refreshBrowserGuard(showFeedback: false)
-        refreshBrowserMatrix(showFeedback: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.refreshGemini(showFeedback: false)
+            self?.probeNetwork(showFeedback: false)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self] in
+            self?.refreshAnalytics(showFeedback: false)
+            self?.refreshBrowserGuard(showFeedback: false)
+            self?.refreshBrowserMatrix(showFeedback: false)
+        }
         pollTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             self.pollTickCount += 1
+            // 60s 周期只做轻量刷新：--cli-status（约 2.5s）+ Gemini 槽位。
             self.refresh(showFeedback: false)
             self.refreshGemini(showFeedback: false)
-            if self.pollTickCount % 3 == 0 {
-                self.refreshAnalytics(showFeedback: false)
-                self.refreshBrowserGuard(showFeedback: false)
+            // 重活（analytics / 防风控体检 / 浏览器矩阵）单次 15–30s，
+            // 放进 60s 周期会把串行 cliQueue 堵满、彼此抢 IO，导致 status 排队超时。
+            // 改为 10 分钟一轮，且三者再错开 6s 起跑。
+            if self.pollTickCount % 10 == 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                    self?.refreshAnalytics(showFeedback: false)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+                    self?.refreshBrowserGuard(showFeedback: false)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 18) { [weak self] in
+                    self?.refreshBrowserMatrix(showFeedback: false)
+                }
             }
         }
     }
@@ -274,9 +313,12 @@ final class SwitchStore: ObservableObject {
     }
 
     /// 带超时熔断与 stderr 诊断捕获的子进程调用，彻底防止 cliQueue 永久死锁
-    private func runCLISync(_ args: [String], timeoutSec: TimeInterval = 15.0) -> (data: Data?, exitCode: Int32) {
-        let proc = Process()
+    private func runCLISync(_ args: [String], timeoutSec: TimeInterval = 30.0) -> (data: Data?, exitCode: Int32) {
+        // 子进程输出一律落临时文件，不用 Pipe：
+        //   1) 输出常态 >32KB（--cli-status 约 30KB，--cli-analytics 到数万字节），Pipe 满即阻塞写端；
+        //   2) 读线程与 terminate 之间存在「子进程已死、读端还在 wait」的假超时。
         let py = pythonPath
+        let proc = Process()
         if py == "/usr/bin/env" {
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
             proc.arguments = ["python3", scriptPath] + args
@@ -284,20 +326,31 @@ final class SwitchStore: ObservableObject {
             proc.executableURL = URL(fileURLWithPath: py)
             proc.arguments = [scriptPath] + args
         }
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        proc.standardOutput = stdoutPipe
-        proc.standardError = stderrPipe
 
-        let outBox = LockedDataBuffer()
-        let errBox = LockedDataBuffer()
-        let ioGroup = DispatchGroup()
-        let exitSem = DispatchSemaphore(value: 0)
-
-        proc.terminationHandler = { _ in
-            exitSem.signal()
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agy_cli_\(UUID().uuidString).out")
+        FileManager.default.createFile(atPath: tmpURL.path, contents: nil)
+        guard let outHandle = try? FileHandle(forWritingTo: tmpURL) else {
+            appendCLIDiagnosticLog("temp file unavailable args=\(args.joined(separator: " "))")
+            return (nil, -1)
+        }
+        proc.standardOutput = outHandle
+        proc.standardError = outHandle
+        proc.standardInput = FileHandle.nullDevice
+        defer {
+            try? outHandle.close()
+            try? FileManager.default.removeItem(at: tmpURL)
         }
 
+        // 明确声明「这不是空闲时间」，压住 App Nap 把整个子进程树一起挂起
+        let activity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .idleSystemSleepDisabled],
+            reason: "agy-switch cli: \(args.first ?? "")"
+        )
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+
+        let exitSem = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in exitSem.signal() }
         do {
             try proc.run()
         } catch {
@@ -305,45 +358,23 @@ final class SwitchStore: ObservableObject {
             return (nil, -1)
         }
 
-        ioGroup.enter()
-        DispatchQueue.global(qos: .utility).async {
-            outBox.set(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
-            ioGroup.leave()
-        }
-
-        ioGroup.enter()
-        DispatchQueue.global(qos: .utility).async {
-            errBox.set(stderrPipe.fileHandleForReading.readDataToEndOfFile())
-            ioGroup.leave()
-        }
-
         let waitResult = exitSem.wait(timeout: .now() + max(2.0, timeoutSec))
         if waitResult == .timedOut {
-            if proc.isRunning {
-                proc.terminate()
-            }
+            if proc.isRunning { proc.terminate() }
             _ = exitSem.wait(timeout: .now() + 1.0)
-            let errTail = String(data: errBox.get().suffix(400), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let msg = "CLI timeout (\(Int(timeoutSec))s) args=\(args.joined(separator: " ")) stderr=\(errTail)"
+            if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+            let tail = (try? String(contentsOf: tmpURL, encoding: .utf8)) ?? ""
+            let msg = "CLI timeout (\(Int(timeoutSec))s) args=\(args.joined(separator: " ")) stderr=\(tail.suffix(400))"
             NSLog("[AGY Switch] %@", msg)
             appendCLIDiagnosticLog(msg)
             return (nil, -15)
         }
 
-        _ = ioGroup.wait(timeout: .now() + 2.0)
-        let data = outBox.get()
+        try? outHandle.synchronize()
+        try? outHandle.close()
+        let data = (try? Data(contentsOf: tmpURL)) ?? Data()
         let status = proc.terminationStatus
-        if status != 0 {
-            let errTail = String(data: errBox.get().suffix(400), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !errTail.isEmpty {
-                let msg = "CLI exit=\(status) args=\(args.joined(separator: " ")) stderr=\(errTail)"
-                NSLog("[AGY Switch] %@", msg)
-                appendCLIDiagnosticLog(msg)
-            }
-        }
-        return (data, status)
+        return (data.isEmpty ? nil : data, status)
     }
 
     /// 统一校验退出码与 JSON {"error": ...}，杜绝写操作静默吞错假报成功
@@ -441,11 +472,37 @@ final class SwitchStore: ObservableObject {
         }
     }
 
+    // MARK: - 冷启动快照（只用于首屏占位，永远是上次成功的数据，不参与任何决策）
+
+    private var statusSnapshotURL: URL {
+        let base = (NSHomeDirectory() as NSString).appendingPathComponent(".agy-switch")
+        return URL(fileURLWithPath: (base as NSString).appendingPathComponent("status_snapshot.json"))
+    }
+
+    private func saveStatusSnapshot(_ data: Data) {
+        let dir = statusSnapshotURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? data.write(to: statusSnapshotURL, options: .atomic)
+    }
+
+    private func loadStatusSnapshot() {
+        guard let data = try? Data(contentsOf: statusSnapshotURL),
+              let snap = try? JSONDecoder().decode(StatusPayload.self, from: data) else { return }
+        // 超过 30 分钟的快照只当占位，不弹任何基于它的提醒
+        let age = (try? FileManager.default.attributesOfItem(atPath: statusSnapshotURL.path)[.modificationDate] as? Date) ?? nil
+        let stale = age.map { Date().timeIntervalSince($0) > 1800 } ?? true
+        self.status = snap
+        self.snapshotOnly = stale
+    }
+
     func refresh(showFeedback: Bool = false) {
         DispatchQueue.main.async { self.isRefreshing = true }
         cliQueue.async { [weak self] in
             guard let self = self else { return }
-            let res = self.runCLISync(["--cli-status"], timeoutSec: 15.0)
+            let t0 = Date()
+            let res = self.runCLISync(["--cli-status"], timeoutSec: 30.0)
+            let cost = Date().timeIntervalSince(t0)
+            NSLog("[AGY Switch] --cli-status finished exit=%d in %.2fs", res.exitCode, cost)
             guard res.exitCode == 0, let data = res.data else {
                 DispatchQueue.main.async {
                     self.isRefreshing = false
@@ -471,8 +528,12 @@ final class SwitchStore: ObservableObject {
             fmt.dateFormat = "HH:mm:ss"
             let nowStr = fmt.string(from: Date())
             DispatchQueue.main.async {
+                NSLog("[AGY Switch] status decoded accounts=%d sessions=%d running=%@ cost=%.2fs",
+                      decoded.accounts.count, decoded.sessions.count, decoded.running_id, cost)
                 self.lastDecodeError = ""
                 self.status = decoded
+                self.snapshotOnly = false
+                self.saveStatusSnapshot(data)
                 if let ap = decoded.auto_paste {
                     self.autoPasteEnabled = ap
                 }

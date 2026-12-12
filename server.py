@@ -35,7 +35,7 @@ import browser_guard
 import clash_ledger
 import fleet_telemetry
 
-APP_VERSION = "8.6.0"
+APP_VERSION = "8.7.1"
 DIRTY_EXIT_IPS = {
     "38.114.92.97",    # CNIX 16 个普通美区节点共用风控脏 IP
     "142.252.100.67",  # CNIX 2.4TB 21 个美区节点共用 EGIHosting 机房 IP（高延迟丢包）
@@ -95,16 +95,65 @@ def validate_isolated_acc_id(acc_id: str) -> str:
     return cleaned
 
 
+_CLI_T0 = time.time()
+_CLI_TRACE_FILE = STATE_DIR / "cli_trace.log"
+
+
+def _trace_stage(name: str, force: bool = False) -> None:
+    """CLI 分阶段耗时打点：只在总耗时 >4s 时落盘，平时零开销、零 I/O。
+
+    App 由 Finder 启动时环境与终端不同，--cli-status 会莫名变慢（超时后 UI 显示
+    『账号池 0』）。这份 trace 是排查「只在 App 里慢」的唯一可靠依据。
+    """
+    try:
+        dt = time.time() - _CLI_T0
+        if not force and dt < 4.0:
+            return
+        with open(_CLI_TRACE_FILE, "a", encoding="utf-8") as f:
+            f.write("%s pid=%d %6.2fs %s\n" % (
+                datetime.now().strftime("%H:%M:%S"), os.getpid(), dt, name))
+    except Exception:
+        pass
+
+
+
 @contextlib.contextmanager
-def state_lock(shared: bool = False):
-    """跨进程文件锁（读操作用 LOCK_SH，写临界区用 LOCK_EX，严禁包裹耗时外部调用）"""
+def state_lock(shared: bool = False, timeout: float = 2.0):
+    """跨进程文件锁（读操作用 LOCK_SH，写临界区用 LOCK_EX，严禁包裹耗时外部调用）。
+
+    关键约束：**绝不允许无限期阻塞**。
+    历史上出现过「某个 CLI / MCP 进程持有 LOCK_EX 后挂住」，导致后续所有
+    `--cli-status` 卡在 flock 上 30s 超时，UI 于是显示「账号池 0」——看起来像订阅废了。
+    现在：
+      - 读锁最多等 timeout 秒，等不到就**降级为无锁读**（state.json 是原子替换写，
+        读到的永远是完整快照，最多旧一点），保证状态刷新永不因锁死而失败；
+      - 写锁最多等 timeout 秒，等不到抛 TimeoutError，由调用方明确失败而不是静默挂起。
+    """
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
     with open(LOCK_FILE, "a+", encoding="utf-8") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        deadline = time.time() + max(0.1, timeout)
+        acquired = False
+        while True:
+            try:
+                fcntl.flock(lf.fileno(), mode | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except (BlockingIOError, OSError):
+                if time.time() >= deadline:
+                    break
+                time.sleep(0.05)
+        if not acquired and not shared:
+            raise TimeoutError("state.lock 被其他进程长期占用，写操作已放弃（避免挂死）")
+        # 未拿到读锁时也继续执行：宁可读到稍旧的完整快照，也不能让状态刷新失败
         try:
             yield
         finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+            if acquired:
+                try:
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
 
 
 def load_state() -> dict:
@@ -115,6 +164,7 @@ def load_state() -> dict:
         "gemini_notes": {},
         "gemini_native_emails": {},
         "gemini_native_cooldowns": {},
+
         "calibrations": {},
         "workspace": DEFAULT_WORKSPACE,
         "workspaces": [DEFAULT_WORKSPACE],
@@ -295,14 +345,32 @@ def natural_sort_key(name: str):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
 
 
-def detect_running_instance():
+# detect_running_instance 的结果缓存：`ps -eo pid,command` 在进程数多/负载高时要十几秒，
+# 而 --cli-status 每次刷新都会调它一次。缓存 10s 足够新鲜，又能把刷新从「超时」拉回「秒级」。
+_RUNNING_CACHE = {"ts": 0.0, "val": ("", 0)}
+_RUNNING_CACHE_TTL = 10.0
+
+
+def detect_running_instance(force: bool = False):
     """检测当前正在运行的 Antigravity 属于哪个实例，返回 (instance_id, pid)"""
+    now = time.time()
+    cached = _RUNNING_CACHE.get("val") or ("", 0)
+    if not force and (now - float(_RUNNING_CACHE.get("ts") or 0)) < _RUNNING_CACHE_TTL:
+        return cached
     try:
+        # 只取命令行里有 Antigravity 的进程，避免全表 ps 在重负载下卡十几秒；
+        # 同时给硬超时，绝不允许外部命令拖死整个状态刷新。
         out = subprocess.check_output(
-            ["ps", "-eo", "pid,command"], text=True, stderr=subprocess.DEVNULL
+            ["pgrep", "-fl", "Antigravity"], text=True, stderr=subprocess.DEVNULL, timeout=4.0
         )
+    except subprocess.TimeoutExpired:
+        _RUNNING_CACHE["ts"] = now
+        _RUNNING_CACHE["val"] = cached
+        return cached
     except Exception:
-        return "", 0
+        _RUNNING_CACHE["ts"] = now
+        _RUNNING_CACHE["val"] = cached
+        return cached
     found_main = None
     for line in out.splitlines():
         if "--type=" in line:
@@ -328,7 +396,10 @@ def detect_running_instance():
                     except Exception:
                         pass
                 found_main = ("main", pid)
-    return found_main if found_main else ("", 0)
+    result = found_main if found_main else ("", 0)
+    _RUNNING_CACHE["ts"] = time.time()
+    _RUNNING_CACHE["val"] = result
+    return result
 
 
 def _parse_iso_ts(ts_str: str) -> float:
@@ -5823,32 +5894,74 @@ def _should_auto_cooldown(src_acc: Optional[dict], state: dict) -> bool:
     return int(src_acc.get("turns_5h") or 0) >= 20
 
 
-def inspect_workspace_git(workspace_path: str) -> dict:
-    """只读探测当前工作区或一级子目录的 Git 分支、脏文件数与 Worktree 数量。"""
+# 工作区 git 探测缓存：这块只是展示「当前工作区的分支/脏文件数」，
+# 但在 workspace 下挂着十几个大仓库时，`git status` 逐个跑要 20s+，
+# 直接把 --cli-status 拖到超时（UI 因此显示「账号池 0」）。改为「总时限 + 缓存」。
+_WORKSPACE_GIT_CACHE: Dict[str, tuple] = {}
+_WORKSPACE_GIT_BUDGET = 2.0
+
+
+class _GitProbeBudgetExceeded(Exception):
+    pass
+
+
+def inspect_workspace_git(workspace_path: str, budget_sec: float = _WORKSPACE_GIT_BUDGET) -> dict:
+    """只读探测当前工作区或一级子目录的 Git 分支、脏文件数与 Worktree 数量。
+
+    带总预算：超过 budget_sec 立即带着已探测到的部分返回，绝不阻塞状态刷新；
+    结果按 workspace 路径缓存（完整 120s / 不完整 15s）。
+    """
     ws = Path(workspace_path)
+    key = str(ws)
+    now = time.time()
+    hit = _WORKSPACE_GIT_CACHE.get(key)
+    if hit:
+        ts, ttl, payload = hit
+        if now - ts < ttl:
+            return payload
+
     if not ws.is_dir():
+        _WORKSPACE_GIT_CACHE[key] = (now, 120.0, {"is_repo": False, "repos": []})
         return {"is_repo": False, "repos": []}
 
+    deadline = now + max(0.2, budget_sec)
+    partial = {"flag": False}
+
+    def _left() -> float:
+        return deadline - time.time()
+
     def _probe_repo(repo_dir: Path) -> Optional[dict]:
+        if _left() <= 0:
+            partial["flag"] = True
+            return None
         try:
             br = subprocess.run(
                 ["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"],
-                capture_output=True, text=True, timeout=1.5, check=False,
+                capture_output=True, text=True, timeout=max(0.3, _left()), check=False,
             )
             if br.returncode != 0:
                 return None
             branch = br.stdout.strip() or "HEAD"
+            if _left() <= 0:
+                partial["flag"] = True
+                return {"name": repo_dir.name, "branch": branch, "dirty": 0, "worktrees": 1}
             st = subprocess.run(
                 ["git", "-C", str(repo_dir), "status", "--porcelain"],
-                capture_output=True, text=True, timeout=1.5, check=False,
+                capture_output=True, text=True, timeout=max(0.3, _left()), check=False,
             )
             dirty = len([l for l in st.stdout.splitlines() if l.strip()]) if st.returncode == 0 else 0
+            if _left() <= 0:
+                partial["flag"] = True
+                return {"name": repo_dir.name, "branch": branch, "dirty": dirty, "worktrees": 1}
             wt = subprocess.run(
                 ["git", "-C", str(repo_dir), "worktree", "list", "--porcelain"],
-                capture_output=True, text=True, timeout=1.5, check=False,
+                capture_output=True, text=True, timeout=max(0.3, _left()), check=False,
             )
             worktrees = sum(1 for l in wt.stdout.splitlines() if l.startswith("worktree ")) if wt.returncode == 0 else 1
             return {"name": repo_dir.name, "branch": branch, "dirty": dirty, "worktrees": max(1, worktrees)}
+        except subprocess.TimeoutExpired:
+            partial["flag"] = True
+            return None
         except Exception:
             return None
 
@@ -5862,6 +5975,9 @@ def inspect_workspace_git(workspace_path: str) -> dict:
     skip_dirs = {"archive", "node_modules"}
     try:
         for sub in sorted(ws.iterdir()):
+            if _left() <= 0:
+                partial["flag"] = True
+                break
             if (
                 sub.is_dir()
                 and not sub.name.startswith(".")
@@ -5875,7 +5991,11 @@ def inspect_workspace_git(workspace_path: str) -> dict:
                     break
     except Exception:
         pass
-    return {"is_repo": is_repo, "repos": repos}
+
+    payload = {"is_repo": is_repo, "repos": repos, "partial": bool(partial["flag"])}
+    ttl = 120.0 if not partial["flag"] else 15.0
+    _WORKSPACE_GIT_CACHE[key] = (time.time(), ttl, payload)
+    return payload
 
 
 def _read_state_snapshot() -> dict:
@@ -6318,10 +6438,13 @@ def main():
             return
 
         if args.cli_status:
+            _trace_stage("enter", force=True)
             state = _read_state_snapshot()
+            _trace_stage("state_snapshot")
             ws = state.get("workspace", DEFAULT_WORKSPACE)
             before_cd = set((state.get("cooldowns") or {}).keys())
             accounts, sessions, running_id, recommended_ids = list_accounts(state)
+            _trace_stage("list_accounts")
             cleared_cd = before_cd - set((state.get("cooldowns") or {}).keys())
             if cleared_cd:
                 with state_lock(shared=False):
@@ -6355,6 +6478,7 @@ def main():
             cached_net = read_cached_network_status(max_age_sec=300.0)
 
             # 接力决策计划（纯本地只读，零网络；异常时降级为 null，绝不阻断状态输出）
+            _trace_stage("before_relay")
             relay_plan = None
             try:
                 from relay_strategy import StrategyConfig as _RelayCfg

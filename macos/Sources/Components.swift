@@ -930,6 +930,21 @@ struct AccountListRow: View {
             .frame(minWidth: 135, alignment: .leading)
 
             VStack(alignment: .trailing, spacing: 2) {
+                if acc.logged_in,
+                   !(acc.cockpit_quota.map { !$0.isStale } ?? false),
+                   (acc.remain_5h_pct > 0 || acc.remain_7d_pct > 0) {
+                    // 列表视图的本地轮次估算徽章：不联网、不读 Token
+                    let est = min(acc.remain_5h_pct, acc.remain_7d_pct)
+                    let estColor: Color = est <= 15 ? Theme.statusErr : (est <= 35 ? Theme.statusWarn : Theme.statusOk)
+                    Text("估 \(est)%")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundColor(estColor)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 0.5)
+                        .background(Capsule().fill(estColor.opacity(0.12)))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .help("本地轮次估算：5h 窗口剩 \(acc.remain_5h_pct)%，周窗口剩 \(acc.remain_7d_pct)%（不联网、不碰 Token）")
+                }
                 Text(acc.logged_in ? "5h \(acc.turns_5h) 轮" : "—")
                     .font(DS.fontSub.monospacedDigit())
                     .foregroundColor(acc.turns_5h > 0 ? .primary : .secondary)
