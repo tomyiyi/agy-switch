@@ -347,3 +347,27 @@ CenturyLink），以及 3 个账号同时从同一个 IP 跑反重力。
 设计原则定稿：
 - **规则守护必须持续**（停了就会泄漏，泄漏一次等于自曝一次）
 - **出口 IP 绝不能自动变**（变了就是换登录地，只能人工决定）
+
+## v8.9.0 — 反重力启动前预检（2026-12-12）
+
+新增 `scripts/antigravity_preflight.py`，五项检查，任一不过就提示不要启动：
+
+| 检查 | 判据 | 为什么 |
+|---|---|---|
+| 泄漏 | 无 AI 认证域名走 DIRECT | 走 DIRECT = 从国内出口暴露，是 tos_violation 的直接证据 |
+| 多开 | 同时只跑 1 个实例 | 多账号同 IP 是「账号农场」特征，一封一片 |
+| 规则 | AI 规则完整且指向正确 | 订阅刷新/内核重载会冲掉规则，之后流量直连 |
+| 出口 | 所有 AI 连接同源同一节点 | 出口分散 = 同账号多地登录 |
+| 封禁 | 日志无 tos_violation | 已封的号不要再动，避免连带 |
+
+实现细节（都踩过坑）：
+- 出口统计必须把 `chains[-1]` 里的**策略组名解析成当前节点**，
+  否则 `🚀 BiuBiu` 和它自己选中的 `CNIX-美国E05-Gemini` 会被判成两个出口。
+- 只统计 `GOOGLE_SUFFIXES + OPENAI_SUFFIXES`（AI 认证域名），
+  排除 `mtalk.google.com` / `content-autofill` / `optimizationguide`
+  这些浏览器杂项，否则每次都是假警报，检查会被当噪音忽略。
+
+CLI：
+  agys --cli-preflight       启动前五项检查
+  agys --cli-account-status  只看账号封禁状态与实例列表
+  agys --cli-leak            只查 DIRECT 泄漏

@@ -32,6 +32,12 @@ case "${1:-}" in
     shift; exec /opt/homebrew/bin/python3 "$ROOT_DIR/scripts/egress_guard.py" --probe "$@" ;;
   --cli-official-watch)
     shift; exec /opt/homebrew/bin/python3 "$ROOT_DIR/scripts/egress_guard.py" --watch-official "$@" ;;
+  --cli-preflight)
+    shift; exec /opt/homebrew/bin/python3 "$ROOT_DIR/scripts/antigravity_preflight.py" "$@" ;;
+  --cli-account-status)
+    shift; exec /opt/homebrew/bin/python3 "$ROOT_DIR/scripts/antigravity_preflight.py" --status "$@" ;;
+  --cli-leak)
+    shift; exec /opt/homebrew/bin/python3 "$ROOT_DIR/scripts/egress_guard.py" --leak "$@" ;;
 esac
 
 exec /usr/bin/python3 "$ROOT_DIR/server.py" "$@"
