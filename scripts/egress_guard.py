@@ -288,6 +288,7 @@ def _save_state(payload: Dict[str, Any]) -> None:
 
 
 SWITCH_STAMP = STATE_DIR / "last_node_switch"
+STICKY_NODE = STATE_DIR / "sticky_node"
 
 
 def _last_switch_ts() -> float:
@@ -301,6 +302,23 @@ def _mark_switched() -> None:
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         SWITCH_STAMP.write_text(str(time.time()), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _sticky() -> str:
+    """上次实测双通的节点。粘住它，避免每次巡检随机选中不同节点造成 IP 漂移。"""
+    try:
+        return (STICKY_NODE.read_text(encoding="utf-8").strip())
+    except Exception:
+        return ""
+
+
+def _set_sticky(name: str) -> None:
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        if _sticky() != name:
+            STICKY_NODE.write_text(name, encoding="utf-8")
     except Exception:
         pass
 
@@ -413,9 +431,16 @@ def probe_nodes(verbose: bool = True, timeout: float = 9.0) -> List[Dict[str, An
                 return f"{p['code']}/{p['sec']}s" + ("" if p["ok"] else " ✗")
             print(f"  {name:<30} {fmt('accounts.google.com'):<20} {fmt('aicode.googleapis.com'):<20} {row['score']}/2")
 
-    # 全通优先，其次延迟低
-    results.sort(key=lambda r: (-r["score"], r["latency"]))
-    best = results[0]["node"] if results and results[0]["score"] == len(PROBE_TARGETS) else ""
+    # 排序：sticky 节点优先（粘住就不动），其次全通优先，最后延迟低
+    sticky = _sticky()
+    results.sort(key=lambda r: (0 if r["node"] == sticky else 1, -r["score"], r["latency"]))
+    best = ""
+    for r in results:
+        if r["score"] == len(PROBE_TARGETS):
+            best = r["node"]
+            break
+    if best:
+        _set_sticky(best)
 
     if original and (not best or best == original):
         _api("PUT", f"/proxies/{enc}", body={"name": original}, timeout=4.0)
@@ -456,21 +481,27 @@ def heal() -> Dict[str, Any]:
     hostile = any(tok.lower() in cur.lower() for tok in HOSTILE_NODE_TOKENS)
     healthy = False
     if cur and not hostile:
-        healthy = all(_probe_url(url, 9.0)[0] in PROBE_OK_CODES for _, url in PROBE_TARGETS)
+        codes = [_probe_url(url, 9.0)[0] for _, url in PROBE_TARGETS]
+        hits = [c for c in codes if c in PROBE_OK_CODES]
+        # 住宅 IP 抖动大：只要有一个判定端点通，就认为节点是活的。
+        # 判据不能设成「全通」，否则每 10 分钟都会误判成故障并去整池巡检，
+        # 而巡检本身的高频请求会加重上游限流 —— 越修越坏。
+        healthy = bool(hits)
         if healthy:
-            actions.append(f"当前节点可用: {cur}")
+            actions.append(f"当前节点可用: {cur}（{len(hits)}/{len(codes)} 端点通过 {codes}）")
         else:
-            actions.append(f"当前节点不可用: {cur} → 启动整池巡检")
+            actions.append(f"当前节点完全不通: {cur} → 启动整池巡检")
     else:
         actions.append(f"当前节点不合法: {cur or '(空)'} → 启动整池巡检")
 
     if not healthy:
-        # 冷却期：避免巡检来回横跳，把「可用性修复」变成「IP 频繁漂移」
+        # 当前节点完全不通时不受冷却约束——可用性优先于避免漂移。
+        # 冷却只用来防止「节点明明是好的还来回横跳」。
         last = _last_switch_ts()
         cooldown = 1800
-        if last and (time.time() - last) < cooldown:
+        if last and (time.time() - last) < cooldown and cur:
             left = int((cooldown - (time.time() - last)) / 60)
-            actions.append(f"处于换节点冷却期（剩 {left} 分钟），本轮不切换")
+            actions.append(f"节点不可用但处于冷却期（剩 {left} 分钟）—— 按可用性优先，仍切换")
         else:
             ranked = probe_nodes(verbose=False)
             best = next((r["node"] for r in ranked if r["score"] == len(PROBE_TARGETS)), "")
