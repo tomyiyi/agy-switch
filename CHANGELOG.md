@@ -182,3 +182,62 @@
 
 ## v1.0.0 ~ v1.6.0 (2026-11-22)
 - 初始开源版本：原生 SwiftUI 侧边栏架构、轮询安全退出防串号、6 项运行体检、账号池增删改备注、真实额度校准、LaunchAgent 开机自启与专属视网膜图标。
+
+## v8.8.0 — AI 出口一致性守卫（2026-12-12）
+
+### 背景：一个会话同时从三个地区出去
+
+`mihomo /connections` 抓到的真实链路（150 条活跃连接）：
+
+| 主机 | 实际出口 |
+|---|---|
+| `accounts.google.com` | 🇭🇰 HK 香港01 |
+| `www.googleapis.com` | 🇭🇰 HK 香港01 |
+| `aicode.googleapis.com` | CNIX 美国机房 |
+| `signaler-pa.googleapis.com` | VPS 美国 LA |
+
+根因：`♻️ 美港自动` 是 fallback 组，27 个成员横跨「美国10 + 香港8 + CNIX8 + VPS1」，
+fallback 对**每条新连接独立**挑第一个健康节点，同一账号因此被拆到三个地区。
+
+官方依据：
+- Antigravity Additional ToS §6：使用第三方软件/工具访问服务即构成违约，可作为暂停或终止账号的理由。
+- Google 账号帮助《调查帐号中的可疑活动》：发现可疑登录方式时会**停用该登录方式**，30 天内未确认即从账号删除。
+
+### 新增 scripts/egress_guard.py
+
+- `--audit` 读 `/rules` + `/connections`，判定 AI 域名是否单一出口（22 个域名 + 7 个进程名）
+- `--heal` 注入规则 → payload 热重载 → 节点健康判定 → 必要时整池巡检换节点 → 清连接池
+- `--probe` 逐个实测住宅节点，用真实 TLS 往返打分（不按名字、不按延迟排序——机房永远更快但会被掐）
+- `--watch-official` 抓 3 个官方页面算正文摘要哈希，变化即告警
+
+### 已知的 Clash Verge 持久化坑（重要）
+
+改 `profiles/<rules 覆写>.yaml` **不会生效**：App 不重读该文件，即使点「重新激活订阅」、
+甚至 Quit 重启 App，生成的 `clash-verge.yaml` 仍是旧内容。`Merge.yaml` 头部 2026-11-13
+的注释也记录了同一教训（`prepend-rules` 被丢弃）。唯一可靠通道：
+改 `clash-verge.yaml` 文本 → `PUT /configs?force=true` 带 payload 热重载。
+→ 因此持久化改由 launchd 定时自愈保证，而不是指望配置覆写。
+
+### 实测：10 个「美区」节点里只有 4 个真能连 Google
+
+| 节点 | accounts.google.com | aicode | 结论 |
+|---|---|---|---|
+| 美国01 CN2* | 000 | 000 | 死 |
+| 美国02 CN2（实为 AS906 DMIT 机房） | 000 | 404 | 半死 |
+| 美国03 RCN | 000 | 404 | 半死 |
+| 美国04 ATT | 000 | 404 | 半死 |
+| 美国05 Frontier（实为 AS5650 Verizon） | 302 | 404 | 可用 |
+| 美国06 WAVE | 000 | 404 | 半死 |
+| 美国07 COX | 302 / 3.1s | 404 / 2.2s | 可用（最快） |
+| 美国08 CenturyLink | 302 | 404 | 时通时不通 |
+| 美国09 Interwrx | 000 | 404 | 死 |
+| 美国10 Verizon | 302 | 404 | 可用 |
+
+同一节点两次测量结果可完全不同（COX 第一次 000、第二次 302）——住宅 IP 被 Google 限速的典型特征。
+这就是「昨天好好的今天全崩」的机器层解释，也是必须自动巡检的理由。
+
+### 换节点冷却
+
+`--heal` 换节点后写 `~/.agy-switch/last_node_switch`，30 分钟内不再换。
+没有冷却时，"可用性修复"会变成"IP 频繁漂移"，反而踩 Google 的风控条件。
+换节点同时 `DELETE /connections`，避免同一会话半走旧 IP、半走新 IP。

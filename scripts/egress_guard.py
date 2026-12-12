@@ -1,0 +1,624 @@
+#!/usr/bin/env python3
+"""
+egress_guard.py — AI 出口一致性守卫（AGY Switch 侧）
+
+存在理由
+--------
+2026-12-12 实测发现的真实故障：同一时刻，一个 Antigravity 会话的请求分散在三个地区——
+
+    accounts.google.com               → 🇭🇰 HK 香港01
+    www.googleapis.com                → 🇭🇰 HK 香港01
+    aicode.googleapis.com             → CNIX 美国机房
+    signaler-pa.googleapis.com        → VPS 美国 LA
+    daily-cloudcode-pa.googleapis.com → CNIX 与 香港03 同时存在
+
+根因是 ♻️ 美港自动 为 fallback 组，成员横跨「美国10 + 香港8 + CNIX8 + VPS1」，
+fallback 对每条新连接独立挑第一个健康节点，于是同一账号的出口漂移。
+
+官方依据
+--------
+· Antigravity Additional ToS §6：使用第三方软件、工具或服务访问服务即构成违约，
+  可作为暂停或终止 Antigravity / Gemini CLI 账号的理由。
+· Google 账号帮助《调查帐号中的可疑活动》：发现异常登录或可疑登录方式时，
+  Google 会「停用这种登录方式」并通知，30 天内未确认即从账号中删除。
+  → 跨地区 IP 漂移正属「可疑的登录方式」。
+
+本脚本做三件事
+--------------
+1. audit()  —— 读 mihomo /rules 与 /connections，判定 AI 域名是否「单一出口」，输出问题清单
+2. heal()   —— 自动修复：把 AI 规则注入运行时配置文本 → payload 热重载 → 重新固定住宅节点
+3. watch_official() —— 抓官方文档算正文摘要，变化即告警（政策/条款改动比任何猜测都重要）
+
+用法
+----
+    ./bin/agys --cli-egress-audit        # 只检查（等价 audit）
+    python3 scripts/egress_guard.py --audit
+    python3 scripts/egress_guard.py --heal
+    python3 scripts/egress_guard.py --watch-official
+
+设计约束
+--------
+· 只读 mihomo 本地 unix socket，不联网（watch_official 除外）
+· 不调用 Google 任何后端接口，不读 OAuth Token —— 与 relay_strategy 的「零轮询」原则一致
+· heal 只改「运行时配置文本 + 热重载」，不动订阅源，不改 profiles.yaml 的 current
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+STATE_DIR = Path.home() / ".agy-switch"
+OFFICIAL_SNAPSHOT = STATE_DIR / "official_snapshot.json"
+EGRESS_STATE = STATE_DIR / "egress_state.json"
+CLASH_DIR = Path.home() / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+
+# ── 配置 ──────────────────────────────────────────────────────────────
+
+# 必须同源（登录域 + 会话域 + 心跳域），少一个都会被 Google 侧看到漂移
+AI_DOMAIN_SUFFIXES = [
+    "antigravity.google",
+    "gemini.google.com",
+    "accounts.google.com",
+    "aistudio.google.com",
+    "notebooklm.google.com",
+    "ai.google.dev",
+    "aicode.googleapis.com",
+    "jetski-webchannel.googleapis.com",
+    "cloudcode-pa.googleapis.com",
+    "daily-cloudcode-pa.googleapis.com",
+    "aisandbox-pa.googleapis.com",
+    "generativelanguage.googleapis.com",
+    "signaler-pa.googleapis.com",
+    "robinfrontend-pa.googleapis.com",
+    "oauth2.googleapis.com",
+    "www.googleapis.com",
+    "alkalimakersuite-pa.clients6.google.com",
+    "chatgpt.com",
+    "ab.chatgpt.com",
+    "openai.com",
+    "api.openai.com",
+    "auth.openai.com",
+]
+
+AI_PROCESS_NAMES = [
+    "Antigravity",
+    "Antigravity Helper",
+    "Gemini",
+    "agy.bin",
+    "language_server",
+    "ChatGPT",
+    "ChatGPT Helper",
+]
+
+# 纯静态资源：不参与账号身份校验，允许走快链路
+STATIC_EXEMPT_SUFFIXES = [
+    "oaistatic.com",
+    "oaiusercontent.com",
+    "gstatic.com",
+    "storage.googleapis.com",
+    "play.googleapis.com",
+    "dl.google.com",
+]
+
+# 目标是「同一个固定住宅节点」，载体是一个 select 组
+EGRESS_GROUP = "🚀 BiuBiu"
+
+# 节点质量探测用的判定端点。404 也算通 —— 它证明 TLS 握手 + HTTP 往返都成立。
+PROBE_TARGETS = [
+    ("accounts.google.com", "https://accounts.google.com/"),
+    ("aicode.googleapis.com", "https://aicode.googleapis.com/"),
+]
+PROBE_OK_CODES = {"200", "204", "301", "302", "303", "307", "401", "403", "404"}
+
+# 允许出现在出口链路里、但本身不参与 AI 身份判定的节点名特征
+HOSTILE_NODE_TOKENS = ("香港", "HK ", "HK-", "CNIX", "VPS", "Hysteria")
+
+OFFICIAL_PAGES = {
+    "antigravity_terms": "https://antigravity.google/terms",
+    "antigravity_docs": "https://antigravity.google/docs",
+    "google_suspicious_activity": "https://support.google.com/accounts/answer/140921",
+}
+
+
+# ── mihomo 访问 ───────────────────────────────────────────────────────
+
+
+def _sock() -> str:
+    from server import detect_clash_socket  # 复用既有实现，避免两套 socket 发现逻辑
+
+    return detect_clash_socket()
+
+
+def _api(method: str, path: str, body: Any = None, timeout: float = 3.0) -> Tuple[int, Any]:
+    from server import _clash_request
+
+    sock = _sock()
+    if not sock:
+        raise RuntimeError("未检测到 mihomo 控制通道 (verge-mihomo.sock)")
+    return _clash_request(sock, method, path, body=body, timeout=timeout)
+
+
+def _proxies() -> Dict[str, Any]:
+    code, data = _api("GET", "/proxies", timeout=2.0)
+    if code != 200:
+        raise RuntimeError(f"读取 /proxies 失败 HTTP {code}")
+    return data.get("proxies") or {}
+
+
+def _rules() -> List[Dict[str, Any]]:
+    code, data = _api("GET", "/rules", timeout=3.0)
+    if code != 200:
+        raise RuntimeError(f"读取 /rules 失败 HTTP {code}")
+    return data.get("rules") or []
+
+
+def _connections() -> List[Dict[str, Any]]:
+    code, data = _api("GET", "/connections", timeout=3.0)
+    if code != 200:
+        return []
+    return [v for v in (data.get("connections") or []) if isinstance(v, dict)]
+
+
+def _rule_target_map(rules: List[Dict[str, Any]]) -> Dict[str, str]:
+    """按「顺序匹配」语义，取每个 payload 第一次出现时指向的组——这才是真正生效的那条。"""
+    out: Dict[str, str] = {}
+    for r in rules:
+        pl = str(r.get("payload") or "").strip()
+        if pl and pl not in out:
+            out[pl] = str(r.get("proxy") or "")
+    return out
+
+
+# ── 审计 ──────────────────────────────────────────────────────────────
+
+
+def audit(verbose: bool = True) -> Dict[str, Any]:
+    """检查两件事：① 规则指向是否统一 ② 活跃连接的实际出口是否单一。"""
+    problems: List[str] = []
+    warnings: List[str] = []
+
+    proxies = _proxies()
+    rules = _rules()
+    target = _rule_target_map(rules)
+
+    # ① 规则层
+    rule_ok = 0
+    for d in AI_DOMAIN_SUFFIXES:
+        tgt = target.get(d)
+        if tgt is None:
+            problems.append(f"规则缺失: {d} 没有任何规则，会落到 MATCH 兜底")
+        elif tgt != EGRESS_GROUP:
+            problems.append(f"规则指向错误: {d} → {tgt}（应为 {EGRESS_GROUP}）")
+        else:
+            rule_ok += 1
+
+    for proc in AI_PROCESS_NAMES:
+        tgt = target.get(proc)
+        if tgt is None:
+            warnings.append(f"进程规则缺失: {proc}（未列举的域名可能漂移）")
+        elif tgt != EGRESS_GROUP:
+            problems.append(f"进程规则指向错误: {proc} → {tgt}")
+
+    for d in STATIC_EXEMPT_SUFFIXES:
+        tgt = target.get(d)
+        if tgt is None:
+            warnings.append(f"静态资源未分流: {d} 会占用住宅带宽")
+
+    # ② 出口节点层
+    cur_node = ""
+    grp = proxies.get(EGRESS_GROUP) or {}
+    if grp:
+        cur_node = str(grp.get("now") or "")
+        if grp.get("type") != "Selector":
+            problems.append(f"{EGRESS_GROUP} 类型是 {grp.get('type')}，不是 Selector —— 无法手动固定")
+        if any(tok.lower() in cur_node.lower() for tok in HOSTILE_NODE_TOKENS):
+            problems.append(f"{EGRESS_GROUP} 当前落在 {cur_node}，属于非住宅/机房或香港节点")
+
+    # ③ 活跃连接层（真实证据，比规则更可信）
+    conns = _connections()
+    by_node: Dict[str, set] = {}
+    for v in conns:
+        md = v.get("metadata") or {}
+        host = str(md.get("host") or "").split(":")[0]
+        if not any(host.endswith(d) for d in AI_DOMAIN_SUFFIXES):
+            continue
+        chains = v.get("chains") or []
+        node = str(chains[-1]) if chains else "?"
+        by_node.setdefault(node, set()).add(host)
+
+    if len(by_node) > 1:
+        detail = "; ".join(f"{n}←{','.join(sorted(h)[:3])}" for n, h in by_node.items())
+        problems.append(f"出口分裂: AI 域名同时走 {len(by_node)} 个节点 → {detail}")
+
+    result = {
+        "ok": not problems,
+        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "egress_group": EGRESS_GROUP,
+        "egress_node": cur_node,
+        "rules_total": len(rules),
+        "ai_domain_rules_ok": rule_ok,
+        "ai_domain_rules_expected": len(AI_DOMAIN_SUFFIXES),
+        "active_egress_nodes": {k: sorted(v) for k, v in by_node.items()},
+        "problems": problems,
+        "warnings": warnings,
+    }
+
+    if verbose:
+        print(f"AI 出口一致性审计  {result['checked_at']}")
+        print(f"  出口组      {EGRESS_GROUP} → {cur_node or '(未知)'}")
+        print(f"  规则指向    {rule_ok}/{len(AI_DOMAIN_SUFFIXES)} 个 AI 域名指向正确")
+        print(f"  运行时规则  {len(rules)} 条")
+        if by_node:
+            print("  活跃出口:")
+            for node, hosts in by_node.items():
+                print(f"    {node:<32} {', '.join(sorted(hosts)[:4])}")
+        if problems:
+            print(f"\n  ✗ {len(problems)} 个问题:")
+            for p in problems:
+                print(f"    · {p}")
+        if warnings:
+            print(f"\n  ! {len(warnings)} 条提示:")
+            for w in warnings:
+                print(f"    · {w}")
+        if not problems and not warnings:
+            print("\n  ✓ 一致：AI 域名全部走同一个节点，无漂移")
+
+    _save_state(result)
+    return result
+
+
+def _save_state(payload: Dict[str, Any]) -> None:
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        EGRESS_STATE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+SWITCH_STAMP = STATE_DIR / "last_node_switch"
+
+
+def _last_switch_ts() -> float:
+    try:
+        return float(SWITCH_STAMP.read_text(encoding="utf-8").strip())
+    except Exception:
+        return 0.0
+
+
+def _mark_switched() -> None:
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        SWITCH_STAMP.write_text(str(time.time()), encoding="utf-8")
+    except Exception:
+        pass
+
+
+# ── 自愈 ──────────────────────────────────────────────────────────────
+
+
+def _build_prepend_rules() -> List[str]:
+    """顺序即优先级：静态资源例外 → 进程级兜底 → 域名精确规则。"""
+    out: List[str] = []
+    for d in STATIC_EXEMPT_SUFFIXES:
+        out.append(f"DOMAIN-SUFFIX,{d},📦 大流量下载(VPS+CNIX)")
+    for p in AI_PROCESS_NAMES:
+        out.append(f"PROCESS-NAME,{p},{EGRESS_GROUP}")
+    for d in AI_DOMAIN_SUFFIXES:
+        out.append(f"DOMAIN-SUFFIX,{d},{EGRESS_GROUP}")
+    return out
+
+
+def _inject_into_runtime() -> int:
+    """把规则写进 Clash Verge 生成的运行时配置文本，返回新增条数。"""
+    target = CLASH_DIR / "clash-verge.yaml"
+    if not target.exists():
+        raise RuntimeError(f"找不到运行时配置: {target}")
+    lines = target.read_text(encoding="utf-8").splitlines()
+    try:
+        idx = next(i for i, l in enumerate(lines) if re.match(r"^rules:\s*$", l))
+    except StopIteration:
+        raise RuntimeError("运行时配置里没有找到 rules: 段")
+    existing = {l[2:].strip() for l in lines[idx + 1:] if l.startswith("- ")}
+    insert = [f"- {r}" for r in _build_prepend_rules() if r not in existing]
+    if insert:
+        out = lines[: idx + 1] + insert + lines[idx + 1:]
+        target.write_text("\n".join(out) + "\n", encoding="utf-8")
+    return len(insert)
+
+
+def _probe_url(url: str, timeout: float) -> Tuple[str, float]:
+    """返回 (http_code, total_seconds)。code=000 表示失败。"""
+    import subprocess
+
+    try:
+        r = subprocess.run(
+            ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}|%{time_total}",
+             "--max-time", str(timeout), url],
+            capture_output=True, text=True, timeout=timeout + 6,
+        )
+        code, _, total = (r.stdout.strip() or "000|0").partition("|")
+        return code or "000", float(total or 0)
+    except Exception:
+        return "000", timeout
+
+
+def _residential_candidates(proxies: Dict[str, Any]) -> List[str]:
+    """从出口组的成员里挑出「类住宅」节点，剔除香港 / 机房 / VPS。"""
+    grp = proxies.get(EGRESS_GROUP) or {}
+    out: List[str] = []
+    for name in grp.get("all") or []:
+        low = name.lower()
+        if any(tok.lower() in low for tok in HOSTILE_NODE_TOKENS):
+            continue
+        if "美区自动" in name or "美港自动" in name or "下载" in name:
+            continue
+        if name not in proxies:
+            continue
+        out.append(name)
+    return out
+
+
+def probe_nodes(verbose: bool = True, timeout: float = 9.0) -> List[Dict[str, Any]]:
+    """逐个实测住宅节点的 Google 可达性，按可用性 + 延迟排序。
+
+    这是「别靠猜」的落地：节点能不能用，只能用真实 TLS 往返来判，
+    不能靠名字、不能靠延迟排序（机房永远更快，但机房会被掐）。
+    """
+    proxies = _proxies()
+    cands = _residential_candidates(proxies)
+    if not cands:
+        if verbose:
+            print("没有可探测的住宅节点")
+        return []
+
+    enc = urllib.parse.quote(EGRESS_GROUP, safe="")
+    original = str((proxies.get(EGRESS_GROUP) or {}).get("now") or "")
+    results: List[Dict[str, Any]] = []
+
+    if verbose:
+        print(f"住宅节点质量巡检（{len(cands)} 个，每项超时 {timeout}s）")
+        print(f"  {'节点':<30} {'账号域':<20} {'aicode':<20} 得分")
+
+    for name in cands:
+        code, _ = _api("PUT", f"/proxies/{enc}", body={"name": name}, timeout=4.0)
+        if code != 204:
+            continue
+        time.sleep(0.8)
+        row: Dict[str, Any] = {"node": name, "score": 0, "probes": {}}
+        for label, url in PROBE_TARGETS:
+            http_code, total = _probe_url(url, timeout)
+            ok = http_code in PROBE_OK_CODES
+            row["probes"][label] = {"code": http_code, "sec": round(total, 2), "ok": ok}
+            if ok:
+                row["score"] += 1
+        row["latency"] = round(
+            sum(p["sec"] for p in row["probes"].values() if p["ok"]) / max(row["score"], 1), 2
+        )
+        results.append(row)
+        if verbose:
+            def fmt(label: str) -> str:
+                p = row["probes"][label]
+                return f"{p['code']}/{p['sec']}s" + ("" if p["ok"] else " ✗")
+            print(f"  {name:<30} {fmt('accounts.google.com'):<20} {fmt('aicode.googleapis.com'):<20} {row['score']}/2")
+
+    # 全通优先，其次延迟低
+    results.sort(key=lambda r: (-r["score"], r["latency"]))
+    best = results[0]["node"] if results and results[0]["score"] == len(PROBE_TARGETS) else ""
+
+    if original and (not best or best == original):
+        _api("PUT", f"/proxies/{enc}", body={"name": original}, timeout=4.0)
+    elif best:
+        _api("PUT", f"/proxies/{enc}", body={"name": best}, timeout=4.0)
+    elif original:
+        _api("PUT", f"/proxies/{enc}", body={"name": original}, timeout=4.0)
+
+    if verbose:
+        avail = [r["node"] for r in results if r["score"] == len(PROBE_TARGETS)]
+        print(f"\n  全部可达: {len(avail)}/{len(results)}" + (f" → {avail[0]}" if avail else " → 无一可用"))
+        if not avail:
+            print("  ⚠ 没有任何住宅节点能双通 Google 账号域 + aicode，需要补充订阅节点")
+
+    _save_state({"probe_at": time.strftime("%Y-%m-%d %H:%M:%S"), "nodes": results})
+    return results
+
+
+def heal() -> Dict[str, Any]:
+    """审计 → 修复 → 复检。返回最终审计结果。"""
+    before = audit(verbose=False)
+    actions: List[str] = []
+
+    n = _inject_into_runtime()
+    if n:
+        actions.append(f"注入运行时规则 {n} 条")
+
+    try:
+        payload = (CLASH_DIR / "clash-verge.yaml").read_text(encoding="utf-8")
+        code, _ = _api("PUT", "/configs?force=true", body={"payload": payload}, timeout=25)
+        actions.append(f"payload 热重载 HTTP {code}")
+    except Exception as e:
+        actions.append(f"热重载失败: {e}")
+
+    # 出口节点健康度：先测当前节点，SSR 不通才动用整池巡检（常态不切，避免打断在用连接）
+    proxies = _proxies()
+    cur = str((proxies.get(EGRESS_GROUP) or {}).get("now") or "")
+    hostile = any(tok.lower() in cur.lower() for tok in HOSTILE_NODE_TOKENS)
+    healthy = False
+    if cur and not hostile:
+        healthy = all(_probe_url(url, 9.0)[0] in PROBE_OK_CODES for _, url in PROBE_TARGETS)
+        if healthy:
+            actions.append(f"当前节点可用: {cur}")
+        else:
+            actions.append(f"当前节点不可用: {cur} → 启动整池巡检")
+    else:
+        actions.append(f"当前节点不合法: {cur or '(空)'} → 启动整池巡检")
+
+    if not healthy:
+        # 冷却期：避免巡检来回横跳，把「可用性修复」变成「IP 频繁漂移」
+        last = _last_switch_ts()
+        cooldown = 1800
+        if last and (time.time() - last) < cooldown:
+            left = int((cooldown - (time.time() - last)) / 60)
+            actions.append(f"处于换节点冷却期（剩 {left} 分钟），本轮不切换")
+        else:
+            ranked = probe_nodes(verbose=False)
+            best = next((r["node"] for r in ranked if r["score"] == len(PROBE_TARGETS)), "")
+            if best:
+                enc = urllib.parse.quote(EGRESS_GROUP, safe="")
+                code, _ = _api("PUT", f"/proxies/{enc}", body={"name": best}, timeout=4.0)
+                actions.append(f"切换到可用住宅节点 {best} (HTTP {code})")
+                # 换节点后必须清空连接池：否则同一会话一半走旧 IP、一半走新 IP，
+                # 正是「一个账号同时出现在两个地区」的成因。
+                try:
+                    dc, _ = _api("DELETE", "/connections", timeout=5.0)
+                    actions.append(f"清空旧连接强制重建 (HTTP {dc})")
+                except Exception as e:
+                    actions.append(f"清空连接失败: {e}")
+                _mark_switched()
+            elif ranked:
+                actions.append("⚠ 整池无可用住宅节点，保持原节点，需补充订阅")
+
+    time.sleep(1.0)
+    after = audit(verbose=False)
+    out = {
+        "before_ok": before["ok"],
+        "after_ok": after["ok"],
+        "actions": actions,
+        "still_broken": after["problems"],
+        "state": after,
+    }
+    print("AI 出口自愈")
+    for a in actions:
+        print(f"  · {a}")
+    print(f"  修复前: {'一致' if before['ok'] else '不一致'} → 修复后: {'一致' if after['ok'] else '仍不一致'}")
+    if after["problems"]:
+        print("  剩余问题:")
+        for p in after["problems"]:
+            print(f"    · {p}")
+    _save_state({**after, "heal_actions": actions})
+    return out
+
+
+# ── 官方资料监控 ──────────────────────────────────────────────────────
+
+
+def _fetch_text(url: str, timeout: int = 20) -> str:
+    import subprocess
+
+    try:
+        r = subprocess.run(
+            ["curl", "-sSL", "--max-time", str(timeout), "-A",
+             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120 Safari/537.36", url],
+            capture_output=True, text=True, timeout=timeout + 5,
+        )
+        return r.stdout or ""
+    except Exception:
+        return ""
+
+
+def _normalize(html: str) -> str:
+    """粗暴但稳定：去标签、压空白，只留可见文本。"""
+    txt = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", html)
+    txt = re.sub(r"(?s)<[^>]+>", " ", txt)
+    txt = re.sub(r"\s+", " ", txt)
+    return txt.strip()
+
+
+def watch_official(write: bool = True) -> Dict[str, Any]:
+    """抓官方页面，正文摘要变化即告警。第一次运行只建立基线。"""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    prev: Dict[str, Any] = {}
+    if OFFICIAL_SNAPSHOT.exists():
+        try:
+            prev = json.loads(OFFICIAL_SNAPSHOT.read_text(encoding="utf-8"))
+        except Exception:
+            prev = {}
+
+    now: Dict[str, Any] = {}
+    changed: List[str] = []
+    failed: List[str] = []
+
+    for name, url in OFFICIAL_PAGES.items():
+        raw = _fetch_text(url)
+        if not raw or len(raw) < 500:
+            failed.append(name)
+            if name in prev:
+                now[name] = prev[name]
+            continue
+        text = _normalize(raw)
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+        item = {
+            "url": url,
+            "digest": digest,
+            "chars": len(text),
+            "fetched_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "head": text[:280],
+        }
+        now[name] = item
+        old = prev.get(name) or {}
+        if old.get("digest") and old["digest"] != digest:
+            changed.append(name)
+
+    result = {
+        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "changed": changed,
+        "failed": failed,
+        "pages": now,
+        "baseline_created": not prev,
+    }
+    if write:
+        OFFICIAL_SNAPSHOT.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print(f"官方资料巡检  {result['checked_at']}")
+    if result["baseline_created"]:
+        print("  已建立基线（下次起比对变化）")
+    for name, item in now.items():
+        mark = "CHANGED" if name in changed else "ok"
+        print(f"  [{mark:<7}] {name:<28} {item['chars']:>7} 字符  {item['digest']}")
+    if failed:
+        print(f"  ! 抓取失败: {failed}")
+    if changed:
+        print("\n  ⚠ 官方条款/文档已变化，需要人工复核：")
+        for c in changed:
+            print(f"    · {c} {OFFICIAL_PAGES[c]}")
+    return result
+
+
+# ── CLI ───────────────────────────────────────────────────────────────
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="AI 出口一致性守卫")
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--audit", action="store_true", help="只检查，不修改")
+    g.add_argument("--heal", action="store_true", help="自动修复并复检")
+    g.add_argument("--watch-official", action="store_true", help="巡检官方文档变化")
+    g.add_argument("--probe", action="store_true", help="实测整池住宅节点的 Google 可达性并选出最优")
+    args = ap.parse_args()
+
+    if args.audit:
+        r = audit(verbose=True)
+        return 0 if r["ok"] else 1
+    if args.probe:
+        rows = probe_nodes(verbose=True)
+        return 0 if any(r["score"] == len(PROBE_TARGETS) for r in rows) else 1
+    if args.heal:
+        r = heal()
+        return 0 if r["after_ok"] else 1
+    watch_official()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

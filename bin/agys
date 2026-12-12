@@ -1,5 +1,5 @@
 #!/bin/bash
-# agys — AGY Switch 的短名入口（零参数转换，直接转发给 server.py）
+# agys — AGY Switch 的短名入口
 #
 # 为什么不叫 agy-switch：
 #   anglee0323/Antigravity-Tools-Lite 的 CLI 命令名就叫 agy-switch
@@ -13,7 +13,25 @@
 #   agys --cli-relay-plan --relay-strategy consume-first --relay-pool gemini
 #   agys --cli-switch                 一键跨家庭组接力
 #   agys --cli-doctor                 本地环境体检
+#   agys --cli-egress-audit           AI 出口一致性审计（只读，不修改）
+#   agys --cli-egress-heal            出口自愈（注入规则 + 热重载 + 选可用住宅节点）
+#   agys --cli-egress-probe           实测整池住宅节点的 Google 可达性
+#   agys --cli-official-watch         巡检 Google / Antigravity 官方条款变化
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# 出口守卫走独立脚本：它只依赖 mihomo 本地 socket，不加载 server 的状态机，
+# 因此可以高频（launchd 每 10 分钟）运行而不会与 GUI 抢 state_lock。
+case "${1:-}" in
+  --cli-egress-audit)
+    shift; exec /opt/homebrew/bin/python3 "$ROOT_DIR/scripts/egress_guard.py" --audit "$@" ;;
+  --cli-egress-heal)
+    shift; exec /opt/homebrew/bin/python3 "$ROOT_DIR/scripts/egress_guard.py" --heal "$@" ;;
+  --cli-egress-probe)
+    shift; exec /opt/homebrew/bin/python3 "$ROOT_DIR/scripts/egress_guard.py" --probe "$@" ;;
+  --cli-official-watch)
+    shift; exec /opt/homebrew/bin/python3 "$ROOT_DIR/scripts/egress_guard.py" --watch-official "$@" ;;
+esac
+
 exec /usr/bin/python3 "$ROOT_DIR/server.py" "$@"
