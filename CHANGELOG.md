@@ -22,6 +22,23 @@
 本地估算口径：`(1 - 已用轮数 / 额度)`，5h 与 7d 双窗口取剩余更少者作为保守值；数据源为本地 `transcript.jsonl`，
 **不联网、不读 OAuth Token、不调用任何 Google 后端接口**。
 
+### 追加修复（同日，装机验证阶段）
+- **App 从 Finder 启动时「账号池 0 / 0」的真根因**：macOS 的 `/usr/bin/python3` 只是 Xcode shim，
+  会 re-exec 成 `Python3.framework/.../Python.app/Contents/MacOS/Python` —— 一个 **GUI .app 内可执行**。
+  由 Finder 启动的 App 里 fork 它时，进程挂成 `ps` 状态 `?`、CPU `0.0%`、trace 只写一行 `enter` 就静止，
+  30s 后被熔断杀掉，UI 于是永远显示 0 个账号；同一命令在终端里只要 2.5s，极难复现。
+  现按优先级挑选真正的 CLI 解释器：`AGYS_PYTHON` 环境变量 → Xcode CLI 版 → Homebrew → `/usr/local` → shim。
+- **`state_lock` 不再允许无限期阻塞**：读锁最多等 2s，等不到降级为无锁读（`state.json` 为原子替换写，
+  读到的永远是完整快照）；写锁等不到抛 `TimeoutError` 明确失败。任一进程持锁挂死不再拖死整个状态刷新。
+- **轮询节奏重排**：60s 周期只跑 `--cli-status`（实测 2.5–3.0s）+ Gemini 槽位；`--cli-analytics` /
+  `--cli-browser-guard` / `--cli-browser-matrix`（单次 15–30s）降为 10 分钟一轮并各自错开 6s，
+  不再把串行 `cliQueue` 堵满、导致 status 排队超时。
+- **`server.py` 的 `APP_VERSION` 仍停留在 8.6.0**（第六处版本锚点，未被守卫覆盖），已修正为 8.7.1。
+- 装机验证：`status_snapshot.json` 正常生成（28.9KB / 9 账号），`cli_trace.log` 只余 `enter` 一行（无慢阶段），
+  仪表盘显示「账号池 9 · 6 个 G4 · 8 可接力」、活跃账户 `9-busmusbrw` PID 89,877、21 项余量与冷却时间全部就位。
+- 单测 169 项全绿（`test_detect_running_instance_reads_home_env_for_isolated_app` 随实现由 `ps -eo`
+  改为 `pgrep -fl` 同步更新，并加 `force=True` 绕过缓存）。
+
 ## v8.7.0 (2026-12-12) — 接力策略引擎 + 无障碍/玻璃化
 
 > 对齐三家同赛道项目的策略层，但拒绝其主动刷配额的做法（需读 Token + 同 IP 并发，风控高危）。

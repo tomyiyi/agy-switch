@@ -793,15 +793,18 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertTrue(vps_res["clean_for_antigravity"])
 
     def test_detect_running_instance_reads_home_env_for_isolated_app(self):
-        def _fake_check_output(cmd, text=True, stderr=None):
-            if cmd[:2] == ["ps", "-eo"]:
-                return "32256 /Applications/Antigravity.app/Contents/MacOS/Antigravity /Users/tom/Desktop/workspace\n"
+        # 入口命令已从 `ps -eo` 换成 `pgrep -fl`（全表 ps 在重负载下会卡十几秒），
+        # 但「主实例要读 HOME 才能分辨隔离槽位」这一契约不变。
+        def _fake_check_output(cmd, text=True, stderr=None, timeout=None):
+            if cmd[:2] == ["pgrep", "-fl"]:
+                return "32256 /Applications/Antigravity.app/Contents/MacOS/Antigravity\n"
             if cmd[:3] == ["ps", "eww", "-p"]:
                 return "32256 ?? S 0:01 /Applications/Antigravity.app/Contents/MacOS/Antigravity HOME=/Users/tom/.antigravity_multi_instances/3-rewihbhsuh\n"
             return ""
 
+        server._RUNNING_CACHE.clear()
         with mock.patch("subprocess.check_output", side_effect=_fake_check_output):
-            inst_id, pid = server.detect_running_instance()
+            inst_id, pid = server.detect_running_instance(force=True)
             self.assertEqual(inst_id, "3-rewihbhsuh")
             self.assertEqual(pid, 32256)
 
