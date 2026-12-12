@@ -137,6 +137,15 @@ STATIC_EXEMPT_SUFFIXES = [
     "dl.google.com",
 ]
 
+# Cloudflare 人机验证（Turnstile / JS Challenge）。
+# 实测单次验证可产生 10MB 量级流量，是 AI 出口配额的隐形消耗源。
+# 它不携带账号身份，放同 IP 的独立连接池即可：出口 IP 与主流量一致
+# （Cloudflare 只看 IP 信誉，验证难度不变），但走 Hysteria2 而非 AnyTLS，
+# 不挤占反重力/ChatGPT 的长连接并发。
+CF_CHALLENGE_SUFFIXES = [
+    "challenges.cloudflare.com",
+]
+
 # Google 系落点：一个固定的美国住宅节点（select 组）
 EGRESS_GROUP = "🚀 BiuBiu"
 
@@ -404,6 +413,8 @@ def _build_prepend_rules() -> List[str]:
     """
     out: List[str] = []
     for d in STATIC_EXEMPT_SUFFIXES:
+        out.append(f"DOMAIN-SUFFIX,{d},📦 大流量下载(VPS+CNIX)")
+    for d in CF_CHALLENGE_SUFFIXES:
         out.append(f"DOMAIN-SUFFIX,{d},📦 大流量下载(VPS+CNIX)")
     for p in GOOGLE_PROCESS_NAMES:
         out.append(f"PROCESS-NAME,{p},{EGRESS_GROUP}")

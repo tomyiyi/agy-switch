@@ -241,3 +241,28 @@ fallback 对**每条新连接独立**挑第一个健康节点，同一账号因�
 `--heal` 换节点后写 `~/.agy-switch/last_node_switch`，30 分钟内不再换。
 没有冷却时，"可用性修复"会变成"IP 频繁漂移"，反而踩 Google 的风控条件。
 换节点同时 `DELETE /connections`，避免同一会话半走旧 IP、半走新 IP。
+
+## v8.8.1 — Cloudflare 验证分流 + VPS 出口 IP 更正（2026-12-12）
+
+### 1. Cloudflare 人机验证从 AI 出口剥离
+
+`challenges.cloudflare.com`（Turnstile / JS Challenge）原先跟主流量一起走 `🚀 BiuBiu`。
+实测单条连接可达 10MB 量级（本轮抓到 11.5M + 6.1M，占会话总流量 1/3），是 AI 出口配额的隐形消耗源。
+
+新增 `CF_CHALLENGE_SUFFIXES`，指向 `📦 大流量下载(VPS+CNIX)`（VPS，独立出口 107.150.27.20）。
+依据：Turnstile 是站点内嵌 iframe 验证，不校验与主请求的 IP 一致性，换出口不影响通过率。
+
+顺带清掉订阅自带的 2 条重复规则（289 → 287）。
+
+### 2. 重要更正：VPS 与 CNIX 并非同一 IP
+
+此前记录的「VPS-美国-LA-Hysteria2 与 8 个 CNIX 共用 142.252.100.67」**不成立**。
+
+实测：
+- `VPS-美国-LA-Hysteria2` → **107.150.27.20**（LAX，独立）
+- `CNIX-美国E01~E20` → 142.252.100.67（AS46783 EASY LINK LLC）
+
+两者是不同机器、不同 IP、不同带宽。含义：
+- VPS 跑 AI 流量不承担 biubiu 机房 IP 的连带风险
+- 下载走 VPS 不会挤占反重力的 CNIX 带宽（此前「抢同一台机器」的判断同样作废）
+- VPS 是当前池子里唯一「独立 IP + 独立带宽 + 不限额」的出口
