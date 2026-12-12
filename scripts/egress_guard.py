@@ -609,11 +609,13 @@ def probe_nodes(verbose: bool = True, timeout: float = 9.0) -> List[Dict[str, An
                 return f"{p['code']}/✗"
             print(f"  {name:<30} {fmt('accounts.google.com'):<20} {fmt('aicode.googleapis.com'):<20} {row['score']}/2")
 
-    # 排序：住宅全通优先（账号风险最低）→ CNIX 全通 → 其余按得分与延迟
+    # 排序：机房全通优先。不是偏好机房，是住宅兑现不了连续可用——
+    # 实测只有 CNIX 能做到「3 轮 × 5 端点全通」，住宅最好的一轮也只扛住两轮，
+    # 第三轮必挂。账号安全的前提是这个账号还能用，所以可用性排在第一。
     sticky = _sticky()
     results.sort(
         key=lambda r: (
-            0 if (r["score"] == len(PROBE_TARGETS) and not r["datacenter"]) else
+            0 if (r["score"] == len(PROBE_TARGETS) and r["datacenter"]) else
             1 if r["score"] == len(PROBE_TARGETS) else 2,
             0 if r["node"] == sticky else 1,
             r["latency"],
