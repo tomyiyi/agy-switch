@@ -55,6 +55,10 @@ def _running_instances() -> Dict[str, int]:
     for line in out.splitlines():
         if "antigravity_multi_instances" not in line or "grep" in line:
             continue
+        # 只算 Antigravity 本体。实例目录下还会跑 colab / claude-server-commander
+        # 等工具，它们的命令行里同样带这个路径，不排掉就会误报"多开"。
+        if "/Applications/Antigravity.app" not in line:
+            continue
         m = re.search(r"antigravity_multi_instances/([^/\s]+)", line)
         if m:
             counts[m.group(1)] = counts.get(m.group(1), 0) + 1

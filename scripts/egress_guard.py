@@ -146,12 +146,16 @@ CF_CHALLENGE_SUFFIXES = [
     "challenges.cloudflare.com",
 ]
 
-# Google 系落点：一个固定的美国住宅节点（select 组）
-EGRESS_GROUP = "🚀 BiuBiu"
+# Google 系落点：这个策略组只包含美国节点，实测 5 个「美国 Gemini」全部落
+# 38.114.92.67 / Los Angeles US / AS46783 EASY LINK LLC。
+# 注意：5 个节点名不同但共用同一台服务器同一出口 IP，没有真正的冗余，
+# 所以换节点不会改变 Google 看到的来源 IP。
+EGRESS_GROUP = "🔍 Google"
 
-# OpenAI 系落点：CNIX 机房快线（AnyTLS，延迟 1s 级，8 个共用一个出口 IP）
-# 用单节点而非 fallback：避免 fallback 为每条连接挑不同节点，ChatGPT 的长连接需要稳定会话
-OPENAI_EGRESS = "CNIX-美国E05-Gemini"
+# OpenAI 系落点：新订阅没有独立的 OpenAI 组，MATCH 兜底走 🐟 漏网之鱼，
+# 而那个组当前挂在日本节点上。让 OpenAI 与 Google 共用同一个美国出口组，
+# 保证 ChatGPT 不落日本。同一出口不影响 OpenAI 风控判定。
+OPENAI_EGRESS = "🔍 Google"
 
 # 自建 VPS（Hysteria2，107.150.27.20，AS36352 HostPapa/ColoCrossing，洛杉矶）。
 # 实测 5 端点 × 3 轮：15/15、183–510ms，优于 CNIX 的 14/15、最高 1441ms。
@@ -412,16 +416,26 @@ def _set_sticky(name: str) -> None:
 
 
 def _build_prepend_rules() -> List[str]:
-    """顺序即优先级：静态资源例外 → Google 进程与域名 → OpenAI 进程与域名。
+    """顺序即优先级：静态资源直连 → Google 进程与域名 → OpenAI 进程与域名。
 
-    OpenAI 必须排在 Google 之后但仍在订阅自带规则之前——订阅里原来的
-    chatgpt.com 规则指向 🚀 BiuBiu，会被这里覆盖掉。
+    cnix-原订阅 自带 DomainSuffix google.com/googleapis.com 分流，但漏了两类：
+    1. `.google` 顶级域（antigravity.google 就是它）—— 不加会掉进 🐟 漏网之鱼
+    2. OpenAI 全系 —— 订阅里没有专门的 OpenAI 组，MATCH 兜底是日本节点
+
+    静态资源（CDN、Cloudflare 挑战页）改走 DIRECT：不参与 AI 身份判定，
+    直连反而省出口配额、降延迟，也不会因为走机房节点拉低 IP 信誉。
     """
     out: List[str] = []
+    # 静态资源仍走 AI 出口而非 DIRECT：gstatic.com / storage.googleapis.com 这类
+    # 域名在中国大陆根本直连不通，走 DIRECT 只会让反重力拉不到资源、并留下
+    # 「Google 域名走国内 IP」的泄漏痕迹。它们不占账号配额，跟着主出口最稳。
     for d in STATIC_EXEMPT_SUFFIXES:
-        out.append(f"DOMAIN-SUFFIX,{d},📦 大流量下载(VPS+CNIX)")
+        out.append(f"DOMAIN-SUFFIX,{d},{EGRESS_GROUP}")
+    # Cloudflare 人机验证页例外：不带账号身份，直连可通，走代理只是白烧流量
     for d in CF_CHALLENGE_SUFFIXES:
-        out.append(f"DOMAIN-SUFFIX,{d},📦 大流量下载(VPS+CNIX)")
+        out.append(f"DOMAIN-SUFFIX,{d},DIRECT")
+    # .google 是 Google 自有的 gTLD，整段归 Google 出口
+    out.append(f"DOMAIN-SUFFIX,google,{EGRESS_GROUP}")
     for p in GOOGLE_PROCESS_NAMES:
         out.append(f"PROCESS-NAME,{p},{EGRESS_GROUP}")
     for d in GOOGLE_SUFFIXES:
@@ -492,7 +506,9 @@ def _rebuild_prepend_in_runtime() -> int:
     block = [f"  {marker_start}"] + [f"- {r}" for r in _build_prepend_rules()] + [f"  {marker_end}"]
     out = lines[: idx + 1] + block + lines[idx + 1:]
     target.write_text("\n".join(out) + "\n", encoding="utf-8")
-    _ensure_vps_in_egress_group()
+    # 新订阅（cnix-原订阅）的 🔍 Google 组只含订阅自带节点，没有 VPS 成员。
+    # 往组里塞 VPS 会让该组引用一个 proxies 里存在但组未授权的成员，属配置风险，
+    # 因此不再自动挂载；VPS 需要用时由用户手动在 GUI 里添加。
     return len(_build_prepend_rules())
 
 

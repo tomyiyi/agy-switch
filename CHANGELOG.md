@@ -371,3 +371,27 @@ CLI：
   agys --cli-preflight       启动前五项检查
   agys --cli-account-status  只看账号封禁状态与实例列表
   agys --cli-leak            只查 DIRECT 泄漏
+
+## v8.9.1 — 适配 cnix-原订阅（2026-12-12）
+
+订阅从 `BiuBiu -清洗` 换成 `cnix-原订阅`（profile `RaK16vDPZslH`）后，旧代码全线失效：`EGRESS_GROUP="🚀 BiuBiu"` 在新订阅里不存在，规则注入引用 `📦 大流量下载(VPS+CNIX)` / `CNIX-美国E05-Gemini` 全部非法，`PUT /configs?force=true` 直接 400。
+
+### 改动
+- `EGRESS_GROUP` → `🔍 Google`（新订阅唯一的 Google 分流组，成员只含美国节点）
+- `OPENAI_EGRESS` → `🔍 Google`（新订阅没有独立 OpenAI 组，MATCH 兜底 `🐟 漏网之鱼` 挂在日本节点上，ChatGPT 会走东京）
+- `_build_prepend_rules()` 重写：新增 `DOMAIN-SUFFIX,google,{EGRESS_GROUP}`，覆盖 `.google` 顶级域；静态资源改回 AI 出口（原改 DIRECT 导致 `ssl.gstatic.com` 被判泄漏，且这类域名国内根本直连不通）；仅 `challenges.cloudflare.com` 保留 DIRECT
+- 移除 `_ensure_vps_in_egress_group()` 调用：新 `🔍 Google` 组不含 VPS 成员，硬塞进去属配置风险
+
+### 顺带修掉的三个真实缺陷
+1. **热重载 400**：`clash-verge.yaml` 里残留 39 条引用旧 biubiu 组的规则（`🚀 BiuBiu` 22 条、`CNIX-美国E05-Gemini` 10 条、`📦 大流量下载(VPS+CNIX)` 7 条），mihomo 因目标不存在拒绝加载。已清理，规则 1143 → 1104，重载 204。
+2. **`antigravity.google` 走日本**：订阅只有 `DomainSuffix google.com`，`.google` 是独立 gTLD 不匹配，反重力主站掉进 `🐟 漏网之鱼` → `🔰 手动选择` → `IPv6 日本 B01`。注入 `.google` 规则后落美国 B09。
+3. **ChatGPT 全系走日本**：`chatgpt.com` / `openai.com` 无专门规则，同样落兜底日本。指向 `🔍 Google` 后全部走美国。
+
+### 新订阅体检结论（重要）
+5 个「美国 B0x IPv6双栈 Gemini」节点全部解析到 **同一台服务器 `38.114.92.67`**，出口也是它，**Los Angeles US，AS46783 EASY LINK LLC**。与旧 biubiu 的 `142.252.100.67` 属同一 ASN、同一上游机场。即：
+- 换节点不改变出口 IP，**没有真正的冗余**
+- 换订阅只是换了 IP 段和延迟（新：226–464ms，50/50 探测通过；旧：最高 1441ms，14/15）
+- `CNIX源·2.4TB(Antigravity)`（`RfpwV5R74ff6`）与本次 `cnix-原订阅` 同源同大小，本质一致
+
+### 验证
+`--leak` 通过、`--audit` 24/24 规则一致、`--cli-preflight` 四项通过（仅「封禁」因 0705 已封而过不了）、14 条 AI 连接全部同源美国 B09。
