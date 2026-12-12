@@ -66,8 +66,18 @@ CLASH_DIR = Path.home() / "Library/Application Support/io.github.clash-verge-rev
 
 # ── 配置 ──────────────────────────────────────────────────────────────
 
-# 必须同源（登录域 + 会话域 + 心跳域），少一个都会被 Google 侧看到漂移
-AI_DOMAIN_SUFFIXES = [
+# ── 两套账号体系，分开出口 ─────────────────────────────────────────────
+#
+# 为什么不是全都走同一个节点：
+#   Google 的《调查帐号中的可疑活动》把「同一账号的登录域与会话域来自不同地区」
+#   判定为可疑活动，因此 antigravity / gemini / accounts 这一组必须同源。
+#   但 OpenAI 是另一套账号体系，跟 Google 账号没有任何关联，
+#   把 ChatGPT 也挤在住宅节点上只会互相抢配额 —— 实测住宅节点撑不住
+#   chatgpt.com + api.openai.com + auth.openai.com + ab.chatgpt.com 四路并发，
+#   结果 api/auth/ab 全 000，ChatGPT 桌面端连不上云端，dot 的设备桥(62211)因此起不来。
+
+# Google 系：登录域 + 会话域 + 心跳域，一个都不能漏，必须走住宅固定节点
+GOOGLE_SUFFIXES = [
     "antigravity.google",
     "gemini.google.com",
     "accounts.google.com",
@@ -85,22 +95,37 @@ AI_DOMAIN_SUFFIXES = [
     "oauth2.googleapis.com",
     "www.googleapis.com",
     "alkalimakersuite-pa.clients6.google.com",
-    "chatgpt.com",
-    "ab.chatgpt.com",
-    "openai.com",
-    "api.openai.com",
-    "auth.openai.com",
 ]
 
-AI_PROCESS_NAMES = [
+GOOGLE_PROCESS_NAMES = [
     "Antigravity",
     "Antigravity Helper",
     "Gemini",
     "agy.bin",
     "language_server",
+]
+
+# OpenAI 系：独立账号体系，走机房快线。机房 IP 对 OpenAI 的风险远低于对 Google 账号，
+# 而且 ChatGPT 桌面端、Codex、dot 桥都需要低延迟多路长连接，住宅给不了。
+OPENAI_SUFFIXES = [
+    "chatgpt.com",
+    "ab.chatgpt.com",
+    "openai.com",
+    "api.openai.com",
+    "auth.openai.com",
+    "codex-cloud-backend.chatgpt.com",
+    "chatgpt.livekit.cloud",
+]
+
+OPENAI_PROCESS_NAMES = [
     "ChatGPT",
     "ChatGPT Helper",
+    "ChatGPT for Chrome",
 ]
+
+# 兼容旧引用：审计口径仍然是「所有这些都要有明确规则」
+AI_DOMAIN_SUFFIXES = GOOGLE_SUFFIXES + OPENAI_SUFFIXES
+AI_PROCESS_NAMES = GOOGLE_PROCESS_NAMES + OPENAI_PROCESS_NAMES
 
 # 纯静态资源：不参与账号身份校验，允许走快链路
 STATIC_EXEMPT_SUFFIXES = [
@@ -112,8 +137,12 @@ STATIC_EXEMPT_SUFFIXES = [
     "dl.google.com",
 ]
 
-# 目标是「同一个固定住宅节点」，载体是一个 select 组
+# Google 系落点：一个固定的美国住宅节点（select 组）
 EGRESS_GROUP = "🚀 BiuBiu"
+
+# OpenAI 系落点：CNIX 机房快线（AnyTLS，延迟 1s 级，8 个共用一个出口 IP）
+# 用单节点而非 fallback：避免 fallback 为每条连接挑不同节点，ChatGPT 的长连接需要稳定会话
+OPENAI_EGRESS = "CNIX-美国E05-Gemini"
 
 # 节点质量探测用的判定端点。404 也算通 —— 它证明 TLS 握手 + HTTP 往返都成立。
 PROBE_TARGETS = [
@@ -193,23 +222,39 @@ def audit(verbose: bool = True) -> Dict[str, Any]:
     rules = _rules()
     target = _rule_target_map(rules)
 
-    # ① 规则层
+    # ① 规则层：按组分别校验落点
     rule_ok = 0
-    for d in AI_DOMAIN_SUFFIXES:
+    for d in GOOGLE_SUFFIXES:
         tgt = target.get(d)
         if tgt is None:
             problems.append(f"规则缺失: {d} 没有任何规则，会落到 MATCH 兜底")
         elif tgt != EGRESS_GROUP:
-            problems.append(f"规则指向错误: {d} → {tgt}（应为 {EGRESS_GROUP}）")
+            problems.append(f"[Google] 规则指向错误: {d} → {tgt}（应为 {EGRESS_GROUP}）")
         else:
             rule_ok += 1
 
-    for proc in AI_PROCESS_NAMES:
+    for d in OPENAI_SUFFIXES:
+        tgt = target.get(d)
+        if tgt is None:
+            problems.append(f"规则缺失: {d} 没有任何规则，会落到 MATCH 兜底")
+        elif tgt != OPENAI_EGRESS:
+            problems.append(f"[OpenAI] 规则指向错误: {d} → {tgt}（应为 {OPENAI_EGRESS}）")
+        else:
+            rule_ok += 1
+
+    for proc in GOOGLE_PROCESS_NAMES:
         tgt = target.get(proc)
         if tgt is None:
             warnings.append(f"进程规则缺失: {proc}（未列举的域名可能漂移）")
         elif tgt != EGRESS_GROUP:
-            problems.append(f"进程规则指向错误: {proc} → {tgt}")
+            problems.append(f"[Google] 进程规则指向错误: {proc} → {tgt}")
+
+    for proc in OPENAI_PROCESS_NAMES:
+        tgt = target.get(proc)
+        if tgt is None:
+            warnings.append(f"进程规则缺失: {proc}")
+        elif tgt != OPENAI_EGRESS:
+            problems.append(f"[OpenAI] 进程规则指向错误: {proc} → {tgt}")
 
     for d in STATIC_EXEMPT_SUFFIXES:
         tgt = target.get(d)
@@ -227,30 +272,46 @@ def audit(verbose: bool = True) -> Dict[str, Any]:
             problems.append(f"{EGRESS_GROUP} 当前落在 {cur_node}，属于非住宅/机房或香港节点")
 
     # ③ 活跃连接层（真实证据，比规则更可信）
+    # 分组各自判定：同一组内必须单一出口；两组之间允许不同（Google 走住宅、OpenAI 走机房）
     conns = _connections()
     by_node: Dict[str, set] = {}
+    google_nodes: Dict[str, set] = {}
+    openai_nodes: Dict[str, set] = {}
     for v in conns:
         md = v.get("metadata") or {}
         host = str(md.get("host") or "").split(":")[0]
-        if not any(host.endswith(d) for d in AI_DOMAIN_SUFFIXES):
+        in_google = any(host.endswith(d) for d in GOOGLE_SUFFIXES)
+        in_openai = any(host.endswith(d) for d in OPENAI_SUFFIXES)
+        if not (in_google or in_openai):
             continue
         chains = v.get("chains") or []
         node = str(chains[-1]) if chains else "?"
         by_node.setdefault(node, set()).add(host)
+        if in_google:
+            google_nodes.setdefault(node, set()).add(host)
+        if in_openai:
+            openai_nodes.setdefault(node, set()).add(host)
 
-    if len(by_node) > 1:
-        detail = "; ".join(f"{n}←{','.join(sorted(h)[:3])}" for n, h in by_node.items())
-        problems.append(f"出口分裂: AI 域名同时走 {len(by_node)} 个节点 → {detail}")
+    if len(google_nodes) > 1:
+        detail = "; ".join(f"{n}←{','.join(sorted(h)[:3])}" for n, h in google_nodes.items())
+        problems.append(f"[Google] 出口分裂: 同时走 {len(google_nodes)} 个节点 → {detail}")
+
+    if len(openai_nodes) > 1:
+        detail = "; ".join(f"{n}←{','.join(sorted(h)[:3])}" for n, h in openai_nodes.items())
+        warnings.append(f"[OpenAI] 出口分散: 同时走 {len(openai_nodes)} 个节点 → {detail}")
 
     result = {
         "ok": not problems,
         "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "egress_group": EGRESS_GROUP,
         "egress_node": cur_node,
+        "openai_egress": OPENAI_EGRESS,
         "rules_total": len(rules),
         "ai_domain_rules_ok": rule_ok,
         "ai_domain_rules_expected": len(AI_DOMAIN_SUFFIXES),
         "active_egress_nodes": {k: sorted(v) for k, v in by_node.items()},
+        "google_nodes": {k: sorted(v) for k, v in google_nodes.items()},
+        "openai_nodes": {k: sorted(v) for k, v in openai_nodes.items()},
         "problems": problems,
         "warnings": warnings,
     }
@@ -327,15 +388,90 @@ def _set_sticky(name: str) -> None:
 
 
 def _build_prepend_rules() -> List[str]:
-    """顺序即优先级：静态资源例外 → 进程级兜底 → 域名精确规则。"""
+    """顺序即优先级：静态资源例外 → Google 进程与域名 → OpenAI 进程与域名。
+
+    OpenAI 必须排在 Google 之后但仍在订阅自带规则之前——订阅里原来的
+    chatgpt.com 规则指向 🚀 BiuBiu，会被这里覆盖掉。
+    """
     out: List[str] = []
     for d in STATIC_EXEMPT_SUFFIXES:
         out.append(f"DOMAIN-SUFFIX,{d},📦 大流量下载(VPS+CNIX)")
-    for p in AI_PROCESS_NAMES:
+    for p in GOOGLE_PROCESS_NAMES:
         out.append(f"PROCESS-NAME,{p},{EGRESS_GROUP}")
-    for d in AI_DOMAIN_SUFFIXES:
+    for d in GOOGLE_SUFFIXES:
         out.append(f"DOMAIN-SUFFIX,{d},{EGRESS_GROUP}")
+    for p in OPENAI_PROCESS_NAMES:
+        out.append(f"PROCESS-NAME,{p},{OPENAI_EGRESS}")
+    for d in OPENAI_SUFFIXES:
+        out.append(f"DOMAIN-SUFFIX,{d},{OPENAI_EGRESS}")
     return out
+
+
+def _rebuild_prepend_in_runtime() -> int:
+    """整段重建注入区。
+
+    与增量注入的区别：增量只能把新规则叠到最前面，旧的错误规则还留在后面，
+    会把 OpenAI 那几条继续钉在住宅节点上。这里改成「先删掉本模块的管理区，再整段重写」。
+    管理区用起止标记包裹，绝不碰订阅自带的规则。
+    """
+    target = CLASH_DIR / "clash-verge.yaml"
+    if not target.exists():
+        raise RuntimeError(f"找不到运行时配置: {target}")
+    raw = target.read_text(encoding="utf-8")
+    lines = raw.splitlines()
+
+    # 移除旧的注入行（本模块写过的两种形态：带标记的、以及历史遗留的无标记版）
+    marker_start, marker_end = "# >>> agy-egress-guard", "# <<< agy-egress-guard"
+    if marker_start in raw and marker_end in raw:
+        keep: List[str] = []
+        skip = False
+        for l in lines:
+            if l.strip() == marker_start:
+                skip = True
+                continue
+            if l.strip() == marker_end:
+                skip = False
+                continue
+            if not skip:
+                keep.append(l)
+        lines = keep
+
+    managed = {f"- {r}" for r in _build_prepend_rules()}
+
+    def _is_stale_ai_rule(line: str) -> bool:
+        """判定某行是不是「本模块管的 AI 域名/进程规则」，不论它指向哪个组。
+
+        必须按 payload 判而不是按整行文本判：订阅自带的和历史上注入的规则可能指向
+        🚀 BiuBiu 或 ♻️ 美港自动，整行文本对不上，但它们是同一条 payload，
+        留着就会在顺序上盖过新规则。
+        """
+        s = line.strip()
+        if not s.startswith("- "):
+            return False
+        parts = s[2:].split(",")
+        if len(parts) < 3:
+            return False
+        payload = parts[1].strip()
+        return payload in AI_DOMAIN_SUFFIXES or payload in AI_PROCESS_NAMES
+
+    before = len(lines)
+    lines = [l for l in lines if l.strip() not in managed and not _is_stale_ai_rule(l)]
+    removed = before - len(lines)
+
+    try:
+        idx = next(i for i, l in enumerate(lines) if re.match(r"^rules:\s*$", l))
+    except StopIteration:
+        raise RuntimeError("运行时配置里没有找到 rules: 段")
+
+    block = [f"  {marker_start}"] + [f"- {r}" for r in _build_prepend_rules()] + [f"  {marker_end}"]
+    out = lines[: idx + 1] + block + lines[idx + 1:]
+    target.write_text("\n".join(out) + "\n", encoding="utf-8")
+    return len(_build_prepend_rules())
+
+
+def _inject_into_runtime() -> int:
+    """兼容入口：改为整段重建，避免旧规则残留。"""
+    return _rebuild_prepend_in_runtime()
 
 
 def _inject_into_runtime() -> int:
