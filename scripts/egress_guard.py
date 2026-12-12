@@ -699,6 +699,31 @@ def probe_nodes(verbose: bool = True, timeout: float = 9.0) -> List[Dict[str, An
     return results
 
 
+def _node_family(name: str) -> str:
+    """节点的出口 IP 族 —— 同族意味着 Google 看到的来源 IP 不变。
+
+    2026-12-12 事故：自愈曾把出口从 CNIX（142.252.100.67 / AS46783 / 洛杉矶）
+    切到 `US 美国08 CenturyLink`（149.19.158.66 / AS3561 / 另一个城市），
+    同一 Google 账号在几分钟内换了 IP、换了 ASN、换了地理城市。
+    这正是《调查帐号中的可疑活动》里「可疑登录方式」的典型形态，
+    随后该账号被判 ToS 违规、服务禁用。
+
+    所以自动切换必须限制在同族内：CNIX 只换 CNIX（同一 IP 的 8 个入口），
+    绝不跨族兜底。跨族切换是人工决策，不是定时任务该做的事。
+    """
+    n = (name or "").strip()
+    if n.startswith("CNIX"):
+        return "cnix"
+    if n.startswith("VPS"):
+        return "vps"
+    m = re.match(r"US\s*美国(\d+)", n)
+    if m:
+        return f"us{m.group(1)}"
+    if n.startswith("HK") or "香港" in n:
+        return "hk"
+    return n.split()[0] if n else ""
+
+
 def heal() -> Dict[str, Any]:
     """审计 → 修复 → 复检。返回最终审计结果。"""
     before = audit(verbose=False)
@@ -715,50 +740,53 @@ def heal() -> Dict[str, Any]:
     except Exception as e:
         actions.append(f"热重载失败: {e}")
 
-    # 出口节点健康度：先测当前节点，SSR 不通才动用整池巡检（常态不切，避免打断在用连接）
+    # 出口节点健康度：先测当前节点，不通才动用整池巡检（常态不切，避免打断在用连接）
+    # 注意：不按节点名判「非法」。用户手动切到 VPS 是合法选择，不能被定时任务推翻。
     proxies = _proxies()
     cur = str((proxies.get(EGRESS_GROUP) or {}).get("now") or "")
-    hostile = any(tok.lower() in cur.lower() for tok in HOSTILE_NODE_TOKENS)
     healthy = False
-    if cur and not hostile:
+    if cur:
         codes = [_probe_url(url, 9.0)[0] for _, url in PROBE_TARGETS]
         hits = [c for c in codes if c in PROBE_OK_CODES]
-        # 住宅 IP 抖动大：只要有一个判定端点通，就认为节点是活的。
+        # 抖动大：只要有一个判定端点通，就认为节点是活的。
         # 判据不能设成「全通」，否则每 10 分钟都会误判成故障并去整池巡检，
         # 而巡检本身的高频请求会加重上游限流 —— 越修越坏。
         healthy = bool(hits)
         if healthy:
             actions.append(f"当前节点可用: {cur}（{len(hits)}/{len(codes)} 端点通过 {codes}）")
         else:
-            actions.append(f"当前节点完全不通: {cur} → 启动整池巡检")
+            actions.append(f"当前节点完全不通: {cur} → 启动同族巡检")
     else:
-        actions.append(f"当前节点不合法: {cur or '(空)'} → 启动整池巡检")
+        actions.append("当前节点为空 → 启动整池巡检")
 
     if not healthy:
-        # 当前节点完全不通时不受冷却约束——可用性优先于避免漂移。
-        # 冷却只用来防止「节点明明是好的还来回横跳」。
-        last = _last_switch_ts()
-        cooldown = 1800
-        if last and (time.time() - last) < cooldown and cur:
-            left = int((cooldown - (time.time() - last)) / 60)
-            actions.append(f"节点不可用但处于冷却期（剩 {left} 分钟）—— 按可用性优先，仍切换")
+        ranked = probe_nodes(verbose=False)
+        fam = _node_family(cur)
+        # 只在同族内挑：同族 = 同一个出口 IP，Google 看到的来源不变。
+        same_fam = [
+            r["node"] for r in ranked
+            if r["score"] == len(PROBE_TARGETS) and _node_family(r["node"]) == fam
+        ]
+        if same_fam:
+            best = same_fam[0]
+            enc = urllib.parse.quote(EGRESS_GROUP, safe="")
+            code, _ = _api("PUT", f"/proxies/{enc}", body={"name": best}, timeout=4.0)
+            actions.append(f"切换到同族节点 {best} (HTTP {code})")
+            try:
+                dc, _ = _api("DELETE", "/connections", timeout=5.0)
+                actions.append(f"清空旧连接强制重建 (HTTP {dc})")
+            except Exception as e:
+                actions.append(f"清空连接失败: {e}")
+            _mark_switched()
+        elif ranked:
+            others = [r["node"] for r in ranked if r["score"] == len(PROBE_TARGETS)]
+            actions.append(
+                f"⚠ 同族（{fam or '未知'}）内无可用节点；"
+                f"他族可用 {others[:3]} 但拒绝自动切换 —— "
+                "跨 IP 切换会改变 Google 看到的登录地，触发《可疑活动》判定。需人工决定。"
+            )
         else:
-            ranked = probe_nodes(verbose=False)
-            best = next((r["node"] for r in ranked if r["score"] == len(PROBE_TARGETS)), "")
-            if best:
-                enc = urllib.parse.quote(EGRESS_GROUP, safe="")
-                code, _ = _api("PUT", f"/proxies/{enc}", body={"name": best}, timeout=4.0)
-                actions.append(f"切换到可用住宅节点 {best} (HTTP {code})")
-                # 换节点后必须清空连接池：否则同一会话一半走旧 IP、一半走新 IP，
-                # 正是「一个账号同时出现在两个地区」的成因。
-                try:
-                    dc, _ = _api("DELETE", "/connections", timeout=5.0)
-                    actions.append(f"清空旧连接强制重建 (HTTP {dc})")
-                except Exception as e:
-                    actions.append(f"清空连接失败: {e}")
-                _mark_switched()
-            elif ranked:
-                actions.append("⚠ 整池无可用住宅节点，保持原节点，需补充订阅")
+            actions.append("⚠ 整池无可用节点，保持原节点")
 
     time.sleep(1.0)
     after = audit(verbose=False)
