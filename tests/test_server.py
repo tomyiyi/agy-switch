@@ -72,6 +72,70 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertIn("跨组", ranked[1]["recommend_reason"])
         self.assertIn("同组兜底", ranked[2]["recommend_reason"])
 
+    def test_switch_launch_request_persists_history_without_network_cache(self):
+        for logged_in in (False, True):
+            with self.subTest(logged_in=logged_in), tempfile.TemporaryDirectory() as td:
+                state_dir = Path(td)
+                target = {
+                    "id": "main", "family_group": "", "app_exists": True,
+                    "app_path": "/tmp/Example.app", "label": "Fixture",
+                    "logged_in": logged_in,
+                }
+                with mock.patch.object(server, "STATE_DIR", state_dir), \
+                     mock.patch.object(server, "STATE_FILE", state_dir / "state.json"), \
+                     mock.patch.object(server, "LOCK_FILE", state_dir / "state.lock"), \
+                     mock.patch.object(server, "DEFAULT_WORKSPACE", td), \
+                     mock.patch.object(server, "auto_backup_state"), \
+                     mock.patch.object(server, "list_accounts", return_value=([target], [], "", [])), \
+                     mock.patch.object(server, "perform_switch", return_value="launch_requested") as launch, \
+                     mock.patch.object(server, "generate_handoff"), \
+                     mock.patch.object(server, "sync_agy_cli_scope"), \
+                     mock.patch.object(server, "probe_network_quality", return_value={"clean_for_antigravity": True}), \
+                     mock.patch.object(server, "check_vps_shared_ip_cap", return_value={"blocked": False}), \
+                     mock.patch.object(server, "check_account_country_guard", return_value={"blocked": False}), \
+                     mock.patch.object(sys, "argv", ["server.py", "--cli-switch", "main"]), \
+                     mock.patch("builtins.print") as output:
+                    server.main()
+
+                launch.assert_called_once()
+                reply = json.loads(output.call_args.args[0])
+                self.assertTrue(reply.get("ok"), reply.get("error"))
+                saved = json.loads((state_dir / "state.json").read_text())
+                self.assertEqual(saved["switch_history"][0]["to_id"], "main")
+                self.assertEqual(len(saved["switch_history"]), 1)
+                self.assertEqual(reply["switch_outcome"], "launch_requested")
+                self.assertEqual(saved["switch_history"][0]["outcome"], "launch_requested")
+                self.assertFalse(saved.get("last_switch"))
+
+
+    def test_native_switch_never_changes_proxy_or_overrides_network_block(self):
+        for force in (False, True):
+            with self.subTest(force=force):
+                target = {
+                    "id": "main", "family_group": "A", "app_exists": True,
+                    "app_path": "/tmp/Example.app", "label": "Fixture", "logged_in": True,
+                }
+                argv = ["server.py", "--cli-switch", "main"] + (["--force"] if force else [])
+                with mock.patch.object(server, "_read_state_snapshot", return_value={"account_nodes": {"main": "fixture"}}), \
+                     mock.patch.object(server, "list_accounts", return_value=([target], [], "", [])), \
+                     mock.patch.object(server, "detect_clash_socket", return_value="/tmp/fixture.sock"), \
+                     mock.patch.object(server, "_clash_request", return_value=(200, {"proxies": {"fixture": {}}})), \
+                     mock.patch.object(server, "switch_clash_node") as route, \
+                     mock.patch.object(server, "auto_select_clash_node", return_value={"ok": False}) as repair, \
+                     mock.patch.object(server, "perform_switch") as launch, \
+                     mock.patch.object(server, "generate_handoff"), \
+                     mock.patch.object(server, "sync_agy_cli_scope"), \
+                     mock.patch.object(server, "state_lock", side_effect=AssertionError("unexpected state write")), \
+                     mock.patch.object(server, "probe_network_quality", return_value={"clean_for_antigravity": False}) as probe, \
+                     mock.patch.object(sys, "argv", argv), mock.patch("builtins.print") as output:
+                    server.main()
+
+                route.assert_not_called()
+                repair.assert_not_called()
+                launch.assert_not_called()
+                probe.assert_called_once_with(save_cache=False)
+                self.assertEqual(json.loads(output.call_args.args[0]).get("code"), "NETWORK_BLOCKED")
+
     def test_perform_switch_aborts_if_old_process_refuses_to_exit(self):
         with mock.patch.object(server, "detect_running_instance", return_value=("3-rew", 999999)), \
              mock.patch("subprocess.run"), \
@@ -81,6 +145,21 @@ class TestAgySwitchEngine(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 server.perform_switch("/tmp/Fake.app", "Fake", "3-rew", "6-0705")
             popen_mock.assert_not_called()
+
+    def test_perform_switch_does_not_run_cross_account_data_sync(self):
+        with mock.patch.object(server, "detect_running_instance", return_value=("", 0)), \
+             mock.patch.object(server, "unify_shared_assets") as shared, \
+             mock.patch.object(server, "sync_conversations") as conversations, \
+             mock.patch.object(server, "sync_projects") as projects, \
+             mock.patch.object(server, "sync_dock_antigravity_icon"), \
+             mock.patch.object(server, "notify_macos"), \
+             mock.patch.object(server.subprocess, "Popen") as launch, \
+             mock.patch.object(server.time, "sleep"):
+            server.perform_switch("/tmp/Fixture.app", "Fixture", "main", "fixture-account")
+
+        launch.assert_called_once()
+        for sync in (shared, conversations, projects):
+            sync.assert_not_called()
 
     def test_sync_conversations_preserves_conflicts_and_copies_sqlite(self):
         with tempfile.TemporaryDirectory() as td:
@@ -283,6 +362,7 @@ class TestAgySwitchEngine(unittest.TestCase):
              mock.patch.object(server, "sync_dock_antigravity_icon"), \
              mock.patch.object(server, "unify_shared_assets"), \
              mock.patch.object(server, "sync_conversations"), \
+             mock.patch.object(server, "_confirm_switch_target", return_value=True) as confirm, \
              mock.patch.object(server, "notify_macos"), \
              mock.patch("time.sleep"), \
              mock.patch("subprocess.Popen") as popen_mock:
@@ -301,6 +381,12 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertEqual(popen_mock.call_count, 2)
             script_arg = popen_mock.call_args_list[1][0][0][2]
             self.assertIn("--cli-auto-paste-delayed", script_arg)
+
+            popen_mock.reset_mock()
+            confirm.return_value = False
+            outcome = server.perform_switch("/tmp/fake.app", "fake", auto_paste=True, zh_ui=True)
+            self.assertEqual(outcome, "launch_requested")
+            self.assertEqual(popen_mock.call_count, 1)
 
     def test_clash_status_graceful_fallback_and_node_filtering(self):
         # 1. Socket 缺失时优雅降级
@@ -792,6 +878,26 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertEqual(vps_res["ip_type_label"], "独享VPS(过渡)")
             self.assertTrue(vps_res["clean_for_antigravity"])
 
+    def test_confirmation_requires_fresh_matching_process(self):
+        observed = [("other", 8), ("fixture", 7), ("fixture", 9)]
+        with mock.patch.object(server, "detect_running_instance", side_effect=observed) as detect, \
+             mock.patch.object(server.time, "sleep"):
+            self.assertTrue(server._confirm_switch_target("fixture", previous_pid=7))
+        self.assertEqual(detect.call_args_list, [mock.call(strict=True)] * 3)
+        with mock.patch.object(server, "detect_running_instance", side_effect=RuntimeError):
+            self.assertFalse(server._confirm_switch_target("fixture", previous_pid=7))
+
+    def test_strict_process_lookup_does_not_reuse_stale_pid(self):
+        import subprocess
+        old = {"ts": time.time(), "val": ("old", 12345)}
+        with mock.patch.object(server, "_RUNNING_CACHE", old), \
+             mock.patch.object(subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, ["pgrep"])):
+            self.assertEqual(server.detect_running_instance(strict=True), ("", 0))
+        with mock.patch.object(server, "_RUNNING_CACHE", old), \
+             mock.patch.object(subprocess, "check_output", side_effect=subprocess.TimeoutExpired("pgrep", 4)):
+            with self.assertRaises(RuntimeError):
+                server.detect_running_instance(strict=True)
+
     def test_detect_running_instance_reads_home_env_for_isolated_app(self):
         # 入口命令已从 `ps -eo` 换成 `pgrep -fl`（全表 ps 在重负载下会卡十几秒），
         # 但「主实例要读 HOME 才能分辨隔离槽位」这一契约不变。
@@ -856,7 +962,7 @@ class TestAgySwitchEngine(unittest.TestCase):
 
     def test_antigravity_plugin_mcp_and_session_hook(self):
         import subprocess
-        plugin_dir = Path("/Users/tom/Desktop/workspace/agy-switch/antigravity-plugin")
+        plugin_dir = Path(__file__).resolve().parents[1] / "antigravity-plugin"
         mcp_py = plugin_dir / "mcp_server.py"
         hook_py = plugin_dir / "session_start_hook.py"
 
@@ -920,7 +1026,7 @@ class TestAgySwitchEngine(unittest.TestCase):
 
     def test_agy_who_and_agy_use_cli_scripts(self):
         import subprocess
-        bin_dir = Path("/Users/tom/Desktop/workspace/agy-switch/bin")
+        bin_dir = Path(__file__).resolve().parents[1] / "bin"
         who_out = subprocess.check_output(["/usr/bin/python3", str(bin_dir / "agy-who")], text=True, timeout=10)
         self.assertIn("终端 agy 作用域", who_out)
         use_out = subprocess.check_output(["/usr/bin/python3", str(bin_dir / "agy-use")], text=True, timeout=10)

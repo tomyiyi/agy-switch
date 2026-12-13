@@ -351,11 +351,11 @@ _RUNNING_CACHE = {"ts": 0.0, "val": ("", 0)}
 _RUNNING_CACHE_TTL = 10.0
 
 
-def detect_running_instance(force: bool = False):
+def detect_running_instance(force: bool = False, *, strict: bool = False):
     """检测当前正在运行的 Antigravity 属于哪个实例，返回 (instance_id, pid)"""
     now = time.time()
     cached = _RUNNING_CACHE.get("val") or ("", 0)
-    if not force and (now - float(_RUNNING_CACHE.get("ts") or 0)) < _RUNNING_CACHE_TTL:
+    if not (force or strict) and (now - float(_RUNNING_CACHE.get("ts") or 0)) < _RUNNING_CACHE_TTL:
         return cached
     try:
         # 只取命令行里有 Antigravity 的进程，避免全表 ps 在重负载下卡十几秒；
@@ -363,13 +363,16 @@ def detect_running_instance(force: bool = False):
         out = subprocess.check_output(
             ["pgrep", "-fl", "Antigravity"], text=True, stderr=subprocess.DEVNULL, timeout=4.0
         )
-    except subprocess.TimeoutExpired:
-        _RUNNING_CACHE["ts"] = now
-        _RUNNING_CACHE["val"] = cached
-        return cached
-    except Exception:
-        _RUNNING_CACHE["ts"] = now
-        _RUNNING_CACHE["val"] = cached
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode == 1:  # pgrep: no matching process is a valid empty result.
+            out = ""
+        elif strict:
+            raise RuntimeError("无法确认 Antigravity 进程状态") from exc
+        else:
+            return cached
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        if strict:
+            raise RuntimeError("无法确认 Antigravity 进程状态") from exc
         return cached
     found_main = None
     for line in out.splitlines():
@@ -388,13 +391,14 @@ def detect_running_instance(force: bool = False):
                 if pid > 0:
                     try:
                         env_out = subprocess.check_output(
-                            ["ps", "eww", "-p", str(pid)], text=True, stderr=subprocess.DEVNULL
+                            ["ps", "eww", "-p", str(pid)], text=True, stderr=subprocess.DEVNULL, timeout=2.0
                         )
                         m_env = re.search(r"HOME=[^\s]*\.antigravity_multi_instances/([^/\s\"']+)", env_out)
                         if m_env:
                             return m_env.group(1), pid
-                    except Exception:
-                        pass
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        if strict:
+                            raise RuntimeError("无法确认 Antigravity 进程身份") from exc
                 found_main = ("main", pid)
     result = found_main if found_main else ("", 0)
     _RUNNING_CACHE["ts"] = time.time()
@@ -4028,6 +4032,22 @@ def sync_dock_antigravity_icon() -> dict:
         return {"ok": False, "changed": False, "error": str(e)}
 
 
+def _confirm_switch_target(target_id: str, previous_pid: int, attempts: int = 4) -> bool:
+    """Confirm a newly observed process, not its upstream sign-in state."""
+    if not target_id:
+        return False
+    for attempt in range(attempts):
+        try:
+            current_id, pid = detect_running_instance(strict=True)
+        except RuntimeError:
+            return False
+        if current_id == target_id and pid > 0 and pid != previous_pid:
+            return True
+        if attempt + 1 < attempts:
+            time.sleep(0.25)
+    return False
+
+
 def perform_switch(
     target_app: str,
     target_label: str,
@@ -4037,15 +4057,9 @@ def perform_switch(
     is_login: bool = False,
     workspace: str = "",
     zh_ui: bool = False,
-) -> None:
-    """
-    安全切号编排（在 state_lock 之外运行，不阻塞状态查询）：
-    1. 发送优雅退出 -> 轮询最多 6 秒；
-    2. 若仍未退出，向该主进程发送 SIGTERM 再等 2 秒；
-    3. 若依然未退出，抛出异常中止拉起新号，彻底杜绝双实例并发串号；
-    4. 非登录场景自动透传原工作目录 workspace，确保切号后直接回到原项目目录。
-    """
-    rid, pid = detect_running_instance()
+) -> str:
+    """Gracefully leave the old instance, then report request or observed process."""
+    rid, previous_pid = detect_running_instance(strict=True)
     if rid:
         try:
             subprocess.run(
@@ -4054,28 +4068,16 @@ def perform_switch(
                 stderr=subprocess.DEVNULL,
                 timeout=5,
             )
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             pass
 
         for _ in range(24):
-            rid, pid = detect_running_instance()
+            rid, _ = detect_running_instance(strict=True)
             if not rid:
                 break
             time.sleep(0.25)
-
-        if rid and pid > 0:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
-            for _ in range(8):
-                rid, _ = detect_running_instance()
-                if not rid:
-                    break
-                time.sleep(0.25)
-
         if rid:
-            raise RuntimeError(f"旧实例 ({rid}) 未完全退出，已中止启动新号以防 Keychain 串号，请先保存并关闭当前窗口后重试")
+            raise RuntimeError("旧实例尚未完全退出，未启动新实例；请保存工作并关闭旧窗口")
 
     if source_id and source_id != "main":
         try:
@@ -4086,13 +4088,8 @@ def perform_switch(
         except OSError:
             pass
 
-    if target_id:
-        try:
-            unify_shared_assets()
-            sync_conversations(source_id or "main", target_id)
-            sync_projects(source_id or "main", target_id)
-        except Exception:
-            pass
+    # Switching must not implicitly rewrite other instances' history or shared assets.
+    # Existing explicit maintenance entry points remain separate from launch.
 
     try:
         sync_dock_antigravity_icon()
@@ -4119,11 +4116,13 @@ def perform_switch(
         if launch_args:
             open_cmd.extend(["--args", *launch_args])
         subprocess.Popen(open_cmd)
+    if not _confirm_switch_target(target_id, previous_pid):
+        return "launch_requested"
+
     if is_login:
-        notify_macos(f"已拉起 {target_label} 登录窗口，请完成 Google 授权登录")
-    else:
-        ws_tip = f"（已回到 {Path(workspace).name}）" if (workspace and os.path.isdir(workspace)) else ""
-        notify_macos(f"已切换到 {target_label}{ws_tip}，接力词已复制，Cmd+V 即可继续")
+        return "awaiting_login"
+
+    notify_macos(f"已确认 {target_label} 的目标进程启动；请核对当前账号")
 
     # 自动开新对话并粘贴接力词：用独立子进程轮询窗口就绪后再激活粘贴，彻底解决冷启动慢导致漏交接
     if auto_paste and not is_login:
@@ -4145,6 +4144,7 @@ def perform_switch(
             )
         except Exception:
             pass
+    return "process_confirmed"
 
 
 def add_account(acc_id: str, note: str, state: dict) -> dict:
@@ -6675,36 +6675,14 @@ def main():
                     }, ensure_ascii=False))
                     return
 
-            # 先切目标家庭组专属 Clash 节点（仅当节点存在于当前订阅时切换），再做健康探测与自愈
+            # A switch may check availability; it must not change system routing.
+            # Force is not an override for service/network eligibility.
             if not is_login:
-                tgt_grp_upper = (target.get("family_group") or "").strip().upper()
-                bound_node = str((snap.get("account_nodes") or {}).get(target["id"]) or "").strip()
-                if not bound_node:
-                    bound_node = str((snap.get("group_nodes") or {}).get(tgt_grp_upper) or "").strip()
-                if bound_node:
-                    try:
-                        sock = detect_clash_socket()
-                        if sock:
-                            c_code, c_data = _clash_request(sock, "GET", "/proxies", timeout=1.2)
-                            if c_code == 200 and bound_node in (c_data.get("proxies") or {}):
-                                switch_clash_node(node=bound_node, group="")
-                    except Exception:
-                        pass
-
-            # 启动前节点健康前置拦截 + 异常自动自愈：支持 --force 强制旁路；未登录账号「去登录」仅告警不硬阻断
-            if not args.force and not is_login:
-                net_status = probe_network_quality(save_cache=True)
-                if not net_status.get("clean_for_antigravity", False):
-                    try:
-                        auto_res = auto_select_clash_node()
-                        if auto_res.get("ok"):
-                            net_status = auto_res.get("network") or probe_network_quality(save_cache=True)
-                    except Exception:
-                        pass
+                net_status = probe_network_quality(save_cache=False)
                 if not net_status.get("clean_for_antigravity", False):
                     err_tip = net_status.get("error_message") or f"当前代理节点处于不可用地区({net_status.get('country') or '未知'})或鉴权失败"
                     print(json.dumps({
-                        "error": f"节点网络异常，已拦截启动：{err_tip}。请在 Clash Verge 切换至有效美国/日本节点后重试！",
+                        "error": f"当前无法确认服务可用，未启动：{err_tip}。请通过官方客户端核对服务状态与使用资格。",
                         "code": "NETWORK_BLOCKED",
                         "target_id": target["id"],
                         "network": net_status,
@@ -6743,7 +6721,7 @@ def main():
                     pass
 
             # 先执行安全退出与拉起（若旧实例拒绝退出则抛异常直接返回 error，不污染冷却与历史状态！）
-            perform_switch(
+            switch_outcome = perform_switch(
                 target["app_path"],
                 target["label"],
                 running_id or "main",
@@ -6754,14 +6732,14 @@ def main():
                 zh_ui=bool(snap.get("zh_ui_enabled", False)),
             )
 
-            if snap.get("sync_agy_cli", True) and not is_login:
+            if switch_outcome == "process_confirmed" and snap.get("sync_agy_cli", True) and not is_login:
                 try:
                     sync_agy_cli_scope(target["id"])
                 except Exception:
                     pass
 
             gemini_synced = False
-            if args.sync_gemini and not is_login:
+            if switch_outcome == "process_confirmed" and args.sync_gemini and not is_login:
                 try:
                     g_launcher = GEMINI_APP_DIR / f"Gemini-{target['id']}.app"
                     if target["id"] == "main" or g_launcher.exists():
@@ -6779,9 +6757,10 @@ def main():
 
             with state_lock(shared=False):
                 state = load_state()
-                if running_id and running_id != target["id"] and _should_auto_cooldown(src_acc, state):
-                    state.setdefault("cooldowns", {})[running_id] = time.time() + 5 * 3600
-                state["last_switch"] = f"{now_fmt} · {running_id or '无'} → {target['id']}"
+                if switch_outcome == "process_confirmed":
+                    if running_id and running_id != target["id"] and _should_auto_cooldown(src_acc, state):
+                        state.setdefault("cooldowns", {})[running_id] = time.time() + 5 * 3600
+                    state["last_switch"] = f"{now_fmt} · {running_id or '无'} → {target['id']}"
                 hist = list(state.get("switch_history") or [])
                 hist.insert(0, {
                     "ts": int(time.time()),
@@ -6791,22 +6770,16 @@ def main():
                     "from_group": src_grp,
                     "to_group": tgt_grp,
                     "cross_group": cross_group,
-                    "reason": reason_str,
+                    "reason": reason_str if switch_outcome == "process_confirmed" else "已请求；未确认账号切换",
+                    "outcome": switch_outcome,
                 })
                 state["switch_history"] = hist[:60]
-                cached_ip = str((load_network_cache() or {}).get("exit_ip") or "").strip()
-                cached_cc = str((load_network_cache() or {}).get("country") or "").strip()
-                if cached_ip:
-                    state.setdefault("account_exit_ips", {})[target["id"]] = {
-                        "ip": cached_ip,
-                        "country": cached_cc,
-                        "updated_ts": int(time.time()),
-                    }
                 save_state(state)
 
             print(json.dumps({
                 "ok": True,
-                "switched_to": target["label"],
+                "switch_outcome": switch_outcome,
+                "target_label": target["label"],
                 "target_id": target["id"],
                 "reason": reason_str,
                 "cross_group": cross_group,

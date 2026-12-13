@@ -108,6 +108,7 @@ final class SwitchStore: ObservableObject {
         // 冷启动先用上次成功快照把界面点亮（避免首屏「账号池 0 / 0」的假空状态），
         // 再按优先级错峰跑真刷新——六个 Python 同时起会互相抢 IO，首个 status 往往 >30s。
         loadStatusSnapshot()
+        if CommandLine.arguments.contains("--quiet-start") { return }
         refresh()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             self?.refreshGemini(showFeedback: false)
@@ -552,7 +553,9 @@ final class SwitchStore: ObservableObject {
                 self.isRefreshing = false
                 self.checkLowQuotaNotification(decoded)
                 self.checkFullRecoveryNotification(decoded)
-                self.runBackgroundAutomationIfDue(decoded)
+                if !CommandLine.arguments.contains("--quiet-start") {
+                    self.runBackgroundAutomationIfDue(decoded)
+                }
                 if showFeedback {
                     self.showToast("已刷新（\(nowStr)）· 当前：\(decoded.running_id.isEmpty ? "未运行" : decoded.running_id)", kind: .success)
                 }
@@ -857,24 +860,15 @@ final class SwitchStore: ObservableObject {
                     self.isBusy = false
                     self.showToast("切换未执行：\(err)", kind: .warning)
                     self.sendSafeNotification(message: err, title: "AGY Switch · 启动已拦截")
-                    if code == "NETWORK_BLOCKED" || code == "ACTIVE_TURN_BLOCKED" || code == "SWITCH_VELOCITY_BLOCKED" || code == "VPS_SHARED_IP_CAP_BLOCKED" {
-                        if code == "NETWORK_BLOCKED" {
-                            self.probeNetwork(showFeedback: false)
-                        }
+                    if code == "ACTIVE_TURN_BLOCKED" || code == "SWITCH_VELOCITY_BLOCKED" {
                         let alertTitle: String
                         let cancelTitle: String
                         if code == "ACTIVE_TURN_BLOCKED" {
                             alertTitle = "当前账号正在执行对话，已拦截切号"
                             cancelTitle = "取消（等它说完）"
-                        } else if code == "SWITCH_VELOCITY_BLOCKED" {
-                            alertTitle = "切号频率过高，已触发防风控保护"
-                            cancelTitle = "取消（稍后再切）"
-                        } else if code == "VPS_SHARED_IP_CAP_BLOCKED" {
-                            alertTitle = "独享 VPS 单出口账号数提醒"
-                            cancelTitle = "取消（仅轮换已用号）"
                         } else {
-                            alertTitle = "代理节点异常，已拦截启动"
-                            cancelTitle = "取消（去切节点）"
+                            alertTitle = "切换操作太频繁，已暂停"
+                            cancelTitle = "取消（稍后再试）"
                         }
                         let hasVisibleMain = NSApp.windows.contains { !($0 is HUDWindow) && $0.isVisible }
                         if hasVisibleMain {
@@ -895,10 +889,18 @@ final class SwitchStore: ObservableObject {
                 }
                 return
             }
-            let switchedLabel = (obj["switched_to"] as? String) ?? targetId
+            let targetLabel = (obj["target_label"] as? String) ?? targetId
+            let outcome = obj["switch_outcome"] as? String
             DispatchQueue.main.async {
                 self.isBusy = false
-                self.showToast("已切至 \(switchedLabel) · 新窗口直接 Cmd+V 继续", kind: .success)
+                switch outcome {
+                case "process_confirmed":
+                    self.showToast("已确认 \(targetLabel) 的目标进程启动；请核对当前账号", kind: .info)
+                case "awaiting_login":
+                    self.showToast("已打开 \(targetLabel) 的登录窗口，请在官方窗口完成登录", kind: .info)
+                default:
+                    self.showToast("已发出启动请求，尚未确认目标进程", kind: .warning)
+                }
                 self.refresh()
             }
         }
