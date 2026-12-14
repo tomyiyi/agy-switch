@@ -58,6 +58,8 @@ final class SwitchStore: ObservableObject {
     @Published var browserMatrix: BrowserMatrixPayload?
     @Published var trafficLedger: TrafficLedgerSummaryPayload?
     @Published var isLoadingTrafficLedger: Bool = false
+    @Published var egressHealth: EgressHealthPayload?
+    @Published var isHealingEgress: Bool = false
 
     private let cliQueue = DispatchQueue(label: "io.agyswitch.cli.serial", qos: .userInitiated)
     private let netQueue = DispatchQueue(label: "io.agyswitch.net.probe", qos: .utility)
@@ -1177,6 +1179,61 @@ final class SwitchStore: ObservableObject {
         runMutation(["--cli-bind-ego-profile", accId, profileDir], successToast: msg) { [weak self] _ in
             self?.refreshBrowserGuard(showFeedback: false)
             self?.refreshBrowserMatrix(showFeedback: false)
+        }
+    }
+
+    func createCleanEgoProfile(_ accId: String) {
+        runMutation(["--cli-create-ego-profile", accId], successToast: "已为 \(accId) 新建干净 1:1 Ego Profile 并绑定") { [weak self] _ in
+            self?.refreshBrowserGuard(showFeedback: false)
+            self?.refreshBrowserMatrix(showFeedback: false)
+        }
+    }
+
+    func refreshEgressHealth(showFeedback: Bool = false) {
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-egress-health"], timeoutSec: 10.0)
+            guard res.exitCode == 0,
+                  let data = res.data,
+                  let decoded = try? JSONDecoder().decode(EgressHealthPayload.self, from: data) else {
+                if showFeedback {
+                    DispatchQueue.main.async {
+                        self.showToast("出口预检失败：后端未返回有效数据", kind: .error)
+                    }
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                self.egressHealth = decoded
+                if showFeedback {
+                    self.showToast(decoded.summary, kind: decoded.ok ? .success : .warning)
+                }
+            }
+        }
+    }
+
+    func runEgressHeal() {
+        guard !isHealingEgress else { return }
+        isHealingEgress = true
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-egress-heal"], timeoutSec: 25.0)
+            DispatchQueue.main.async {
+                self.isHealingEgress = false
+                if res.exitCode == 0,
+                   let data = res.data,
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if let hObj = obj["health"],
+                       let hData = try? JSONSerialization.data(withJSONObject: hObj),
+                       let decoded = try? JSONDecoder().decode(EgressHealthPayload.self, from: hData) {
+                        self.egressHealth = decoded
+                    }
+                    let ok = (obj["ok"] as? Bool) ?? false
+                    self.showToast(ok ? "出口规则已自愈且无 DIRECT 泄漏" : "自愈已完成，请检查出口状态", kind: ok ? .success : .warning)
+                } else {
+                    self.showToast("出口自愈执行失败", kind: .error)
+                }
+            }
         }
     }
 

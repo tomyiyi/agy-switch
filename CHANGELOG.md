@@ -2,6 +2,13 @@
 
 > 版本线与 tag 对应：`v4.0.0` · `v5.0.0` · `v8.6.0`。v6 / v7 系列按下列里程碑归档（此前未单独打 tag，可从对应提交回溯）。
 
+## v8.9.7 (2026-12-14) — Pro/G4 识别修复 + 体检页 VPS+ISP 预检卡片 + 一键新建干净 Ego Profile
+
+- **修复 AI Pro / G4 账号误判（`server.py`）**：`_detect_account_model_tier()` 支持识别备注中的 `AI Pro` 与 `FREE/免费`，且过期超过 4 小时的旧 Cockpit 快照不再强行把 Pro 账号降级覆写为 `仅 Flash / G4=False`（`1-suyhghsum` 与 `6-tomyi0705` 恢复正确识别，`4-djgarbage77` 保持 `FREE 免费`）。
+- **App「运行体检页」集成 VPS + ISP 实时预检卡片（`DoctorView` + `--cli-egress-health` / `--cli-egress-heal`）**：纯本地只读 mihomo 展示主出口组、原生 ISP / VPS / 直连并发水位与 DIRECT 泄漏数，提供「刷新预检」与「一键自愈（绝不换节点）」按钮。
+- **App「浏览器账号页」新增「一键新建干净 Ego Profile 并绑定」（`BrowserAccountsView` + `--cli-create-ego-profile`）**：自动分配新 `Profile N` 目录、写入 `Preferences` 与 `Local State` 并建立 1:1 绑定，杜绝覆盖现有 Profile。
+- **单测与构建**：新增 2 项单元测试（总计 174 项全绿），`./build.sh` 0 错误 0 警告重新打包安装 `/Applications/AGY Switch.app`。
+
 ## v8.9.6 (2026-12-14) — 切号前出口预检门禁 + Google 账号域全收编 + 官方巡检去噪
 
 - **切号主链路接入纯本地出口预检门禁（`server.py`）**：`check_egress_preflight_guard()` 在切号前只读 mihomo `/connections` 与 `/proxies`，发现 AI 认证域走 `DIRECT` 泄漏（`EGRESS_LEAK_BLOCKED`）或跨节点出口分裂（`EGRESS_SPLIT_BLOCKED`）立即拦截（支持 `--force` 旁路）；同时移除切号失败时的静默 `auto_select_clash_node()`，严守「自动流程绝不跨 IP 换节点」铁律。

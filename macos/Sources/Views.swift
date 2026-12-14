@@ -1264,6 +1264,63 @@ struct DoctorView: View {
 
             ScrollView {
                 LazyVStack(spacing: 10) {
+                    // VPS + ISP 实时出口预检卡片（纯本地只读 mihomo，不换节点）
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            let eh = store.egressHealth
+                            let isOk = eh?.ok ?? true
+                            Circle()
+                                .fill(eh == nil ? Color.secondary.opacity(0.4) : (isOk ? DS.brandGreen : DS.brandOrange))
+                                .frame(width: 8, height: 8)
+                            Text("VPS + ISP 出口预检与并发水位")
+                                .font(.system(size: 12, weight: .semibold))
+                            if let eh = eh {
+                                Text(eh.ok ? "同源无泄漏" : "发现异常")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(eh.ok ? DS.brandGreen : DS.brandOrange)
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(Capsule().fill((eh.ok ? DS.brandGreen : DS.brandOrange).opacity(0.12)))
+                            }
+                            Spacer()
+                            Button("刷新预检") { store.refreshEgressHealth(showFeedback: true) }
+                                .buttonStyle(SubtlePillButtonStyle())
+                                .fixedSize(horizontal: true, vertical: false)
+                            Button(store.isHealingEgress ? "自愈中..." : "一键自愈") { store.runEgressHeal() }
+                                .buttonStyle(SubtlePillButtonStyle())
+                                .fixedSize(horizontal: true, vertical: false)
+                                .disabled(store.isHealingEgress)
+                                .help("注入最新 AI 分流规则并清理 DIRECT 泄漏（绝不自动换节点）")
+                        }
+                        if let eh = store.egressHealth {
+                            Text(eh.summary)
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                            HStack(spacing: 14) {
+                                Text("主出口组：\(eh.egress_group.isEmpty ? "-" : eh.egress_group)")
+                                Text("ISP 并发：\(eh.isp_connections)")
+                                    .foregroundColor(eh.isp_connections >= 200 ? DS.brandOrange : .secondary)
+                                Text("VPS 并发：\(eh.vps_connections)")
+                                Text("直连：\(eh.direct_connections)")
+                                Text("泄漏：\(eh.leaks.count)")
+                                    .foregroundColor(eh.leaks.isEmpty ? DS.brandGreen : DS.brandOrange)
+                            }
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(.secondary)
+                        } else {
+                            Text("点击「刷新预检」读取本地 Clash 出口节点、ISP/VPS 并发连接数与 DIRECT 泄漏状态")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(DS.cardBg))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(DS.border, lineWidth: 1))
+                    .onAppear {
+                        if store.egressHealth == nil {
+                            store.refreshEgressHealth(showFeedback: false)
+                        }
+                    }
+
                     if !store.upstreamRepos.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("反重力生态上游版本雷达（点击打开 Release 页）")

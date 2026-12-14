@@ -13,6 +13,7 @@ AGY Switch 浏览器防风控哨兵与观察期保护模块 (Python 3.9 标准�
 
 import base64
 import json
+import os
 import plistlib
 import re
 import subprocess
@@ -420,6 +421,91 @@ def bind_ego_profile(
         "ego_profile_id": pdir_clean,
         "display_name": target["display_name"],
         "emails": list(target["emails"]),
+    }
+
+
+def create_and_bind_clean_ego_profile(
+    state: Dict[str, Any],
+    acc_id: str,
+    display_name: str = "",
+    ego_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    为指定 Antigravity 账号一键创建全新干净的 1-to-1 Ego Profile 目录并绑定：
+      - 扫描现有 Profile N 目录与 Local State info_cache，自动分配最大编号 + 1（绝不覆盖）
+      - 写入最小 Preferences 与 Local State info_cache 条目
+      - 写入 state['account_ego_profiles'][acc_id] = dir_name
+    """
+    acc_clean = (acc_id or "").strip()
+    if not acc_clean:
+        raise ValueError("账号 ID 不能为空")
+
+    root_dir = ego_root if ego_root is not None else BROWSER_ROOTS["ego"][1]
+    root_dir.mkdir(parents=True, exist_ok=True)
+
+    used_nums = []
+    for p in root_dir.iterdir():
+        m = re.fullmatch(r"Profile (\d+)", p.name)
+        if m:
+            used_nums.append(int(m.group(1)))
+
+    local_state_path = root_dir / "Local State"
+    local_state: Dict[str, Any] = {}
+    if local_state_path.is_file():
+        try:
+            loaded = json.loads(local_state_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                local_state = loaded
+        except Exception:
+            local_state = {}
+
+    profile_section = local_state.setdefault("profile", {})
+    if not isinstance(profile_section, dict):
+        profile_section = {}
+        local_state["profile"] = profile_section
+    info_cache = profile_section.setdefault("info_cache", {})
+    if not isinstance(info_cache, dict):
+        info_cache = {}
+        profile_section["info_cache"] = info_cache
+
+    for k in info_cache.keys():
+        m = re.fullmatch(r"Profile (\d+)", str(k))
+        if m:
+            used_nums.append(int(m.group(1)))
+
+    next_num = (max(used_nums) + 1) if used_nums else 1
+    dir_name = f"Profile {next_num}"
+    profile_dir = root_dir / dir_name
+    profile_dir.mkdir(parents=True, exist_ok=False)
+
+    label = (display_name or "").strip() or f"AGY · {acc_clean}"
+    prefs_path = profile_dir / "Preferences"
+    prefs_data = {"profile": {"name": label}}
+    prefs_path.write_text(json.dumps(prefs_data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    info_cache[dir_name] = {
+        "name": label,
+        "shortcut_name": label,
+        "is_using_default_name": False,
+        "user_name": "",
+        "gaia_name": "",
+    }
+    tmp_ls = root_dir / f".Local State.tmp.{os.getpid()}"
+    tmp_ls.write_text(json.dumps(local_state, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp_ls, local_state_path)
+
+    bindings = state.setdefault("account_ego_profiles", {})
+    if not isinstance(bindings, dict):
+        bindings = {}
+        state["account_ego_profiles"] = bindings
+    bindings[acc_clean] = dir_name
+
+    return {
+        "ok": True,
+        "account_id": acc_clean,
+        "ego_profile_id": dir_name,
+        "display_name": label,
+        "profile_path": str(profile_dir),
     }
 
 

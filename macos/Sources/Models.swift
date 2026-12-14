@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-let APP_VERSION: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "8.9.6"
+let APP_VERSION: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "8.9.7"
 
 enum ToastKind {
     case info, success, warning, error
@@ -697,4 +697,18 @@ enum SidebarTab: String, CaseIterable, Identifiable {
         case .about: return "info.circle.fill"
         }
     }
+}
+
+struct EgressHealthPayload: Codable {
+    let ok: Bool
+    let clash_online: Bool
+    let egress_group: String
+    let egress_node: String
+    let total_connections: Int
+    let isp_connections: Int
+    let vps_connections: Int
+    let direct_connections: Int
+    let leaks: [String]
+    let split_nodes: [String]
+    let summary: String
 }

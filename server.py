@@ -35,7 +35,7 @@ import browser_guard
 import clash_ledger
 import fleet_telemetry
 
-APP_VERSION = "8.9.6"
+APP_VERSION = "8.9.7"
 DIRTY_EXIT_IPS = {
     "38.114.92.97",    # CNIX 16 个普通美区节点共用风控脏 IP
     "142.252.100.67",  # CNIX 2.4TB 21 个美区节点共用 EGIHosting 机房 IP（高延迟丢包）
@@ -1114,6 +1114,10 @@ def _detect_account_model_tier(acc_id: str, manual_tier: str = "", note: str = "
         return {"model_tier": "g4_carbon", "model_badge": "G4 Carbon", "has_gemini4": True, "model_tier_source": "note", "detected_models": ["Gemini 4 Carbon"]}
     if "[g4]" in note_l or "gemini 4" in note_l or "gemini4" in note_l:
         return {"model_tier": "g4", "model_badge": "Gemini 4", "has_gemini4": True, "model_tier_source": "note", "detected_models": ["Gemini 4"]}
+    if ("ai pro" in note_l or "pro 5tb" in note_l) and "free" not in note_l:
+        return {"model_tier": "g4", "model_badge": "AI Pro · G4", "has_gemini4": True, "model_tier_source": "note", "detected_models": ["AI Pro"]}
+    if "free" in note_l or "免费" in note_l:
+        return {"model_tier": "g38", "model_badge": "FREE 免费", "has_gemini4": False, "model_tier_source": "note", "detected_models": ["FREE"]}
     if "[g3.8]" in note_l or "gemini 3.8" in note_l or "g3.8" in note_l:
         return {"model_tier": "g38", "model_badge": "G3.8", "has_gemini4": False, "model_tier_source": "note", "detected_models": ["Gemini 3.8"]}
 
@@ -2074,6 +2078,7 @@ def list_accounts(state: dict):
         pace_5h, pace_5h_label = compute_quota_pace(remain_5h_pct, metrics["reset_5h_min"], 300) if logged_in else ("idle", "未登录")
         model_info = _detect_account_model_tier(acc_id, manual_tier=str(manual_tiers.get(acc_id, "")), note=notes.get(acc_id, ""))
         if cq and model_info["model_tier_source"] != "manual":
+            cq_fresh = int(cq.get("updated_age_min") or 999999) <= 240
             if cq.get("g4_neon_pct") is not None:
                 model_info["model_tier"] = "g4_neon"
                 model_info["model_badge"] = f"G4 Neon {cq['g4_neon_pct']}%"
@@ -2084,7 +2089,7 @@ def list_accounts(state: dict):
                 model_info["model_badge"] = f"G4 Carbon {cq['g4_carbon_pct']}%"
                 model_info["has_gemini4"] = True
                 model_info["model_tier_source"] = "cockpit"
-            elif cq.get("g4_flash_pct") is not None:
+            elif cq.get("g4_flash_pct") is not None and (cq_fresh or not model_info.get("has_gemini4")):
                 model_info["model_tier"] = "g38"
                 model_info["model_badge"] = f"仅 Flash {cq['g4_flash_pct']}%"
                 model_info["has_gemini4"] = False
@@ -5604,6 +5609,76 @@ def check_egress_preflight_guard(
     return {"blocked": False, "code": "", "reason": "", "leaks": [], "nodes": sorted(ai_nodes)}
 
 
+def collect_egress_health() -> dict:
+    """纯本地只读汇总 VPS+ISP 出口状态、并发连接分布与 DIRECT 泄漏检查（供 App 体检页直调）。"""
+    sock = detect_clash_socket()
+    if not sock:
+        return {
+            "ok": False,
+            "clash_online": False,
+            "egress_group": "",
+            "egress_node": "",
+            "total_connections": 0,
+            "isp_connections": 0,
+            "vps_connections": 0,
+            "direct_connections": 0,
+            "leaks": [],
+            "split_nodes": [],
+            "summary": "未检测到运行中的 Clash Verge / mihomo 内核",
+        }
+    p_code, p_data = _clash_request(sock, "GET", "/proxies", timeout=1.5)
+    c_code, c_data = _clash_request(sock, "GET", "/connections", timeout=1.5)
+    proxies = (p_data.get("proxies") or {}) if (p_code == 200 and isinstance(p_data, dict)) else {}
+    conns = (c_data.get("connections") or []) if (c_code == 200 and isinstance(c_data, dict)) else []
+
+    egress_group = ""
+    egress_node = ""
+    for cand in ("🚀 代理出口", "🔍 Google", "🚀 BiuBiu", "♻️ 美区自动", "♻️ 美港自动"):
+        if cand in proxies:
+            egress_group = cand
+            egress_node = _resolve_proxy_leaf(cand, proxies)
+            break
+
+    isp_cnt = 0
+    vps_cnt = 0
+    direct_cnt = 0
+    for c in conns:
+        chains = c.get("chains") or []
+        if not chains:
+            continue
+        leaf = _resolve_proxy_leaf(chains[0], proxies)
+        leaf_l = leaf.lower()
+        if leaf.upper() == "DIRECT" or any(str(ch).upper() == "DIRECT" for ch in chains):
+            direct_cnt += 1
+        elif any(k in leaf_l for k in ("isp", "1024proxy", "住宅", "cn2", "rcn", "att")):
+            isp_cnt += 1
+        elif any(k in leaf_l for k in ("vps", "个人专线", "hysteria", "reality", "cnix")):
+            vps_cnt += 1
+
+    guard = check_egress_preflight_guard(connections=conns, proxies=proxies)
+    ok = not guard.get("blocked", False)
+    if not ok:
+        summary = guard.get("reason") or "检测到出口异常"
+    elif isp_cnt >= 200:
+        summary = f"出口同源正常（{egress_node or '未知'}），注意 ISP 并发偏高（{isp_cnt} 条）"
+    else:
+        summary = f"出口同源无泄漏 · {egress_node or '未知'}（ISP {isp_cnt} / VPS {vps_cnt} / 直连 {direct_cnt}）"
+
+    return {
+        "ok": ok,
+        "clash_online": True,
+        "egress_group": egress_group,
+        "egress_node": egress_node,
+        "total_connections": len(conns),
+        "isp_connections": isp_cnt,
+        "vps_connections": vps_cnt,
+        "direct_connections": direct_cnt,
+        "leaks": guard.get("leaks") or [],
+        "split_nodes": guard.get("nodes") or [],
+        "summary": summary,
+    }
+
+
 def format_statusline_output(status_data: dict) -> str:
     """生成极短单行终端状态（借鉴 CodexBar + ccusage），纯本地只读。"""
     running_id = str(status_data.get("running_id") or "")
@@ -6164,6 +6239,9 @@ def main():
     parser.add_argument("--cli-sync-projects", action="store_true", help="跨全池同步 .gemini/config/projects/ 工作区配置（跳过 sidecar）")
     parser.add_argument("--cli-list-ego-profiles", action="store_true", help="只读列出本机 Ego Profile 及绑定与观察锁状态")
     parser.add_argument("--cli-bind-ego-profile", nargs=2, metavar=("ACC_ID", "PROFILE_DIR"), help="为账号绑定或解绑 1-to-1 专属 Ego Profile（空串解绑）")
+    parser.add_argument("--cli-create-ego-profile", metavar="ACC_ID", help="为指定账号一键新建全新干净 1-to-1 Ego Profile 并自动绑定")
+    parser.add_argument("--cli-egress-health", action="store_true", help="输出纯本地 VPS+ISP 出口健康、并发水位与 DIRECT 泄漏检查 JSON")
+    parser.add_argument("--cli-egress-heal", action="store_true", help="执行规则守护与 DIRECT 泄漏自愈（严禁自动换节点）")
     parser.add_argument("--cli-open-ego-profile", metavar="ACC_ID", help="打开账号已绑定的专属 Ego Profile 窗口")
     parser.add_argument("--cli-set-watch-lock", nargs=2, metavar=("ACC_ID", "HOURS"), help="设置或解除账号高敏观察锁（小时数，0=解除）")
     parser.add_argument("--reason", default="", help="配合 --cli-set-watch-lock 填写观察锁原因")
@@ -6504,6 +6582,41 @@ def main():
                 res = browser_guard.bind_ego_profile(state, acc_id, profile_dir)
                 save_state(state)
             print(json.dumps(res, ensure_ascii=False))
+            return
+
+        if args.cli_create_ego_profile:
+            acc_id = args.cli_create_ego_profile.strip()
+            if acc_id != "main":
+                acc_id = validate_isolated_acc_id(acc_id)
+            with state_lock(shared=False):
+                state = load_state()
+                res = browser_guard.create_and_bind_clean_ego_profile(state, acc_id)
+                save_state(state)
+            print(json.dumps(res, ensure_ascii=False))
+            return
+
+        if args.cli_egress_health:
+            print(json.dumps(collect_egress_health(), ensure_ascii=False))
+            return
+
+        if args.cli_egress_heal:
+            script_path = Path(__file__).resolve().parent / "scripts" / "egress_guard.py"
+            if not script_path.is_file():
+                script_path = Path.home() / "Desktop" / "workspace" / "agy-switch" / "scripts" / "egress_guard.py"
+            if not script_path.is_file():
+                print(json.dumps({"ok": False, "error": f"未找到 egress_guard.py: {script_path}"}, ensure_ascii=False))
+                return
+            r = subprocess.run(
+                [sys.executable, str(script_path), "--heal"],
+                capture_output=True, text=True, timeout=25,
+            )
+            health = collect_egress_health()
+            print(json.dumps({
+                "ok": r.returncode == 0 and health.get("ok", False),
+                "returncode": r.returncode,
+                "output": (r.stdout or r.stderr or "").strip()[-1500:],
+                "health": health,
+            }, ensure_ascii=False))
             return
 
         if args.cli_set_watch_lock:

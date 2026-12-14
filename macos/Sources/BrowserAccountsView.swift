@@ -369,6 +369,41 @@ struct BrowserAccountsView: View {
                             .foregroundStyle(Theme.textSecondary)
                     }
                     Spacer(minLength: 8)
+                    Menu {
+                        let accounts = store.status?.accounts ?? []
+                        if accounts.isEmpty {
+                            Text("暂无可选 AGY 账号")
+                        } else {
+                            ForEach(accounts) { acc in
+                                Button("为 \(acc.id) 新建干净 Profile 并绑定") {
+                                    store.createCleanEgoProfile(acc.id)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "plus.circle")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("新建干净 Profile")
+                                .font(Theme.metaFont)
+                        }
+                        .foregroundStyle(Theme.textPrimary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Theme.cardBg)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(Theme.border, lineWidth: 1)
+                        )
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .disabled(store.isBusy)
+                    .help("自动创建全新独立 Ego Profile 目录并 1:1 绑定到指定账号")
+
                     HStack(spacing: 4) {
                         ForEach(EgoPoolFilter.allCases) { item in
                             let selected = (egoFilter == item)

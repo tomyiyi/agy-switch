@@ -2080,6 +2080,27 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertEqual(res["code"], "EGRESS_SPLIT_BLOCKED")
         self.assertEqual(len(res["nodes"]), 2)
 
+    def test_detect_account_model_tier_ai_pro_and_free_notes(self):
+        pro_info = server._detect_account_model_tier("1-suyhghsum", note="独享AI Pro")
+        self.assertTrue(pro_info["has_gemini4"])
+        self.assertEqual(pro_info["model_tier_source"], "note")
+        free_info = server._detect_account_model_tier("4-djgarbage77", note="FREE 免费号")
+        self.assertFalse(free_info["has_gemini4"])
+        self.assertEqual(free_info["model_tier_source"], "note")
+
+    def test_create_and_bind_clean_ego_profile_allocates_next_number(self):
+        import browser_guard
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "Profile 2").mkdir()
+            (root / "Local State").write_text(json.dumps({"profile": {"info_cache": {"Profile 5": {"name": "old"}}}}), encoding="utf-8")
+            state = {}
+            res = browser_guard.create_and_bind_clean_ego_profile(state, "8-tomyi0701", ego_root=root)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["ego_profile_id"], "Profile 6")
+            self.assertEqual(state["account_ego_profiles"]["8-tomyi0701"], "Profile 6")
+            self.assertTrue((root / "Profile 6" / "Preferences").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
