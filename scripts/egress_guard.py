@@ -499,7 +499,10 @@ def _build_prepend_rules() -> List[str]:
     静态资源（CDN、Cloudflare 挑战页）改走 DIRECT：不参与 AI 身份判定，
     直连反而省出口配额、降延迟，也不会因为走机房节点拉低 IP 信誉。
     """
-    out: List[str] = []
+    out: List[str] = [
+        # 顶部拦截 QUIC (UDP 443)，防止浏览器/客户端通过 HTTP/3 绕过代理规则泄漏
+        "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT",
+    ]
     # 静态资源仍走 AI 出口而非 DIRECT：gstatic.com / storage.googleapis.com 这类
     # 域名在中国大陆根本直连不通，走 DIRECT 只会让反重力拉不到资源、并留下
     # 「Google 域名走国内 IP」的泄漏痕迹。它们不占账号配额，跟着主出口最稳。

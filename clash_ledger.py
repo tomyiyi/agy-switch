@@ -643,6 +643,35 @@ def audit_clash_dual_channel_health(
     hk_grp = proxies.get(HK_AUTO_GROUP_NAME) if isinstance(proxies.get(HK_AUTO_GROUP_NAME), dict) else None
     us_grp = proxies.get(US_AUTO_GROUP_NAME) if isinstance(proxies.get(US_AUTO_GROUP_NAME), dict) else None
     dl_grp = proxies.get(DL_GROUP_NAME) if isinstance(proxies.get(DL_GROUP_NAME), dict) else None
+    isp_grp = proxies.get("🚀 代理出口") if isinstance(proxies.get("🚀 代理出口"), dict) else None
+    gh_dl_grp = proxies.get("📦 GitHub/大流量自动优选") if isinstance(proxies.get("📦 GitHub/大流量自动优选"), dict) else None
+
+    # 2026-12-14 适配「VPS + 静态原生 ISP」精简双通道架构（存在 🚀 代理出口 且无旧 🚀 BiuBiu 组）
+    if isp_grp and not ai_grp:
+        isp_now = str(isp_grp.get("now") or "")
+        gh_now = str(gh_dl_grp.get("now") or "") if gh_dl_grp else ""
+        errors: List[str] = []
+        warns: List[str] = []
+        if mode != "rule":
+            errors.append(f"当前处于 {mode or 'unknown'} 模式（高危换 IP 风险，必须锁定 Rule 模式）")
+        if not isp_now:
+            errors.append("🚀 代理出口 未选中有效节点")
+        elif not _US_NODE_RE.search(isp_now) and "ISP" not in isp_now.upper():
+            warns.append(f"🚀 代理出口 当前节点「{isp_now}」非美区/ISP 标识")
+        if not has_quic_reject:
+            warns.append("规则顶部缺少 UDP 443 (QUIC) REJECT 防漏规则")
+        if not gh_dl_grp or not gh_now:
+            warns.append("未检测到 📦 GitHub/大流量自动优选 分流组")
+        if errors:
+            return {"name": "Clash Rule 模式与双通道防漏哨兵", "status": "error", "detail": "；".join(errors + warns)}
+        if warns:
+            return {"name": "Clash Rule 模式与双通道防漏哨兵", "status": "warn", "detail": "；".join(warns)}
+        return {
+            "name": "Clash Rule 模式与双通道防漏哨兵",
+            "status": "ok",
+            "detail": f"Rule 模式正常 · QUIC 已阻断 · 原生出口={isp_now} · 大流量分流={gh_now}",
+        }
+
     ai_now = str(ai_grp.get("now") or "") if ai_grp else ""
     hk_now = str(hk_grp.get("now") or "") if hk_grp else ""
     us_now = str(us_grp.get("now") or "") if us_grp else ""
