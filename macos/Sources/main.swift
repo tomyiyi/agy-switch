@@ -293,6 +293,88 @@ struct MainRootView: View {
                             .fill(Theme.subtleBg)
                     )
                 }
+
+                // 退出 / 强制退出按钮（aligned with Liquid-Glass-Design-Spec sidebar quit control）
+                if sidebarCollapsed {
+                    Button {
+                        if NSEvent.modifierFlags.contains(.option) {
+                            exit(0)
+                        } else {
+                            NSApp.terminate(nil)
+                        }
+                    } label: {
+                        Image(systemName: "power")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.statusErr)
+                            .frame(width: 34, height: 30)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Theme.statusErr.opacity(0.10))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(Theme.statusErr.opacity(0.24), lineWidth: 0.5)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("退出 AGY Switch（按住 ⌥ Option 点击强制退出）")
+                    .contextMenu {
+                        Button("退出 AGY Switch") { NSApp.terminate(nil) }
+                        Button("强制退出（立即终止）") { exit(0) }
+                    }
+                } else {
+                    HStack(spacing: 6) {
+                        Button {
+                            NSApp.terminate(nil)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "power")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("退出")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Theme.subtleBg)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(Theme.border, lineWidth: 0.5)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("正常退出 AGY Switch (⌘Q)")
+
+                        Button {
+                            exit(0)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "xmark.octagon.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("强制退出")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(Theme.statusErr)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Theme.statusErr.opacity(0.10))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(Theme.statusErr.opacity(0.25), lineWidth: 0.5)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("立即强制终止 AGY Switch 进程（不等待后台任务，⌥⌘Q）")
+                    }
+                }
             }
             .padding(.horizontal, sidebarCollapsed ? 8 : 10)
             .padding(.vertical, 10)
@@ -877,6 +959,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let quitItem = NSMenuItem(title: "退出 AGY Switch", action: #selector(menuQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
+
+        let forceQuitItem = NSMenuItem(title: "强制退出 AGY Switch", action: #selector(menuForceQuit), keyEquivalent: "q")
+        forceQuitItem.keyEquivalentModifierMask = [.command, .option]
+        forceQuitItem.target = self
+        menu.addItem(forceQuitItem)
     }
 
     @objc private func menuQuickRelay() {
@@ -934,6 +1021,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func menuQuit() {
         NSApp.terminate(nil)
+    }
+
+    @objc private func menuForceQuit() {
+        exit(0)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
