@@ -1,11 +1,20 @@
-# ⚡ AGY Switch
+<p align="center">
+  <img src="antigravity-plugin/assets/logo.svg" width="112" height="112" alt="AGY Switch Liquid Glass Logo" />
+</p>
 
-> 专为 **macOS + Antigravity** 打造的原生多账号隔离池管理与**跨家庭组智能工作接力**工具。
-> 零第三方依赖（模块化 SwiftUI 原生桌面端 + Python 3 标准库后端），低内存、无浏览器外壳、严守本地只读安全边界。
+<h1 align="center">AGY Switch</h1>
 
-![Version](https://img.shields.io/badge/version-v8.9.7-111827?style=flat-square)
-![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-0071E3?style=flat-square)
-![Stack](https://img.shields.io/badge/stack-SwiftUI%20%2B%20Python%203-10B981?style=flat-square)
+<p align="center">
+  专为 <strong>macOS + Antigravity</strong> 打造的原生多账号隔离池管理与<strong>跨家庭组智能工作接力</strong>工具<br/>
+  零第三方依赖（SwiftUI 原生桌面端 + Python 3 标准库后端）· 纯本地只读 · 严守零风控安全边界
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/version-v8.9.7-111827?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/platform-macOS%2014%2B-0071E3?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/stack-SwiftUI%20%2B%20Python%203-10B981?style=flat-square" alt="Stack" />
+  <img src="https://img.shields.io/badge/design-Liquid%20Glass-5C94FA?style=flat-square" alt="Liquid Glass" />
+</p>
 
 ## 核心能力（v8.9.7）
 

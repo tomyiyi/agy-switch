@@ -1,14 +1,90 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#1e293b"/>
+    <linearGradient id="obsidianBase" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#121B33"/>
+      <stop offset="55%" stop-color="#0E1325"/>
+      <stop offset="100%" stop-color="#090B16"/>
     </linearGradient>
-    <linearGradient id="bolt" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#34d399"/>
+    <radialGradient id="auroraCyan" cx="0.24" cy="0.20" r="0.65">
+      <stop offset="0%" stop-color="#52D1EB" stop-opacity="0.55"/>
+      <stop offset="48%" stop-color="#2663EB" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#2663EB" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="auroraViolet" cx="0.82" cy="0.80" r="0.58">
+      <stop offset="0%" stop-color="#AD8FFF" stop-opacity="0.44"/>
+      <stop offset="50%" stop-color="#4F45E6" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#4F45E6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="auroraEmerald" cx="0.22" cy="0.82" r="0.48">
+      <stop offset="0%" stop-color="#4CDB90" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#2EDB7A" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#2EDB7A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glassPlateFill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="50%" stop-color="#D9F0FF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.02"/>
     </linearGradient>
+    <linearGradient id="topLitRim" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.48"/>
+      <stop offset="50%" stop-color="#B8E0FF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="topArcGrad" x1="0" y1="0" x2="1" y2="0.6">
+      <stop offset="0%" stop-color="#52D1EB"/>
+      <stop offset="50%" stop-color="#EBF7FF"/>
+      <stop offset="100%" stop-color="#5C94FA"/>
+    </linearGradient>
+    <linearGradient id="bottomArcGrad" x1="0" y1="0.4" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4CDB90"/>
+      <stop offset="52%" stop-color="#DBF0FF" stop-opacity="0.8"/>
+      <stop offset="100%" stop-color="#AD8FFF"/>
+    </linearGradient>
+    <linearGradient id="boltGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#F2FAFF"/>
+      <stop offset="100%" stop-color="#C2EDFF"/>
+    </linearGradient>
+    <radialGradient id="emeraldHalo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#4CDB90" stop-opacity="0.65"/>
+      <stop offset="55%" stop-color="#2EDB7A" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#2EDB7A" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="boltShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000D29" flood-opacity="0.55"/>
+    </filter>
+    <clipPath id="outerClip">
+      <rect x="16" y="16" width="224" height="224" rx="52"/>
+    </clipPath>
   </defs>
-  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
-  <path d="M35 12L17 35h13l-3 17 20-24H34l1-16z" fill="url(#bolt)"/>
+
+  <!-- Outer Liquid Glass Squircle -->
+  <g clip-path="url(#outerClip)">
+    <rect x="16" y="16" width="224" height="224" fill="url(#obsidianBase)"/>
+    <rect x="16" y="16" width="224" height="224" fill="url(#auroraCyan)"/>
+    <rect x="16" y="16" width="224" height="224" fill="url(#auroraViolet)"/>
+    <rect x="16" y="16" width="224" height="224" fill="url(#auroraEmerald)"/>
+
+    <!-- Concentric Inner Glass Plate (R_inner = 52 - 20 = 32) -->
+    <rect x="36" y="36" width="184" height="184" rx="32" fill="url(#glassPlateFill)" stroke="url(#topLitRim)" stroke-width="1.2"/>
+
+    <!-- Dual Relay Orbit Arcs -->
+    <path d="M 71.2 103.8 A 62 62 0 0 1 184.8 103.8" fill="none" stroke="url(#topArcGrad)" stroke-width="6" stroke-linecap="round"/>
+    <path d="M 184.8 152.2 A 62 62 0 0 1 71.2 152.2" fill="none" stroke="url(#bottomArcGrad)" stroke-width="6" stroke-linecap="round"/>
+
+    <!-- Luminous Emerald Relay Nodes -->
+    <circle cx="184.8" cy="103.8" r="16" fill="url(#emeraldHalo)"/>
+    <circle cx="184.8" cy="103.8" r="6.2" fill="#4CDB90" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="0.9"/>
+    <ellipse cx="183.2" cy="101.6" rx="2.1" ry="1.4" fill="#FFFFFF" fill-opacity="0.78"/>
+
+    <circle cx="71.2" cy="152.2" r="16" fill="url(#emeraldHalo)"/>
+    <circle cx="71.2" cy="152.2" r="6.2" fill="#4CDB90" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="0.9"/>
+    <ellipse cx="69.6" cy="150.0" rx="2.1" ry="1.4" fill="#FFFFFF" fill-opacity="0.78"/>
+
+    <!-- Center Sculpted Liquid Glass Lightning Bolt -->
+    <path d="M 135.5 84 L 100 130.5 H 124.8 L 119.5 172 L 156 125.5 H 131.2 Z" fill="url(#boltGrad)" stroke="#FFFFFF" stroke-opacity="0.85" stroke-width="0.8" stroke-linejoin="round" filter="url(#boltShadow)"/>
+  </g>
+
+  <!-- Outer Top-Lit Specular Rim -->
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="none" stroke="url(#topLitRim)" stroke-width="1.8"/>
 </svg>
