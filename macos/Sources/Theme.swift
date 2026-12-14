@@ -128,15 +128,21 @@ struct BentoCard<Content: View>: View {
         }
         .padding(compact ? Theme.compactPadding : Theme.cardPadding)
         .frame(maxWidth: .infinity, maxHeight: fillHeight ? .infinity : nil, alignment: .topLeading)
-        .background(Theme.cardBg)
-        .overlay(alignment: .top) {
-            if let accent = topAccent {
-                LinearGradient(
-                    colors: [accent.opacity(0.95), accent.opacity(0.55)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(height: 2)
+        .background {
+            ZStack(alignment: .top) {
+                Theme.cardBg
+                if let accent = topAccent {
+                    RadialGradient(
+                        colors: [
+                            accent.opacity(colorScheme == .dark ? 0.08 : 0.035),
+                            .clear
+                        ],
+                        center: .top,
+                        startRadius: 4,
+                        endRadius: 160
+                    )
+                    .allowsHitTesting(false)
+                }
             }
         }
         .clipShape(shape)
@@ -156,18 +162,19 @@ struct BentoCard<Content: View>: View {
     }
 }
 
-// MARK: - 发光语义状态圆点（components.md §2：6–7px 语义圆点 + 柔光晕）
+// MARK: - 语义状态圆点（暗色带柔光晕，浅色保持锐利无脏边）
 struct StatusDot: View {
     let color: Color
     let label: String
     var size: CGFloat = 7
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 6) {
             Circle()
                 .fill(color)
                 .frame(width: size, height: size)
-                .shadow(color: color.opacity(0.55), radius: 3, x: 0, y: 0)
+                .shadow(color: colorScheme == .dark ? color.opacity(0.55) : .clear, radius: colorScheme == .dark ? 3 : 0, x: 0, y: 0)
             Text(label)
                 .font(Theme.metaFont.monospacedDigit())
                 .foregroundStyle(Theme.textSecondary)

@@ -133,9 +133,12 @@ struct PrimaryPillButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
+        let labelInk: Color = (tint == Theme.statusWarn)
+            ? Color(red: 0.10, green: 0.08, blue: 0.02)
+            : .white
         let baseLabel = configuration.label
             .font(compact ? .system(size: 11, weight: .semibold) : .system(size: 13, weight: .semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(labelInk)
             .padding(.horizontal, compact ? 12 : 16)
             .padding(.vertical, compact ? 5 : 8)
 

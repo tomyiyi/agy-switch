@@ -1,26 +1,37 @@
 # AGY Switch 视觉宪法 (v8.9.7)
 
-> 每次修改 AGY Switch UI 必须遵守本规范，并联动 `.agents/skills/swiftui-pro` 与 `.agents/skills/swiftui-expert`。
+> 每次修改 AGY Switch UI 必须遵守本规范，并联动项目内 5 套设计/工程 Skill：
+> - `.agents/skills/liquid-glass-design-spec`（macOS 26+ 原生 Liquid Glass 光学规范与 `tokens.json`）
+> - `.agents/skills/impeccable`（**Operate** 模式克制美学、`craft-floor.md`、`/critique`、`/audit`、`/polish`）
+> - `.agents/skills/ui-ux-pro-max`（10 级 UX 优先级、防截断/热区/对比度与高密度仪表盘规范）
+> - `.agents/skills/swiftui-expert` & `.agents/skills/swiftui-pro`（SwiftUI 现代性能与布局）
 
-## 1. 色彩克制原则（90 / 10 法则）
-- **90% 中性底座**：画布与卡片保持低饱和中性灰/深炭，杜绝“彩虹卡片病”。
-  - Light：画布 `#F5F6F8`，卡片 `#FFFFFF`，极细边框 `black @ 7%`。
-  - Dark：画布 `#111215`，卡片 `#181A1F`，极细边框 `white @ 8%`。
-- **10% 焦点信号**：每张卡片最多保留 **1 个主状态色** + **1 个模型微点**：
-  - 当前运行：`#2F6FED`（静谧蓝）
-  - 跨组首选 / 满血：`#16A34A` / `#22C55E`（翡翠绿）
-  - Gemini 4 标识：`#8B5CF6`（棱镜紫）
-  - 冷却 / 耗尽 / 异常：`#EF4444`（警示红）
-  - 配速偏紧 / G3.8 / 待验证：`#F59E0B`（琥珀橙）
-- **次要信息降噪**：家庭组编号、独享标记、历史轮次、备注统一使用低饱和灰度胶囊（`primary @ 6%` 背景 + `.secondary` 文字），绝不抢主视觉。
+## 1. 表面模式与视觉定位（Operate Mode + Liquid Glass）
+- **核心模式 = `Operate`（高频效率工具）**：以秒级扫视可读性、确定性状态反馈、零视觉噪音为第一优先级；美感体现在**精密几何、克制玻璃、清晰层级**，而非装饰性特效。
+- **光学四层分工（严禁「玻璃叠玻璃」）**：
+  1. **画布底幕**：`LiquidAuroraCanvasBackground`（Dark `#0B0D15` 叠加克制 `brandBlue / cyan / violet` 微极光折射源；Light `#F6F7FA` 洁净浅灰）。
+  2. **阅读卡片层（非玻璃）**：`BentoCard` 使用单层内嵌卡 + `0.5pt` 顶部受光渐隐发丝描边（`radius.xl = 16pt`，Apple `.continuous` 连续曲率），**禁止在卡片内嵌套多层灰底子卡，禁止在圆角卡顶部/左侧贴装饰性单边色条**。
+  3. **交互玻璃层**：仅用于主/次胶囊按钮、侧栏选中态、浮动 Toast 等独立交互控件；macOS 26+ 使用原生 `.glassEffect(..., in: Capsule/RoundedRectangle)`（仅传入解析原生形状），相邻玻璃控件用 `GlassEffectContainer` 编组；原生 `.toolbar` 已自带系统玻璃外壳时，**内部绝不再套 `.agyGlassCapsule`**。
+  4. **四态无障碍降级**：macOS 26+ 原生玻璃 → macOS 14–15 `.ultraThinMaterial` → 降低透明度实心高对比度 → 减弱动态锁死 `scale = 1.0`。
 
-## 2. 布局与信息密度（去套娃 + 原生融合）
-- **原生 `.toolbar` 融合**：全局遥测（可接力数、Clash 节点哨兵、3TB 在线、工作区、刷新、Inspector 开关）放入 macOS 原生标题栏 `.toolbar`，禁止在标题栏下再叠一层假状态条。
-- **卡片去套娃**：禁止在账号卡片内再嵌套多层灰底子卡片；改用 `等宽大数字 + 1px 细分割线 + 3pt 微缩进度条`，单卡高度控制在 `~145pt`，同一行所有卡片 `.frame(maxHeight: .infinity, alignment: .topLeading)` 严格等高对齐。
-- **响应式防挤压**：工具栏按职责分两行，所有按钮/胶囊强制 `.fixedSize(horizontal: true, vertical: false)`，在 `760px` 并屏窄窗与 `1600px+` 全屏下均零重叠、零竖排、零裁字。
-- **主从 Inspector 抽屉**：点选账号卡片直接在右侧 `.inspector` 面板完成模型版本切换、家庭组与备注编辑、5h/7d 余量校准，减少弹窗打断。
+## 2. 收敛色板与排版标尺（对齐 `tokens.json`）
+- **唯一语义色令牌（禁止散落硬编码 Hex）**：
+  - 品牌蓝 / 焦点：`#5C94FA`（`Theme.accent`）
+  - 正常 / 可接力 / 满血：`#4CDB90`（`Theme.statusOk`）
+  - 预警 / 配速偏紧 / 待核验：`#FABE52`（`Theme.statusWarn`）
+  - 阻断 / 混登 / 泄漏：`#FF7A75`（`Theme.statusErr`）
+  - 极光辅色：`#AD8FFF`（紫罗兰）、`#52D1EB`（冰青）
+- **排版与数字规范**：
+  - 所有 KPI、配额百分比、倒计时、并发数强制 `.monospacedDigit()`，防数值跳动。
+  - 控制高度收敛为 `20 / 28 / 36 / 44pt`；同心嵌套圆角满足 $R_{\text{inner}} = \max(0, R_{\text{outer}} - \text{inset})$。
+  - 禁止用 Emoji 代替功能图标，统一使用 SF Symbols 或自绘矢量 SVG。
 
-## 3. 工程质量与交付门禁
-1. **系统 Python 3.9 强制跑测**：每次改动 `server.py` 必须用 `/usr/bin/python3 -m unittest discover -s tests -v`（而非仅用 Homebrew Python 3.14）验证通过。
-2. **绝不静默吞错**：`SwitchStore` 所有 `JSONDecoder().decode` 必须捕获错误并暴露给界面状态栏/Toast，严禁 `try?` 吞错导致白屏。
-3. **双态校验**：UI 改动必须支持 Light / Dark 双色外观，并在并屏窄窗与全屏宽窗下均无截断后交付。
+## 3. 布局防错位与 UX 硬红线（`impeccable` + `ui-ux-pro-max`）
+- **同行卡片严格等高**：并排卡片使用 `HStack(alignment: .top)` + `.fixedSize(horizontal: false, vertical: true)` + `BentoCard(fillHeight: true)`，底部操作栏必须齐平。
+- **零截断、零竖排折行**：所有胶囊按钮、状态圆点、菜单触发器强制 `.lineLimit(1)` + `.fixedSize(horizontal: true, vertical: false)`；侧栏宽度不低于 `198pt` 确保品牌名与栏目完整展示。
+- **操作可预期 + 状态完整**：每个页面覆盖 Loading / Empty / Error / Busy 四态；错误提示同时说明「原因 + 一键恢复动作」。
+
+## 4. 视觉与工程交付门禁（缺一不可）
+1. **真窗口截图核验**：每次改动 SwiftUI 界面后，必须 `./build.sh` 编译安装并抓取运行中窗口的真实截图，按 `impeccable/reference/craft-floor.md` 逐项核查对齐、截断、对比度、Light/Dark 双态后再汇报。
+2. **零警告与全量单测**：`/usr/bin/python3 -m unittest discover -s tests -v` 全绿 + `./build.sh` 0 错误 0 警告。
+3. **绝不静默吞错**：`SwitchStore` 所有 `JSONDecoder().decode` 必须捕获错误并暴露给界面状态栏/Toast。

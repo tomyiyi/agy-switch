@@ -246,6 +246,7 @@ struct DashboardHeroBento: View {
                     }
                     Spacer(minLength: 0)
                 }
+                .agyGlassGroup(spacing: 8)
 
                 // 接力决策结论（由 relay_strategy 计算，纯本地只读）
                 if let plan = store.status?.relay_plan {
@@ -396,9 +397,10 @@ struct DashboardHeroBento: View {
                 Spacer(minLength: 2)
 
                 Rectangle()
-                    .fill(Theme.border)
-                    .frame(height: 1)
+                    .fill(Theme.hairline)
+                    .frame(height: 0.5)
 
+                let doctorCount = store.doctor?.checks.count ?? 18
                 HStack(spacing: 8) {
                     Button {
                         let path = (NSHomeDirectory() as NSString).appendingPathComponent(".agy-switch")
@@ -412,7 +414,7 @@ struct DashboardHeroBento: View {
                     Button {
                         store.runDoctor()
                     } label: {
-                        Label("运行 16 项体检", systemImage: "stethoscope")
+                        Label("运行 \(doctorCount) 项体检", systemImage: "stethoscope")
                             .lineLimit(1)
                     }
                     .buttonStyle(SubtlePillButtonStyle())
@@ -420,6 +422,7 @@ struct DashboardHeroBento: View {
 
                     Spacer(minLength: 0)
                 }
+                .agyGlassGroup(spacing: 8)
             }
         }
     }
