@@ -163,6 +163,7 @@ OPENAI_EGRESS = "🔍 Google"
 # 候选出口组，按优先级排列。换订阅后自动挑第一个存在的。
 _EGRESS_GROUP_CANDIDATES = [
     "🔍 Google",        # cnix-原订阅
+    "🚀 代理出口",       # Tom-AI-Personal-1T.yaml（个人 VPS / 1024Proxy 链式）
     "🚀 BiuBiu",        # BiuBiu / BiuBiu -清洗
     "♻️ 美区自动",       # BiuBiu fallback 组
     "♻️ 美港自动",
@@ -212,6 +213,7 @@ HOSTILE_NODE_TOKENS = ("香港", "HK ", "HK-", "VPS", "Hysteria")
 OFFICIAL_PAGES = {
     "antigravity_terms": "https://antigravity.google/terms",
     "antigravity_docs": "https://antigravity.google/docs",
+    "antigravity_releases": "https://antigravity.google/releases",
     "google_suspicious_activity": "https://support.google.com/accounts/answer/140921",
 }
 
@@ -324,7 +326,7 @@ def audit(verbose: bool = True) -> Dict[str, Any]:
         cur_node = str(grp.get("now") or "")
         if grp.get("type") != "Selector":
             problems.append(f"{EGRESS_GROUP} 类型是 {grp.get('type')}，不是 Selector —— 无法手动固定")
-        if any(tok.lower() in cur_node.lower() for tok in HOSTILE_NODE_TOKENS):
+        if any(tok.lower() in cur_node.lower() for tok in HOSTILE_NODE_TOKENS) and "1024proxy" not in cur_node.lower() and "原生isp" not in cur_node.lower():
             problems.append(f"{EGRESS_GROUP} 当前落在 {cur_node}，属于香港/VPS 节点，必须换掉")
         elif "CNIX" in cur_node:
             warnings.append(
@@ -362,11 +364,40 @@ def audit(verbose: bool = True) -> Dict[str, Any]:
         detail = "; ".join(f"{n}←{','.join(sorted(h)[:3])}" for n, h in openai_nodes.items())
         warnings.append(f"[OpenAI] 出口分散: 同时走 {len(openai_nodes)} 个节点 → {detail}")
 
+    # ④ 静态 ISP / DNS / 国内直连健康检查（2026-12-14 实战防坑）
+    dns_cfg_path = CLASH_DIR / "dns_config.yaml"
+    if dns_cfg_path.exists():
+        try:
+            dns_txt = dns_cfg_path.read_text(encoding="utf-8", errors="ignore")
+            if re.search(r"^\s*-\s*['\"]?\+?\.?cloudflare\.com['\"]?\s*$", dns_txt, flags=re.M):
+                problems.append(
+                    "dns_config.yaml 的 fake-ip-filter 含过宽的 +.cloudflare.com，"
+                    "会导致 challenges.cloudflare.com 用国内 DNS 解析并引发人机验证死循环"
+                )
+        except Exception:
+            pass
+
+    direct_grp = proxies.get("🎯 国内直连")
+    if isinstance(direct_grp, dict) and str(direct_grp.get("now") or "") not in ("", "DIRECT"):
+        problems.append(
+            f"🎯 国内直连 当前误选为 {direct_grp.get('now')}，应切回 DIRECT 避免国内大流量挤爆代理通道"
+        )
+
+    egress_active_conns = sum(
+        1 for v in conns if cur_node and (v.get("chains") or [""])[0] == cur_node
+    )
+    if cur_node and ("1024proxy" in cur_node.lower() or "原生isp" in cur_node.lower()) and egress_active_conns > 150:
+        warnings.append(
+            f"静态 ISP 节点 {cur_node} 当前活跃并发 {egress_active_conns} 条（>150），"
+            "单 IP 住宅代理高并发易触发断流，建议把大流量/非 AI 站点分流出去"
+        )
+
     result = {
         "ok": not problems,
         "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "egress_group": EGRESS_GROUP,
         "egress_node": cur_node,
+        "egress_active_conns": egress_active_conns,
         "openai_egress": OPENAI_EGRESS,
         "rules_total": len(rules),
         "ai_domain_rules_ok": rule_ok,
@@ -380,7 +411,7 @@ def audit(verbose: bool = True) -> Dict[str, Any]:
 
     if verbose:
         print(f"AI 出口一致性审计  {result['checked_at']}")
-        print(f"  出口组      {EGRESS_GROUP} → {cur_node or '(未知)'}")
+        print(f"  出口组      {EGRESS_GROUP} → {cur_node or '(未知)'}（并发 {egress_active_conns} 条）")
         print(f"  规则指向    {rule_ok}/{len(AI_DOMAIN_SUFFIXES)} 个 AI 域名指向正确")
         print(f"  运行时规则  {len(rules)} 条")
         if by_node:
@@ -466,9 +497,9 @@ def _build_prepend_rules() -> List[str]:
     # 「Google 域名走国内 IP」的泄漏痕迹。它们不占账号配额，跟着主出口最稳。
     for d in STATIC_EXEMPT_SUFFIXES:
         out.append(f"DOMAIN-SUFFIX,{d},{EGRESS_GROUP}")
-    # Cloudflare 人机验证页例外：不带账号身份，直连可通，走代理只是白烧流量
+    # Cloudflare 人机验证页必须与主站同出口（绝不能走 DIRECT，否则主站美区 IP + 验证框中国 IP 必触发 Turnstile 无限转圈）
     for d in CF_CHALLENGE_SUFFIXES:
-        out.append(f"DOMAIN-SUFFIX,{d},DIRECT")
+        out.append(f"DOMAIN-SUFFIX,{d},{EGRESS_GROUP}")
     # .google 是 Google 自有的 gTLD，整段归 Google 出口
     out.append(f"DOMAIN-SUFFIX,google,{EGRESS_GROUP}")
     for p in GOOGLE_PROCESS_NAMES:
@@ -895,15 +926,59 @@ def heal(allow_switch: bool = False) -> Dict[str, Any]:
 # ── 官方资料监控 ──────────────────────────────────────────────────────
 
 
+def _detect_http_proxy() -> str:
+    """在未开 TUN 仅开系统代理时，为后台 curl 自动读取 macOS HTTPProxy。"""
+    import subprocess
+
+    for env_key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            return val
+    try:
+        out = subprocess.run(["scutil", "--proxy"], capture_output=True, text=True, timeout=3).stdout or ""
+        if re.search(r"HTTPSEnable\s*:\s*1", out):
+            host_m = re.search(r"HTTPSProxy\s*:\s*(\S+)", out)
+            port_m = re.search(r"HTTPSPort\s*:\s*(\d+)", out)
+            if host_m and port_m:
+                return f"http://{host_m.group(1)}:{port_m.group(1)}"
+        if re.search(r"HTTPEnable\s*:\s*1", out):
+            host_m = re.search(r"HTTPProxy\s*:\s*(\S+)", out)
+            port_m = re.search(r"HTTPPort\s*:\s*(\d+)", out)
+            if host_m and port_m:
+                return f"http://{host_m.group(1)}:{port_m.group(1)}"
+    except Exception:
+        pass
+    return ""
+
+
+def _notify_macos(title: str, message: str) -> None:
+    """发送 macOS 原生通知（静默容错，无外部依赖）。"""
+    import subprocess
+
+    safe_title = title.replace("\\", "\\\\").replace('"', '\\"')
+    safe_msg = message.replace("\\", "\\\\").replace('"', '\\"')
+    try:
+        subprocess.run(
+            ["osascript", "-e", f'display notification "{safe_msg}" with title "{safe_title}"'],
+            capture_output=True, text=True, timeout=5,
+        )
+    except Exception:
+        pass
+
+
 def _fetch_text(url: str, timeout: int = 20) -> str:
     import subprocess
 
+    cmd = [
+        "curl", "-sSL", "--max-time", str(timeout), "-A",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+    ]
+    proxy = _detect_http_proxy()
+    if proxy:
+        cmd.extend(["-x", proxy])
+    cmd.append(url)
     try:
-        r = subprocess.run(
-            ["curl", "-sSL", "--max-time", str(timeout), "-A",
-             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120 Safari/537.36", url],
-            capture_output=True, text=True, timeout=timeout + 5,
-        )
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5)
         return r.stdout or ""
     except Exception:
         return ""
@@ -918,7 +993,7 @@ def _normalize(html: str) -> str:
 
 
 def watch_official(write: bool = True) -> Dict[str, Any]:
-    """抓官方页面，正文摘要变化即告警。第一次运行只建立基线。"""
+    """抓官方页面，正文摘要变化即告警并弹 macOS 通知。第一次运行只建立基线。"""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     prev: Dict[str, Any] = {}
     if OFFICIAL_SNAPSHOT.exists():
@@ -926,6 +1001,7 @@ def watch_official(write: bool = True) -> Dict[str, Any]:
             prev = json.loads(OFFICIAL_SNAPSHOT.read_text(encoding="utf-8"))
         except Exception:
             prev = {}
+    prev_pages: Dict[str, Any] = prev.get("pages") if isinstance(prev.get("pages"), dict) else prev
 
     now: Dict[str, Any] = {}
     changed: List[str] = []
@@ -935,8 +1011,8 @@ def watch_official(write: bool = True) -> Dict[str, Any]:
         raw = _fetch_text(url)
         if not raw or len(raw) < 500:
             failed.append(name)
-            if name in prev:
-                now[name] = prev[name]
+            if name in prev_pages:
+                now[name] = prev_pages[name]
             continue
         text = _normalize(raw)
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
@@ -948,7 +1024,7 @@ def watch_official(write: bool = True) -> Dict[str, Any]:
             "head": text[:280],
         }
         now[name] = item
-        old = prev.get(name) or {}
+        old = prev_pages.get(name) or {}
         if old.get("digest") and old["digest"] != digest:
             changed.append(name)
 
@@ -957,7 +1033,7 @@ def watch_official(write: bool = True) -> Dict[str, Any]:
         "changed": changed,
         "failed": failed,
         "pages": now,
-        "baseline_created": not prev,
+        "baseline_created": not prev_pages,
     }
     if write:
         OFFICIAL_SNAPSHOT.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -974,6 +1050,10 @@ def watch_official(write: bool = True) -> Dict[str, Any]:
         print("\n  ⚠ 官方条款/文档已变化，需要人工复核：")
         for c in changed:
             print(f"    · {c} {OFFICIAL_PAGES[c]}")
+        _notify_macos(
+            "AGY Switch 官方条款/发版更新",
+            "检测到变化：" + "、".join(changed) + "，请查看 official_watch.log",
+        )
     return result
 
 
