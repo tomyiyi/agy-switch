@@ -431,13 +431,14 @@ struct MainRootView: View {
             }
         }
         .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
+            ToolbarItemGroup(placement: .principal) {
                 let accounts = store.status?.accounts ?? []
                 let effectiveAccounts = accounts.filter { !$0.isDuplicate }
                 let readyCnt = effectiveAccounts.filter { $0.isRelayReady }.count
 
                 StatusDot(color: Theme.statusOk, label: "\(readyCnt)/\(effectiveAccounts.count)", size: 6)
                     .padding(.horizontal, 6)
+                    .fixedSize(horizontal: true, vertical: false)
                     .agyA11yCombine("可接力账号 \(readyCnt) / 共 \(effectiveAccounts.count)")
                     .help("当前可接力账号 \(readyCnt) / \(effectiveAccounts.count)")
 
@@ -453,17 +454,13 @@ struct MainRootView: View {
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
-                        .frame(maxWidth: 240, alignment: .leading)
+                        .frame(maxWidth: 320, alignment: .leading)
                     }
                     .help(net.helpDetail)
                     .popover(isPresented: $showToolbarNetworkPopover, arrowEdge: .bottom) {
                         NetworkSentinelPopover(store: store)
                     }
                 }
-            }
-
-            if #available(macOS 26.0, *) {
-                ToolbarSpacer(.flexible)
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
