@@ -431,17 +431,15 @@ struct MainRootView: View {
             }
         }
         .toolbar {
-            ToolbarItemGroup(placement: .automatic) {
+            ToolbarItemGroup(placement: .navigation) {
                 let accounts = store.status?.accounts ?? []
                 let effectiveAccounts = accounts.filter { !$0.isDuplicate }
                 let readyCnt = effectiveAccounts.filter { $0.isRelayReady }.count
-                let hasDoctorAlert = (store.doctor?.checks.contains { $0.status != "ok" } ?? false)
-                    || (store.browserMatrix?.browsers.contains { $0.mixed_count > 0 } ?? false)
 
                 StatusDot(color: Theme.statusOk, label: "\(readyCnt)/\(effectiveAccounts.count)", size: 6)
                     .padding(.horizontal, 6)
                     .agyA11yCombine("可接力账号 \(readyCnt) / 共 \(effectiveAccounts.count)")
-                .help("当前可接力账号 \(readyCnt) / \(effectiveAccounts.count)")
+                    .help("当前可接力账号 \(readyCnt) / \(effectiveAccounts.count)")
 
                 if let net = store.networkStatus ?? store.status?.network {
                     Button(action: { showToolbarNetworkPopover.toggle() }) {
@@ -453,13 +451,24 @@ struct MainRootView: View {
                                 .font(Theme.metaFont)
                                 .foregroundStyle(Theme.textPrimary)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
+                        .frame(maxWidth: 240, alignment: .leading)
                     }
                     .help(net.helpDetail)
                     .popover(isPresented: $showToolbarNetworkPopover, arrowEdge: .bottom) {
                         NetworkSentinelPopover(store: store)
                     }
                 }
+            }
+
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.flexible)
+            }
+
+            ToolbarItemGroup(placement: .primaryAction) {
+                let hasDoctorAlert = (store.doctor?.checks.contains { $0.status != "ok" } ?? false)
+                    || (store.browserMatrix?.browsers.contains { $0.mixed_count > 0 } ?? false)
 
                 Button {
                     store.refresh(showFeedback: true)

@@ -140,8 +140,8 @@ struct DashboardView: View {
                         }
                         .frame(height: 11)
 
-                        // 2×2 四段精准成分方阵
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                        // 2×2 四段精准成分方阵（列间 24pt 呼吸间距，防数值与右列圆点相撞）
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 24), GridItem(.flexible())], spacing: 8) {
                             HStack(spacing: 5) {
                                 Circle().fill(DS.brandPurple).frame(width: 6, height: 6)
                                 Text("规则").font(.system(size: 10)).foregroundColor(.secondary)
