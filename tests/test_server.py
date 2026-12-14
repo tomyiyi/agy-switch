@@ -2050,6 +2050,36 @@ class TestAgySwitchEngine(unittest.TestCase):
         ranked = server.pick_best_candidates(accounts, "cur")
         self.assertEqual([a["id"] for a in ranked], ["main"])
 
+    def test_egress_preflight_guard_allows_single_exit_node(self):
+        proxies = {"🚀 代理出口": {"now": "🏡 美国-洛杉矶原生ISP"}}
+        conns = [
+            {"metadata": {"host": "accounts.google.com"}, "chains": ["🏡 美国-洛杉矶原生ISP", "🚀 代理出口"]},
+            {"metadata": {"host": "aicode.googleapis.com"}, "chains": ["🚀 代理出口"]},
+            {"metadata": {"host": "www.baidu.com"}, "chains": ["DIRECT"]},
+        ]
+        res = server.check_egress_preflight_guard(connections=conns, proxies=proxies)
+        self.assertFalse(res["blocked"])
+        self.assertEqual(res["nodes"], ["🏡 美国-洛杉矶原生ISP"])
+
+    def test_egress_preflight_guard_blocks_direct_leak(self):
+        conns = [
+            {"metadata": {"host": "aicode.googleapis.com"}, "chains": ["DIRECT"]},
+        ]
+        res = server.check_egress_preflight_guard(connections=conns, proxies={})
+        self.assertTrue(res["blocked"])
+        self.assertEqual(res["code"], "EGRESS_LEAK_BLOCKED")
+        self.assertIn("aicode.googleapis.com", res["leaks"])
+
+    def test_egress_preflight_guard_blocks_split_egress(self):
+        conns = [
+            {"metadata": {"host": "accounts.google.com"}, "chains": ["🏡 美国-洛杉矶原生ISP"]},
+            {"metadata": {"host": "policies.google.com"}, "chains": ["🇺🇸 美国-个人专线"]},
+        ]
+        res = server.check_egress_preflight_guard(connections=conns, proxies={})
+        self.assertTrue(res["blocked"])
+        self.assertEqual(res["code"], "EGRESS_SPLIT_BLOCKED")
+        self.assertEqual(len(res["nodes"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

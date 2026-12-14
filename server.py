@@ -35,7 +35,7 @@ import browser_guard
 import clash_ledger
 import fleet_telemetry
 
-APP_VERSION = "8.7.1"
+APP_VERSION = "8.9.6"
 DIRTY_EXIT_IPS = {
     "38.114.92.97",    # CNIX 16 个普通美区节点共用风控脏 IP
     "142.252.100.67",  # CNIX 2.4TB 21 个美区节点共用 EGIHosting 机房 IP（高延迟丢包）
@@ -5503,6 +5503,107 @@ def check_account_country_guard(state: dict, actual_country: str, target_id: str
     }
 
 
+_EGRESS_AI_AUTH_SUFFIXES = (
+    "antigravity.google",
+    "gemini.google.com",
+    "accounts.google.com",
+    "aistudio.google.com",
+    "notebooklm.google.com",
+    "aicode.googleapis.com",
+    "jetski-webchannel.googleapis.com",
+    "cloudcode-pa.googleapis.com",
+    "daily-cloudcode-pa.googleapis.com",
+    "aisandbox-pa.googleapis.com",
+    "generativelanguage.googleapis.com",
+    "oauth2.googleapis.com",
+    "policies.google.com",
+    "myaccount.google.com",
+    "payments.google.com",
+    "chatgpt.com",
+    "openai.com",
+    "api.openai.com",
+    "auth.openai.com",
+)
+
+
+def _resolve_proxy_leaf(name: str, proxies: dict) -> str:
+    cur = str(name or "").strip()
+    seen = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        info = proxies.get(cur)
+        if not isinstance(info, dict):
+            break
+        nxt = str(info.get("now") or "").strip()
+        if not nxt:
+            break
+        cur = nxt
+    return cur
+
+
+def check_egress_preflight_guard(
+    connections: Optional[list] = None,
+    proxies: Optional[dict] = None,
+) -> dict:
+    """切号前纯本地只读出口预检：检查 AI 认证域是否存在 DIRECT 泄漏或跨节点出口分裂。"""
+    if connections is None or proxies is None:
+        try:
+            sock = detect_clash_socket()
+            if not sock:
+                return {"blocked": False, "code": "", "reason": "", "leaks": [], "nodes": []}
+            if connections is None:
+                c_code, c_data = _clash_request(sock, "GET", "/connections", timeout=1.5)
+                if c_code != 200 or not isinstance(c_data, dict):
+                    return {"blocked": False, "code": "", "reason": "", "leaks": [], "nodes": []}
+                connections = c_data.get("connections") or []
+            if proxies is None:
+                p_code, p_data = _clash_request(sock, "GET", "/proxies", timeout=1.5)
+                proxies = (p_data.get("proxies") or {}) if (p_code == 200 and isinstance(p_data, dict)) else {}
+        except Exception:
+            return {"blocked": False, "code": "", "reason": "", "leaks": [], "nodes": []}
+
+    leaks: list = []
+    ai_nodes: set = set()
+    for conn in connections:
+        if not isinstance(conn, dict):
+            continue
+        meta = conn.get("metadata") or {}
+        host = str(meta.get("host") or "").strip().lower()
+        if not host:
+            continue
+        if not any(host == suf or host.endswith("." + suf) for suf in _EGRESS_AI_AUTH_SUFFIXES):
+            continue
+        chains = conn.get("chains") or []
+        if not chains:
+            continue
+        leaf = _resolve_proxy_leaf(chains[0], proxies)
+        if leaf.upper() == "DIRECT" or any(str(ch).upper() == "DIRECT" for ch in chains):
+            if host not in leaks:
+                leaks.append(host)
+        elif leaf and leaf.upper() != "REJECT":
+            ai_nodes.add(leaf)
+
+    if leaks:
+        sample = "、".join(leaks[:4])
+        return {
+            "blocked": True,
+            "code": "EGRESS_LEAK_BLOCKED",
+            "reason": f"检测到 AI 域名走 DIRECT 泄漏（{sample}），极易触发 Google ToS 封禁！已拦截切号，请先检查 Clash 规则或运行 agys --cli-egress-audit 自愈",
+            "leaks": leaks,
+            "nodes": sorted(ai_nodes),
+        }
+    if len(ai_nodes) >= 2:
+        nodes_txt = " / ".join(sorted(ai_nodes)[:3])
+        return {
+            "blocked": True,
+            "code": "EGRESS_SPLIT_BLOCKED",
+            "reason": f"检测到当前 AI 连接出口分裂（{nodes_txt}），同号跨节点易触发异常登录风控；已拦截切号，请先统一出口或清理旧连接后重试",
+            "leaks": [],
+            "nodes": sorted(ai_nodes),
+        }
+    return {"blocked": False, "code": "", "reason": "", "leaks": [], "nodes": sorted(ai_nodes)}
+
+
 def format_statusline_output(status_data: dict) -> str:
     """生成极短单行终端状态（借鉴 CodexBar + ccusage），纯本地只读。"""
     running_id = str(status_data.get("running_id") or "")
@@ -6691,20 +6792,23 @@ def main():
                     except Exception:
                         pass
 
-            # 启动前节点健康前置拦截 + 异常自动自愈：支持 --force 强制旁路；未登录账号「去登录」仅告警不硬阻断
+            # 启动前出口预检与节点健康门禁：严禁自动换节点（防跨 IP 跳变），支持 --force 强制旁路
             if not args.force and not is_login:
+                egress_guard = check_egress_preflight_guard()
+                if egress_guard.get("blocked"):
+                    print(json.dumps({
+                        "error": egress_guard["reason"],
+                        "code": egress_guard["code"],
+                        "target_id": target["id"],
+                        "leaks": egress_guard.get("leaks") or [],
+                        "nodes": egress_guard.get("nodes") or [],
+                    }, ensure_ascii=False))
+                    return
                 net_status = probe_network_quality(save_cache=True)
-                if not net_status.get("clean_for_antigravity", False):
-                    try:
-                        auto_res = auto_select_clash_node()
-                        if auto_res.get("ok"):
-                            net_status = auto_res.get("network") or probe_network_quality(save_cache=True)
-                    except Exception:
-                        pass
                 if not net_status.get("clean_for_antigravity", False):
                     err_tip = net_status.get("error_message") or f"当前代理节点处于不可用地区({net_status.get('country') or '未知'})或鉴权失败"
                     print(json.dumps({
-                        "error": f"节点网络异常，已拦截启动：{err_tip}。请在 Clash Verge 切换至有效美国/日本节点后重试！",
+                        "error": f"节点网络异常，已拦截启动（不自动换节点以防跨 IP 跳变）：{err_tip}。请在 Clash Verge 手动确认有效出口后重试！",
                         "code": "NETWORK_BLOCKED",
                         "target_id": target["id"],
                         "network": net_status,

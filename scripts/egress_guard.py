@@ -101,6 +101,14 @@ GOOGLE_SUFFIXES = [
     "firestore.googleapis.com",         # Orca Helper 实时数据库
     "mtalk.google.com",                 # Google 云消息推送，多个浏览器 Helper 常驻
     "firebasestorage.googleapis.com",
+    # 2026-12-14 补：Google 账号/改区/付款/订阅/YouTube Music 必须与 accounts.google.com 同源
+    "policies.google.com",
+    "myaccount.google.com",
+    "payments.google.com",
+    "one.google.com",
+    "play.google.com",
+    "music.youtube.com",
+    "www.google.com",
 ]
 
 GOOGLE_PROCESS_NAMES = [
@@ -984,9 +992,14 @@ def _fetch_text(url: str, timeout: int = 20) -> str:
         return ""
 
 
-def _normalize(html: str) -> str:
-    """粗暴但稳定：去标签、压空白，只留可见文本。"""
-    txt = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", html)
+def _normalize(html: str, url: str = "") -> str:
+    """粗暴但稳定：去标签、压空白，只留可见文本。support.google.com 仅取 <article> 防动态噪音误报。"""
+    source = html
+    if "support.google.com" in url:
+        m = re.search(r"(?is)<article\b[^>]*>.*?</article>", html)
+        if m:
+            source = m.group(0)
+    txt = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", source)
     txt = re.sub(r"(?s)<[^>]+>", " ", txt)
     txt = re.sub(r"\s+", " ", txt)
     return txt.strip()
@@ -1014,7 +1027,7 @@ def watch_official(write: bool = True) -> Dict[str, Any]:
             if name in prev_pages:
                 now[name] = prev_pages[name]
             continue
-        text = _normalize(raw)
+        text = _normalize(raw, url)
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         item = {
             "url": url,

@@ -2,6 +2,15 @@
 
 > 版本线与 tag 对应：`v4.0.0` · `v5.0.0` · `v8.6.0`。v6 / v7 系列按下列里程碑归档（此前未单独打 tag，可从对应提交回溯）。
 
+## v8.9.6 (2026-12-14) — 切号前出口预检门禁 + Google 账号域全收编 + 官方巡检去噪
+
+- **切号主链路接入纯本地出口预检门禁（`server.py`）**：`check_egress_preflight_guard()` 在切号前只读 mihomo `/connections` 与 `/proxies`，发现 AI 认证域走 `DIRECT` 泄漏（`EGRESS_LEAK_BLOCKED`）或跨节点出口分裂（`EGRESS_SPLIT_BLOCKED`）立即拦截（支持 `--force` 旁路）；同时移除切号失败时的静默 `auto_select_clash_node()`，严守「自动流程绝不跨 IP 换节点」铁律。
+- **补齐 7 个 Google 账号/改区/支付/音乐核心域（`egress_guard.py`）**：将 `policies.google.com`、`myaccount.google.com`、`payments.google.com`、`one.google.com`、`play.google.com`、`music.youtube.com`、`www.google.com` 收编进 `GOOGLE_SUFFIXES`，在 VPS+ISP 组合或任意订阅下均与 `accounts.google.com` 100% 同源。
+- **官方巡检增强与去噪（`egress_guard.py`）**：新增 `antigravity.google/releases` 监控 + 变更时 macOS 原生系统通知 + 无 TUN 时自动走系统代理；对 `support.google.com` 仅提取 `<article>` 正文段，消除动态页脚导致的每日误报弹窗。
+- **版本锚点与 App 打包对齐**：同步 `build.sh` / `server.py` / `Models.swift` / `README.md` / `DESIGN.md` / `CHANGELOG.md` 至 `v8.9.6`，新增 3 项预检门禁单元测试（总计 172 项全绿），并重新构建安装 `/Applications/AGY Switch.app`。
+
+> 注：v8.8.1 ~ v8.9.5 的历史详细变更记录保留在本文件底部。
+
 ## v8.7.1 (2026-12-12) — 配额来源降级：Cockpit 关闭时策略不再失效
 
 ### 修复
