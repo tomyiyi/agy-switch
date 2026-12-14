@@ -120,7 +120,7 @@ struct MainRootView: View {
     var body: some View {
         HStack(spacing: 0) {
             collapsibleSidebar
-                .frame(width: sidebarCollapsed ? 56 : 182)
+                .frame(width: sidebarCollapsed ? 56 : 198)
                 .background(.ultraThinMaterial)
                 .background(Theme.sidebarBg)
                 .animation(.easeInOut(duration: 0.18), value: sidebarCollapsed)
@@ -357,9 +357,7 @@ struct MainRootView: View {
                     || (store.browserMatrix?.browsers.contains { $0.mixed_count > 0 } ?? false)
 
                 StatusDot(color: Theme.statusOk, label: "\(readyCnt)/\(effectiveAccounts.count)", size: 6)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .agyGlassCapsule(tint: nil, interactive: false, clear: false)
+                    .padding(.horizontal, 6)
                     .agyA11yCombine("可接力账号 \(readyCnt) / 共 \(effectiveAccounts.count)")
                 .help("当前可接力账号 \(readyCnt) / \(effectiveAccounts.count)")
 

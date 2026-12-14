@@ -173,14 +173,9 @@ struct BrowserAccountsView: View {
         }
     }
 
-    // MARK: - 顶部 3 张浏览器分工总览卡
+    // MARK: - 顶部 3 张浏览器分工总览卡（严格等高顶对齐）
     private var divisionOverviewGrid: some View {
-        let columns = [
-            GridItem(.flexible(), spacing: Theme.gridGap),
-            GridItem(.flexible(), spacing: Theme.gridGap),
-            GridItem(.flexible(), spacing: Theme.gridGap),
-        ]
-        return LazyVGrid(columns: columns, spacing: Theme.gridGap) {
+        Group {
             if browsers.isEmpty {
                 BentoCard(compact: true) {
                     Text("正在读取 Chrome / Tabbit / ego lite 本地配置...")
@@ -188,16 +183,20 @@ struct BrowserAccountsView: View {
                         .foregroundStyle(Theme.textSecondary)
                 }
             } else {
-                ForEach(browsers) { div in
-                    browserDivisionCard(div)
+                HStack(alignment: .top, spacing: Theme.gridGap) {
+                    ForEach(browsers) { div in
+                        browserDivisionCard(div)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
     private func browserDivisionCard(_ div: BrowserDivisionInfo) -> some View {
         let dotColor = statusColor(for: div.status)
-        return BentoCard(topAccent: dotColor, compact: true) {
+        return BentoCard(topAccent: dotColor, compact: true, fillHeight: true) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 8) {
                     Image(systemName: browserIcon(for: div.browser))
@@ -213,21 +212,25 @@ struct BrowserAccountsView: View {
                             .font(Theme.cardTitleFont)
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         Text(div.role_title)
                             .font(Theme.metaFont)
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     Spacer(minLength: 4)
-                    StatusDot(color: dotColor, label: div.status_text)
+                    StatusDot(color: dotColor, label: div.status_text, size: 6)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 // 绑定账号展示区
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 5) {
                     Text(div.role_desc)
                         .font(Theme.metaFont)
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 6) {
                         Text(div.assigned_account.isEmpty ? "尚未指定主力 2 号" : div.assigned_account)
@@ -239,6 +242,7 @@ struct BrowserAccountsView: View {
                         Text("\(div.profile_count) 个 Profile")
                             .font(Theme.metaFont)
                             .foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
@@ -248,33 +252,35 @@ struct BrowserAccountsView: View {
                     )
                 }
 
-                // DoH / QUIC 策略状态行
-                HStack(spacing: 12) {
+                // DoH / QUIC 策略状态行（不放混登角标，避免挤压 DoH/QUIC 截断）
+                HStack(spacing: 10) {
                     StatusDot(
                         color: div.policy.doh_ok ? Theme.statusOk : Theme.statusErr,
                         label: div.policy.doh_ok ? "DoH: off" : "DoH: \(div.policy.doh_mode)",
                         size: 6
                     )
+                    .fixedSize(horizontal: true, vertical: false)
                     StatusDot(
                         color: div.policy.quic_ok ? Theme.statusOk : Theme.statusWarn,
                         label: div.policy.quic_ok ? "QUIC: off" : "QUIC: \(div.policy.quic_allowed)",
                         size: 6
                     )
+                    .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 0)
-                    if div.mixed_count > 0 {
-                        StatusDot(color: Theme.statusErr, label: "混登 \(div.mixed_count)", size: 6)
-                    }
                 }
 
-                Rectangle()
-                    .fill(Theme.border)
-                    .frame(height: 1)
+                Spacer(minLength: 2)
 
-                // 操作按钮行
-                HStack(spacing: 8) {
+                Rectangle()
+                    .fill(Theme.hairline)
+                    .frame(height: 0.5)
+
+                // 操作按钮行（单行不折行，底边三卡严格齐平）
+                HStack(spacing: 6) {
                     if div.browser == "chrome" {
                         openBrowserPill(title: "打开 Chrome", browser: "chrome", profileDir: div.default_profile_dir)
                             .disabled(!div.installed || store.isBusy)
+                        Spacer(minLength: 0)
                     } else if div.browser == "tabbit" {
                         openBrowserPill(title: "打开 Tabbit", browser: "tabbit", profileDir: div.default_profile_dir)
                             .disabled(!div.installed || store.isBusy)
@@ -283,8 +289,10 @@ struct BrowserAccountsView: View {
                     } else {
                         let cleanCount = max(0, div.profile_count - div.mixed_count)
                         Text("单号 \(cleanCount) · 混登 \(div.mixed_count)")
-                            .font(Theme.metaFont)
-                            .foregroundStyle(Theme.textSecondary)
+                            .font(Theme.metaFont.monospacedDigit())
+                            .foregroundStyle(div.mixed_count > 0 ? Theme.statusErr : Theme.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         Spacer(minLength: 4)
                         Button("定位列表 ↓") {
                             egoFilter = div.mixed_count > 0 ? .mixed : .all
@@ -292,8 +300,10 @@ struct BrowserAccountsView: View {
                         .font(Theme.metaFont)
                         .foregroundStyle(Theme.textPrimary)
                         .buttonStyle(.plain)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                 }
+                .frame(minHeight: 26)
             }
         }
     }
@@ -302,14 +312,15 @@ struct BrowserAccountsView: View {
         Button {
             store.openBrowserProfile(browser: browser, profileDir: profileDir)
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Image(systemName: "arrow.up.forward.app")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 10.5, weight: .medium))
                 Text(title)
                     .font(Theme.metaFont)
+                    .lineLimit(1)
             }
             .foregroundStyle(Theme.textPrimary)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -317,8 +328,9 @@ struct BrowserAccountsView: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(Theme.border, lineWidth: 1)
+                    .stroke(Theme.border, lineWidth: 0.5)
             )
+            .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.plain)
     }
@@ -342,10 +354,11 @@ struct BrowserAccountsView: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
-                Text(currentEmail.isEmpty ? "选择主力 2 号" : "更换主力 2 号")
+            HStack(spacing: 3) {
+                Text(currentEmail.isEmpty ? "选主力 2 号" : "换主力 2 号")
                     .font(Theme.metaFont)
                     .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)

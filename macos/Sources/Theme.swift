@@ -115,6 +115,7 @@ struct LiquidAuroraCanvasBackground: View {
 struct BentoCard<Content: View>: View {
     var topAccent: Color? = nil
     var compact: Bool = false
+    var fillHeight: Bool = false
     @ViewBuilder let content: () -> Content
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -126,7 +127,7 @@ struct BentoCard<Content: View>: View {
             content()
         }
         .padding(compact ? Theme.compactPadding : Theme.cardPadding)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: fillHeight ? .infinity : nil, alignment: .topLeading)
         .background(Theme.cardBg)
         .overlay(alignment: .top) {
             if let accent = topAccent {
