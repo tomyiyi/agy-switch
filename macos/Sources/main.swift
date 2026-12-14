@@ -121,17 +121,18 @@ struct MainRootView: View {
         HStack(spacing: 0) {
             collapsibleSidebar
                 .frame(width: sidebarCollapsed ? 56 : 182)
+                .background(.ultraThinMaterial)
                 .background(Theme.sidebarBg)
                 .animation(.easeInOut(duration: 0.18), value: sidebarCollapsed)
 
             Rectangle()
-                .fill(Theme.border)
-                .frame(width: 1)
+                .fill(Theme.hairline)
+                .frame(width: 0.5)
 
             detailContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Theme.canvasBg)
+        .background(LiquidAuroraCanvasBackground())
         .frame(minWidth: 780, minHeight: 580)
         .alert(item: $store.blockedSwitchAlert) { alertItem in
             Alert(
@@ -155,16 +156,11 @@ struct MainRootView: View {
                         sidebarCollapsed.toggle()
                     }
                 } label: {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Theme.cardBg)
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(Theme.border, lineWidth: 1)
-                        Image(systemName: "bolt.horizontal.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Theme.accent)
-                    }
-                    .frame(width: 36, height: 36)
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 36, height: 36)
+                        .shadow(color: Theme.accent.opacity(0.25), radius: 6, y: 2)
                 }
                 .buttonStyle(.plain)
                 .help(sidebarCollapsed ? "AGY Switch v\(appVersion)（点击展开侧栏）" : "点击折叠为图标栏")
@@ -225,14 +221,12 @@ struct MainRootView: View {
                         .frame(maxWidth: .infinity, alignment: sidebarCollapsed ? .center : .leading)
                         .padding(.horizontal, sidebarCollapsed ? 0 : 10)
                         .padding(.vertical, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(isActive ? Theme.cardBg : Color.clear)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(isActive ? Theme.border : Color.clear, lineWidth: 1)
-                        )
+                        .background {
+                            if isActive {
+                                Color.clear
+                                    .agyGlass(.regular, cornerRadius: 10, tint: Theme.accent.opacity(0.14), interactive: true)
+                            }
+                        }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -244,8 +238,8 @@ struct MainRootView: View {
             Spacer(minLength: 8)
 
             Rectangle()
-                .fill(Theme.border)
-                .frame(height: 1)
+                .fill(Theme.hairline)
+                .frame(height: 0.5)
                 .padding(.horizontal, 10)
 
             // 底部极简外观切换 + 版本号
@@ -341,18 +335,15 @@ struct MainRootView: View {
                     Circle()
                         .fill(toastDotColor)
                         .frame(width: 7, height: 7)
+                        .shadow(color: toastDotColor.opacity(0.65), radius: 3)
                     Text(store.toast)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Theme.textPrimary)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
-                .background(
-                    Capsule()
-                        .fill(Theme.cardBg)
-                        .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
-                )
-                .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+                .agyGlassCapsule(tint: nil, interactive: false, clear: false)
+                .shadow(color: Color.black.opacity(0.18), radius: 12, y: 4)
                 .padding(.bottom, 18)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -366,9 +357,9 @@ struct MainRootView: View {
                     || (store.browserMatrix?.browsers.contains { $0.mixed_count > 0 } ?? false)
 
                 StatusDot(color: Theme.statusOk, label: "\(readyCnt)/\(effectiveAccounts.count)", size: 6)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Theme.subtleBg))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .agyGlassCapsule(tint: nil, interactive: false, clear: false)
                     .agyA11yCombine("可接力账号 \(readyCnt) / 共 \(effectiveAccounts.count)")
                 .help("当前可接力账号 \(readyCnt) / \(effectiveAccounts.count)")
 

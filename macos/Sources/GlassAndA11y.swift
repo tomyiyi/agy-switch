@@ -27,24 +27,31 @@ private struct AgyGlassModifier: ViewModifier {
     let cornerRadius: CGFloat
     let tint: Color?
     let interactive: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     @ViewBuilder
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if #available(macOS 26.0, *) {
+        if reduceTransparency {
+            content
+                .background(Theme.cardBg, in: shape)
+                .overlay(shape.stroke(Theme.border.opacity(contrast == .increased ? 1.0 : 0.8), lineWidth: contrast == .increased ? 1.0 : 0.5))
+        } else if #available(macOS 26.0, *) {
             switch level {
             case .subtle:
-                content.glassEffect(glassStyle(.clear, tint: tint, interactive: interactive), in: .rect(cornerRadius: cornerRadius))
+                content.glassEffect(glassStyle(.clear, tint: tint, interactive: interactive), in: shape)
             case .regular:
-                content.glassEffect(glassStyle(.regular, tint: tint, interactive: interactive), in: .rect(cornerRadius: cornerRadius))
+                content.glassEffect(glassStyle(.regular, tint: tint, interactive: interactive), in: shape)
             case .prominent:
-                content.glassEffect(glassStyle(.regular, tint: tint, interactive: interactive), in: .rect(cornerRadius: cornerRadius))
-                    .overlay(shape.stroke(Theme.border.opacity(0.55), lineWidth: 0.8))
+                content
+                    .glassEffect(glassStyle(.regular, tint: tint, interactive: interactive), in: shape)
+                    .overlay(shape.stroke(Color.white.opacity(contrast == .increased ? 0.30 : 0.14), lineWidth: 0.5))
             }
         } else {
             content
                 .background(.ultraThinMaterial, in: shape)
-                .overlay(shape.stroke(Theme.border.opacity(0.7), lineWidth: 0.8))
+                .overlay(shape.stroke(Theme.border.opacity(0.75), lineWidth: 0.5))
         }
     }
 
@@ -57,8 +64,35 @@ private struct AgyGlassModifier: ViewModifier {
     }
 }
 
+private struct AgyGlassCapsuleModifier: ViewModifier {
+    let tint: Color?
+    let interactive: Bool
+    let clear: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let capsule = Capsule(style: .continuous)
+        if reduceTransparency {
+            content
+                .background(Theme.cardBg, in: capsule)
+                .overlay(capsule.stroke(Theme.border, lineWidth: contrast == .increased ? 1.0 : 0.5))
+        } else if #available(macOS 26.0, *) {
+            let base: Glass = clear ? .clear : .regular
+            let tinted = tint.map { base.tint($0) } ?? base
+            let finalGlass = interactive ? tinted.interactive() : tinted
+            content.glassEffect(finalGlass, in: capsule)
+        } else {
+            content
+                .background(.ultraThinMaterial, in: capsule)
+                .overlay(capsule.stroke(Theme.border.opacity(0.75), lineWidth: 0.5))
+        }
+    }
+}
+
 extension View {
-    /// 给任意视图套一层自适应玻璃材质（macOS 26+ 真玻璃，以下回退 ultraThinMaterial）。
+    /// 给任意视图套一层自适应液态玻璃材质（四态降级：macOS 26+ 原生 .glassEffect / 旧系统 Material / 降低透明度实心）。
     func agyGlass(
         _ level: AgyGlassLevel = .regular,
         cornerRadius: CGFloat = Theme.cardRadius,
@@ -66,6 +100,27 @@ extension View {
         interactive: Bool = false
     ) -> some View {
         modifier(AgyGlassModifier(level: level, cornerRadius: cornerRadius, tint: tint, interactive: interactive))
+    }
+
+    /// 液态玻璃胶囊（用于状态药丸、工具栏徽章、浮动 Toast）。
+    func agyGlassCapsule(
+        tint: Color? = nil,
+        interactive: Bool = false,
+        clear: Bool = false
+    ) -> some View {
+        modifier(AgyGlassCapsuleModifier(tint: tint, interactive: interactive, clear: clear))
+    }
+
+    /// 相邻玻璃控件编组（macOS 26+ 自动套用 GlassEffectContainer，避免光学割裂）。
+    @ViewBuilder
+    func agyGlassGroup(spacing: CGFloat = 10) -> some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                self
+            }
+        } else {
+            self
+        }
     }
 
     /// 浮动圆形/胶囊按钮的玻璃外壳（自带轻微高光）。

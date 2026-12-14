@@ -1588,14 +1588,11 @@ struct AboutView: View {
             VStack(spacing: 16) {
                 VStack(spacing: 0) {
                     HStack(spacing: 14) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12)
-                                .fill(LinearGradient(colors: [DS.brandBlue, Color.cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                .frame(width: 48, height: 48)
-                            Image(systemName: "bolt.fill")
-                                .font(.title2)
-                                .foregroundColor(.white)
-                        }
+                        Image(nsImage: NSApp.applicationIconImage)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 56, height: 56)
+                            .shadow(color: Theme.accent.opacity(0.28), radius: 8, y: 3)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("AGY Switch").font(.title3.bold())
                             Text("版本 v\(APP_VERSION) · macOS 原生多账号池与跨家庭组智能接力工具")
