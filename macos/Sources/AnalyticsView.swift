@@ -425,7 +425,20 @@ struct AnalyticsView: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DS.border, lineWidth: 1))
     }
 
-    // MARK: 活跃热力图（自适应裁剪左侧空白周）
+    // MARK: 活跃热力图（自适应裁剪左侧空白周 + 月份标注）
+    private func heatmapMonthLabel(for week: [HeatmapDay], prevWeek: [HeatmapDay]?) -> String {
+        guard let first = week.first else { return "" }
+        let parts = first.date.split(separator: "-")
+        guard parts.count >= 2, let m = Int(parts[1]) else { return "" }
+        if let prev = prevWeek?.first {
+            let prevParts = prev.date.split(separator: "-")
+            if prevParts.count >= 2, Int(prevParts[1]) == m {
+                return ""
+            }
+        }
+        return "\(m)月"
+    }
+
     private func heatmapCard(days: [HeatmapDay], usdToCny: Double) -> some View {
         let allWeeks: [[HeatmapDay]] = stride(from: 0, to: days.count, by: 7).map { idx in
             Array(days[idx..<min(idx + 7, days.count)])
@@ -434,53 +447,66 @@ struct AnalyticsView: View {
         let startIdx = min(firstActive ?? max(0, allWeeks.count - 8), max(0, allWeeks.count - 8))
         let weeks = Array(allWeeks[startIdx...])
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("近 \(weeks.count) 周活跃热力图")
-                    .font(.system(size: 13, weight: .bold))
-                Spacer()
-                if let d = selectedDay {
-                    Text("\(d.date) · \(d.requests) 次请求 · \(UsageFormat.tokens(d.total_tokens)) Token · \(UsageFormat.cost(usd: d.cost_usd, cny: d.cost_usd * usdToCny, useCNY: store.analyticsCurrencyCNY))")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundColor(DS.brandBlue)
-                } else {
-                    HStack(spacing: 4) {
-                        Text("少").font(.system(size: 10)).foregroundColor(.secondary)
-                        ForEach(0..<5, id: \.self) { lvl in
-                            RoundedRectangle(cornerRadius: 2.5)
-                                .fill(heatColor(level: lvl))
-                                .frame(width: 11, height: 11)
+        return BentoCard(compact: true) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("近 \(weeks.count) 周活跃热力图")
+                        .font(Theme.cardTitleFont)
+                        .foregroundStyle(Theme.textPrimary)
+                    Spacer()
+                    if let d = selectedDay {
+                        Text("\(d.date) · \(d.requests) 次请求 · \(UsageFormat.tokens(d.total_tokens)) Token · \(UsageFormat.cost(usd: d.cost_usd, cny: d.cost_usd * usdToCny, useCNY: store.analyticsCurrencyCNY))")
+                            .font(Theme.monoMetaFont)
+                            .foregroundStyle(Theme.accent)
+                    } else {
+                        HStack(spacing: 4) {
+                            Text("少").font(.system(size: 10)).foregroundStyle(Theme.textSecondary)
+                            ForEach(0..<5, id: \.self) { lvl in
+                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                    .fill(heatColor(level: lvl))
+                                    .frame(width: 11, height: 11)
+                            }
+                            Text("多").font(.system(size: 10)).foregroundStyle(Theme.textSecondary)
                         }
-                        Text("多").font(.system(size: 10)).foregroundColor(.secondary)
                     }
                 }
-            }
 
-            HStack(alignment: .top, spacing: 5) {
-                ForEach(Array(weeks.enumerated()), id: \.offset) { _, week in
-                    VStack(spacing: 5) {
-                        ForEach(week) { day in
-                            let isSelected = selectedDay?.date == day.date
-                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                                .fill(heatColor(level: day.level))
-                                .frame(height: 15)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                                        .stroke(isSelected ? DS.brandBlue : Color.clear, lineWidth: 1.5)
-                                )
-                                .onTapGesture {
-                                    selectedDay = (selectedDay?.date == day.date) ? nil : day
-                                }
-                                .help("\(day.date): \(day.requests) 次请求 · \(UsageFormat.tokens(day.total_tokens)) Token")
-                        }
+                // 顶部月份标签行（每逢跨月首周标注）
+                HStack(spacing: 5) {
+                    ForEach(Array(weeks.enumerated()), id: \.offset) { idx, week in
+                        let prev = idx > 0 ? weeks[idx - 1] : nil
+                        let label = heatmapMonthLabel(for: week, prevWeek: prev)
+                        Text(label)
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity)
+                }
+
+                HStack(alignment: .top, spacing: 5) {
+                    ForEach(Array(weeks.enumerated()), id: \.offset) { _, week in
+                        VStack(spacing: 5) {
+                            ForEach(week) { day in
+                                let isSelected = selectedDay?.date == day.date
+                                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                    .fill(heatColor(level: day.level))
+                                    .frame(height: 15)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                            .stroke(isSelected ? Theme.accent : Color.clear, lineWidth: 1.5)
+                                    )
+                                    .onTapGesture {
+                                        selectedDay = (selectedDay?.date == day.date) ? nil : day
+                                    }
+                                    .help("\(day.date): \(day.requests) 次请求 · \(UsageFormat.tokens(day.total_tokens)) Token")
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
                 }
             }
         }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(DS.cardBg))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DS.border, lineWidth: 1))
     }
 
     private func heatColor(level: Int) -> Color {

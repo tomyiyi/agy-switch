@@ -10,10 +10,10 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v8.9.7-111827?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-v8.9.8-111827?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-macOS%2014%2B-0071E3?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/stack-SwiftUI%20%2B%20Python%203-10B981?style=flat-square" alt="Stack" />
-  <img src="https://img.shields.io/badge/tests-174%20passed-22C55E?style=flat-square" alt="Tests" />
+  <img src="https://img.shields.io/badge/tests-176%20passed-22C55E?style=flat-square" alt="Tests" />
   <img src="https://img.shields.io/badge/design-Liquid%20Glass-5C94FA?style=flat-square" alt="Liquid Glass" />
 </p>
 
@@ -33,7 +33,7 @@
 
 ---
 
-## 核心能力（v8.9.7）
+## 核心能力（v8.9.8）
 
 ### 1. 纯本地零风控与出口预检哨兵（v8.9.4 – v8.9.7）
 - **切号前出口预检门禁**：`--cli-switch` 切号前自动只读本地 mihomo `/connections` 与 `/proxies`，发现 AI 认证域走 `DIRECT` 泄漏（`EGRESS_LEAK_BLOCKED`）或跨节点出口分裂（`EGRESS_SPLIT_BLOCKED`）立即拦截；彻底禁用静默自动换节点，严守「自动流程绝不跨 IP 跳变」铁律。

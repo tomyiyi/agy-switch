@@ -1077,15 +1077,23 @@ struct QuickSwitchHUDView: View {
         let safeIndex = items.isEmpty ? 0 : min(max(0, hud.selectedIndex), items.count - 1)
 
         VStack(spacing: 0) {
-            // 顶栏：当前运行账号 + 真实邮箱 + 快捷键提示
-            HStack(spacing: 8) {
+            // 顶栏：Liquid Glass AppIcon + 当前运行账号 + 真实邮箱 + 快捷键提示
+            HStack(spacing: 9) {
                 let activeId = store.status?.running_id ?? ""
                 let activeAcc = store.status?.accounts.first(where: { a in a.running })
                 let pct = activeAcc?.remain_5h_pct ?? 100
 
-                Circle()
-                    .fill(activeId.isEmpty ? Color.gray : (pct >= 60 ? DS.brandGreen : (pct >= 20 ? DS.brandOrange : Color.red)))
-                    .frame(width: 8, height: 8)
+                ZStack(alignment: .bottomTrailing) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 24, height: 24)
+                    Circle()
+                        .fill(activeId.isEmpty ? Color.gray : (pct >= 60 ? Theme.statusOk : (pct >= 20 ? Theme.statusWarn : Theme.statusErr)))
+                        .frame(width: 8, height: 8)
+                        .overlay(Circle().stroke(Theme.canvasBg, lineWidth: 1.5))
+                        .offset(x: 2, y: 2)
+                }
 
                 VStack(alignment: .leading, spacing: 1) {
                     let activeTag = activeAcc.map { a -> String in
@@ -1122,7 +1130,9 @@ struct QuickSwitchHUDView: View {
             .padding(.vertical, 11)
             .background(Color.primary.opacity(0.03))
 
-            Divider()
+            Rectangle()
+                .fill(Theme.hairline)
+                .frame(height: 0.5)
 
             // 即时搜索框（呼出自动聚焦，输入回车直切当前选中项）
             HStack(spacing: 8) {
@@ -1288,7 +1298,9 @@ struct QuickSwitchHUDView: View {
                 }
             }
 
-            Divider()
+            Rectangle()
+                .fill(Theme.hairline)
+                .frame(height: 0.5)
 
             // 底部操作栏：复制接力词 + 3TB 状态 + 可点击重测的节点哨兵 + 完整控制台
             HStack(spacing: 8) {
@@ -1354,16 +1366,21 @@ struct QuickSwitchHUDView: View {
             .background(Color.primary.opacity(0.02))
         }
         .frame(width: 460, height: 430)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(.ultraThinMaterial)
-                .shadow(color: .black.opacity(0.3), radius: 24, x: 0, y: 10)
-        )
+        .background(LiquidAuroraCanvasBackground())
+        .agyGlass(.prominent, cornerRadius: 22, tint: nil, interactive: false)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(Color.white.opacity(0.22), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.32), Color.white.opacity(0.10), Color.white.opacity(0.04)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
         )
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .shadow(color: .black.opacity(0.34), radius: 28, x: 0, y: 12)
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 searchFocused = true

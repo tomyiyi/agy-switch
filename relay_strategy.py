@@ -394,12 +394,24 @@ def score_account(
         else:
             reasons.append(f"余量{remain:.0f}%" + (f"·{src_tag}" if src_tag else ""))
 
-    # --- consume-first：即将重置的配额要先用掉，否则过期作废 ---
-    if cfg.strategy == "consume-first" and remain is not None:
+    # --- 周配额/窗口更早重置优先（纯本地计算，零网络，避免浪费即将刷新的额度） ---
+    if remain is not None:
         reset_min = _consume_urgency_minutes(acc, quota)
-        if reset_min is not None and 5 <= reset_min <= 24 * 60 and remain >= 40:
-            score += 25.0
-            reasons.append(f"周配额 {reset_min // 60}h 后重置，先用")
+        if cfg.strategy == "consume-first":
+            if reset_min is not None and 5 <= reset_min <= 24 * 60 and remain >= 40:
+                urgency = round(10.0 * (1.0 - reset_min / float(24 * 60)), 2)
+                score += 25.0 + urgency
+                reasons.append(f"周配额 {reset_min // 60}h 后重置，先用")
+            elif reset_min is not None and 24 * 60 < reset_min <= 7 * 24 * 60 and remain >= 30:
+                urgency = round(8.0 * (1.0 - reset_min / float(7 * 24 * 60)), 2)
+                score += urgency
+                reasons.append(f"配额约 {reset_min // (24 * 60)}d 后较早重置")
+        elif cfg.strategy == "balanced":
+            if reset_min is not None and 5 <= reset_min <= 48 * 60 and remain >= 35:
+                urgency = round(8.0 * (1.0 - reset_min / float(48 * 60)), 2)
+                score += urgency
+                h_txt = f"{max(1, reset_min // 60)}h"
+                reasons.append(f"配额 {h_txt} 后较早重置")
 
     # --- 模型能力 ---
     if acc.get("has_gemini4"):
@@ -471,6 +483,7 @@ def rank_candidates(
     active_quota = read_quota((active or {}).get("cockpit_quota"), cfg.pool, now_ts, acc=active)
 
     out: List[RankedCandidate] = []
+    reset_rank_by_id: Dict[str, int] = {}
     for acc in accounts:
         if acc.get("id") == running_id and not include_blocked:
             continue
@@ -478,6 +491,9 @@ def rank_candidates(
         score, reasons, quota = score_account(
             acc, cfg, active_group, preferred_group, active_quota, now_ts
         )
+        reset_min = _consume_urgency_minutes(acc, quota)
+        if reset_min is not None and reset_min > 0:
+            reset_rank_by_id[acc.get("id", "")] = reset_min
         item = RankedCandidate(
             account_id=acc.get("id", ""),
             label=acc.get("label") or acc.get("id", ""),
@@ -499,7 +515,14 @@ def rank_candidates(
             item.reasons = [f"排除：{blocked}"] + reasons
         out.append(item)
 
-    out.sort(key=lambda c: (c.eligible, c.score), reverse=True)
+    out.sort(
+        key=lambda c: (
+            c.eligible,
+            c.score,
+            -reset_rank_by_id.get(c.account_id, 10**9) if cfg.strategy in ("balanced", "consume-first") else 0,
+        ),
+        reverse=True,
+    )
     if not include_blocked:
         out = [c for c in out if c.eligible]
     return out

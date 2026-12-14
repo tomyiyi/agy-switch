@@ -299,6 +299,25 @@ class TestLocalEstimate(unittest.TestCase):
         ranked = [c for c in rank_candidates(accounts, "cur", StrategyConfig()) if c.eligible]
         self.assertTrue(any("估算" in r for r in ranked[0].reasons), "估算值必须在理由里标明")
 
+    def test_balanced_prefers_earlier_reset_tiebreaker(self):
+        cur = self._local_only("cur", "A", 5, 5)
+        early = self._local_only("early", "B", 80, 80)
+        early["reset_7d_min"] = 6 * 60  # 6h 后重置
+        late = self._local_only("late", "C", 80, 80)
+        late["reset_7d_min"] = 40 * 60  # 40h 后重置
+        ranked = [c for c in rank_candidates([cur, late, early], "cur", StrategyConfig(strategy="balanced")) if c.eligible]
+        self.assertEqual(ranked[0].account_id, "early")
+        self.assertTrue(any("较早重置" in r for r in ranked[0].reasons))
+
+    def test_consume_first_ranks_4h_ahead_of_20h_reset(self):
+        cur = self._local_only("cur", "A", 5, 5)
+        r4 = self._local_only("r4", "B", 70, 70)
+        r4["reset_7d_min"] = 4 * 60
+        r20 = self._local_only("r20", "C", 70, 70)
+        r20["reset_7d_min"] = 20 * 60
+        ranked = [c for c in rank_candidates([cur, r20, r4], "cur", StrategyConfig(strategy="consume-first")) if c.eligible]
+        self.assertEqual(ranked[0].account_id, "r4")
+
 
 class TestCoordinator(unittest.TestCase):
     def test_same_event_only_once_per_window(self):

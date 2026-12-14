@@ -2,6 +2,15 @@
 
 > 版本线与 tag 对应：`v4.0.0` · `v5.0.0` · `v8.6.0`。v6 / v7 系列按下列里程碑归档（此前未单独打 tag，可从对应提交回溯）。
 
+## v8.9.8 (2026-12-15) — Liquid Glass 全面落地 + 竞品零风控精华吸收
+
+- **macOS 26/27 原生 Liquid Glass 视觉体系与新 Logo**：
+  - 按 `Duoasa/Liquid-Glass-Design-Spec` 重绘 1024px 视网膜图标（`make_icon.swift`）与矢量 SVG Logo（`logo.svg`），采用暗色微极光、同心玻璃内板与翡翠接力节点。
+  - 主窗口、按钮组（`GlassEffectContainer`）、侧栏激活胶囊、浮动 Toast 与 `⌃⌥A` 悬浮 HUD（`QuickSwitchHUDView`）全面升级原生 `.glassEffect` + 四态无障碍降级；顶栏接入 `ToolbarSpacer(.flexible)` 左右分离，消除红绿灯旁挤压。
+  - 结合 `impeccable` 与 `ui-ux-pro-max` 完成真截图像素级打磨：移除圆角卡单边装饰色条、修复琥珀预警按钮对比度、修复浏览器三卡等高与按钮折行、补齐侧栏底部「退出 / 强制退出」与顶部菜单栏 `⌥⌘Q` 强制退出入口。
+- **周配额更早重置优先（`relay_strategy.py`）**：借鉴 `cockpit-tools v1.6.1`，在 `balanced` 与 `consume-first` 策略中加入纯本地连续加权，优先消耗即将重置的账号配额，不浪费每周额度（新增 2 项单元测试，总计 176 项全绿）。
+- **活跃热力图月份标注（`AnalyticsView.swift`）**：为近 16 周热力图补齐顶部跨月标签并升级为统一 `BentoCard` 容器。
+
 ## v8.9.7 (2026-12-14) — Pro/G4 识别修复 + 体检页 VPS+ISP 预检卡片 + 一键新建干净 Ego Profile
 
 - **修复 AI Pro / G4 账号误判（`server.py`）**：`_detect_account_model_tier()` 支持识别备注中的 `AI Pro` 与 `FREE/免费`，且过期超过 4 小时的旧 Cockpit 快照不再强行把 Pro 账号降级覆写为 `仅 Flash / G4=False`（`1-suyhghsum` 与 `6-tomyi0705` 恢复正确识别，`4-djgarbage77` 保持 `FREE 免费`）。
