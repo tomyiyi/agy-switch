@@ -10,6 +10,7 @@
 
 - **局部快测命令**：`python3 -m unittest discover -s tests -v`
 - **完整构建与打包门禁**：`./build.sh`（须 0 错误、0 编译警告通过）
+- **打包产物尾端验证门禁（强制）**：源码单测全绿不等于交付完成；每次 `./build.sh` 后必须在**脱离源码目录（`cd /tmp`）**的环境下对 `/Applications/AGY Switch.app/Contents/Resources/server.py` 跑真实 CLI 冒烟（如 `--cli-relay-plan`、`--cli-egress-health`），验证打包产物自身闭环无缺依赖后方可交付。
 - **UI 视觉门禁**：改动 `macos/Sources/*.swift` 前必读 `DESIGN.md` 与 `.agents/skills/impeccable/reference/craft-floor.md` + `.agents/skills/liquid-glass-design-spec/SKILL.md`；改动后必须 `./build.sh` 并抓取运行中窗口真实截图，核验等高对齐、无截断、无玻璃叠玻璃后交付。
 - **高风险模块**：`server.py`（进程退出编排、SQLite 跨号备份、`state.json` 并发锁）、`build.sh`（签名与应用包结构）
 
