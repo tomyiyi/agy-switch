@@ -39,13 +39,22 @@ echo "2/5 组装应用包并编译模块化 SwiftUI 原生二进制 (v${APP_VERS
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 iconutil -c icns "$ICONSET" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
-cp "$ROOT_DIR/server.py" "$APP_BUNDLE/Contents/Resources/server.py"
-cp "$ROOT_DIR/browser_guard.py" "$APP_BUNDLE/Contents/Resources/browser_guard.py"
-cp "$ROOT_DIR/fleet_telemetry.py" "$APP_BUNDLE/Contents/Resources/fleet_telemetry.py"
-cp "$ROOT_DIR/clash_ledger.py" "$APP_BUNDLE/Contents/Resources/clash_ledger.py"
-cp "$ROOT_DIR/relay_strategy.py" "$APP_BUNDLE/Contents/Resources/relay_strategy.py"
+for pyf in "$ROOT_DIR"/*.py; do
+  [ -f "$pyf" ] && cp "$pyf" "$APP_BUNDLE/Contents/Resources/"
+done
 mkdir -p "$APP_BUNDLE/Contents/Resources/scripts"
 cp "$ROOT_DIR/scripts/egress_guard.py" "$APP_BUNDLE/Contents/Resources/scripts/egress_guard.py"
+
+# 打包产物脱离源码目录独立冒烟检查（防漏打依赖模块）
+(cd /tmp && /usr/bin/python3 -c "
+import sys, pathlib
+res = pathlib.Path(r'$APP_BUNDLE/Contents/Resources')
+sys.path.insert(0, str(res))
+for mod in ('server', 'relay_strategy', 'browser_guard', 'clash_ledger', 'fleet_telemetry'):
+    __import__(mod)
+assert (res / 'scripts' / 'egress_guard.py').is_file(), 'missing scripts/egress_guard.py'
+print('✅ 打包产物脱离源码目录冒烟检查通过')
+")
 
 cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
