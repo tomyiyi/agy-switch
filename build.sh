@@ -43,6 +43,9 @@ cp "$ROOT_DIR/server.py" "$APP_BUNDLE/Contents/Resources/server.py"
 cp "$ROOT_DIR/browser_guard.py" "$APP_BUNDLE/Contents/Resources/browser_guard.py"
 cp "$ROOT_DIR/fleet_telemetry.py" "$APP_BUNDLE/Contents/Resources/fleet_telemetry.py"
 cp "$ROOT_DIR/clash_ledger.py" "$APP_BUNDLE/Contents/Resources/clash_ledger.py"
+cp "$ROOT_DIR/relay_strategy.py" "$APP_BUNDLE/Contents/Resources/relay_strategy.py"
+mkdir -p "$APP_BUNDLE/Contents/Resources/scripts"
+cp "$ROOT_DIR/scripts/egress_guard.py" "$APP_BUNDLE/Contents/Resources/scripts/egress_guard.py"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
