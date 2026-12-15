@@ -250,32 +250,32 @@ class TestAgySwitchEngine(unittest.TestCase):
     def test_same_email_active_account_infers_family_group_collision(self):
         accounts = [
             {
-                "id": "main", "email": "busmusbrw@gmail.com", "family_group": "", "solo_group": False,
+                "id": "main", "email": "acct09@gmail.com", "family_group": "", "solo_group": False,
                 "logged_in": True, "health": "ready", "app_exists": True, "running": True, "flagged": False,
                 "turns_5h": 10, "turns_7d": 50, "latest_mtime": 100.0,
             },
             {
-                "id": "9-busmusbrw", "email": "busmusbrw@gmail.com", "family_group": "A", "solo_group": False,
+                "id": "9-acct09", "email": "acct09@gmail.com", "family_group": "A", "solo_group": False,
                 "logged_in": True, "health": "ready", "app_exists": True, "running": False, "flagged": False,
                 "turns_5h": 0, "turns_7d": 0, "latest_mtime": 0.0,
             },
             {
-                "id": "2-djgarbage", "email": "djgarbage@gmail.com", "family_group": "A", "solo_group": False,
+                "id": "2-primary", "email": "primary@gmail.com", "family_group": "A", "solo_group": False,
                 "logged_in": True, "health": "ready", "app_exists": True, "running": False, "flagged": False,
                 "turns_5h": 0, "turns_7d": 0, "latest_mtime": 0.0,
             },
             {
-                "id": "5-tomyi0703", "email": "tomyi0703@gmail.com", "family_group": "C", "solo_group": False,
+                "id": "5-acct05", "email": "acct05@gmail.com", "family_group": "C", "solo_group": False,
                 "logged_in": True, "health": "ready", "app_exists": True, "running": False, "flagged": False,
                 "turns_5h": 2, "turns_7d": 5, "latest_mtime": 20.0,
             },
         ]
         ranked = server.pick_best_candidates(accounts, "main")
         ids = [a["id"] for a in ranked]
-        # 跳过同邮箱重复实例 9-busmusbrw，且识别 main 属 A 组，优先推跨组 C 组而非同组 A 组 2-djgarbage
-        self.assertNotIn("9-busmusbrw", ids)
-        self.assertEqual(ids[0], "5-tomyi0703")
-        self.assertEqual(ids[1], "2-djgarbage")
+        # 跳过同邮箱重复实例 9-acct09，且识别 main 属 A 组，优先推跨组 C 组而非同组 A 组 2-primary
+        self.assertNotIn("9-acct09", ids)
+        self.assertEqual(ids[0], "5-acct05")
+        self.assertEqual(ids[1], "2-primary")
         self.assertIn("同组兜底", ranked[1]["recommend_reason"])
 
     def test_perform_switch_auto_paste_respects_flag_and_login_state(self):
@@ -417,9 +417,9 @@ class TestAgySwitchEngine(unittest.TestCase):
             ts4 = server.datetime.fromtimestamp(now - 60).strftime("%Y-%m-%dT%H:%M:%SZ")
             lines = [
                 json.dumps({"type": "USER_INPUT", "created_at": ts1, "content": "hi"}),
-                json.dumps({"type": "PLANNER_RESPONSE", "created_at": ts1, "input_tokens": 50000, "cache_read_tokens": 45000, "output_tokens": 1000}),
+                json.dumps({"type": "PLANNER_RESPONSE", "created_at": ts1, "input_tokens": 5000, "cache_read_tokens": 45000, "output_tokens": 1000}),
                 # 60s 内缓存命中率从 90% 骤降至 10% -> 应检出 1 次异常掉缓存
-                json.dumps({"type": "PLANNER_RESPONSE", "created_at": ts2, "input_tokens": 52000, "cache_read_tokens": 5200, "output_tokens": 500}),
+                json.dumps({"type": "PLANNER_RESPONSE", "created_at": ts2, "input_tokens": 46800, "cache_read_tokens": 5200, "output_tokens": 500}),
                 # 发生 CHECKPOINT 压缩后，下一轮低缓存不应误报为异常掉缓存
                 json.dumps({"type": "CHECKPOINT", "created_at": ts3, "content": "compacted"}),
                 json.dumps({"type": "PLANNER_RESPONSE", "created_at": ts4, "input_tokens": 30000, "cache_read_tokens": 0, "output_tokens": 800}),
@@ -439,7 +439,7 @@ class TestAgySwitchEngine(unittest.TestCase):
             conn.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT)")
             conn.execute(
                 "INSERT INTO conversation_summaries VALUES (?, ?, ?)",
-                ("conv-aaa111", "测试看板会话", '["file:///Users/tom/Desktop/workspace"]'),
+                ("conv-aaa111", "测试看板会话", '["file://~/Desktop/workspace"]'),
             )
             conn.commit()
             conn.close()
@@ -473,6 +473,37 @@ class TestAgySwitchEngine(unittest.TestCase):
                 res2 = server.collect_usage_analytics(days=30, running_id="1-alpha")
                 self.assertEqual(res1["summary"], res2["summary"])
 
+    def test_parse_transcript_usage_hot_cache_context_and_long_session_guard(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = root / "workspace"
+            ws.mkdir()
+            tfile = root / "transcript.jsonl"
+            ts1 = server.datetime.fromtimestamp(time.time() - 10).strftime("%Y-%m-%dT%H:%M:%SZ")
+            tfile.write_text(
+                json.dumps({"type": "USER_INPUT", "created_at": ts1, "content": "continue"}) + "\n"
+                + json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": ts1,
+                    "input_tokens": 3000,
+                    "cache_read_tokens": 260000,
+                    "output_tokens": 400,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            usage = server._parse_transcript_usage(str(tfile))
+            self.assertEqual(usage["latest_context_tokens"], 263000)
+            self.assertAlmostEqual(usage["latest_cache_hit_rate"], 260000 / 263000, places=4)
+            self.assertEqual(usage["input_tokens"], 263000)
+            self.assertEqual(usage["cache_read_tokens"], 260000)
+            self.assertGreater(server._estimate_cost_usd(263000, 260000, 400), 0.0)
+
+            sessions = [{"account_id": "5-acct05", "path": str(tfile)}]
+            res = server.check_long_session_guard("5-acct05", str(ws), sessions, auto_handoff=False)
+            self.assertTrue(res["should_warn"])
+            self.assertEqual(res["context_tokens"], 263000)
+            self.assertIn("/compact", res["reason"])
+
     def test_search_all_conversations_cross_account_dedup_and_snippet(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -493,14 +524,14 @@ class TestAgySwitchEngine(unittest.TestCase):
             # 账号 1 与账号 2 均包含 conv-shared，但只有账号 2 本地存在非软链 transcript.jsonl
             make_db(
                 multi / "1-first" / ".gemini" / "antigravity",
-                [("conv-shared", "跨号测试会话", '["file:///Users/tom/Desktop/workspace"]', "2026-11-28 10:00:00+00:00", "排查 Clash 节点超时问题", "建议检查 mihomo socket")],
+                [("conv-shared", "跨号测试会话", '["file://~/Desktop/workspace"]', "2026-11-28 10:00:00+00:00", "排查 Clash 节点超时问题", "建议检查 mihomo socket")],
             )
             acc2_ag = multi / "2-owner" / ".gemini" / "antigravity"
             make_db(
                 acc2_ag,
                 [
-                    ("conv-shared", "跨号测试会话", '["file:///Users/tom/Desktop/workspace"]', "2026-11-28 10:00:00+00:00", "排查 Clash 节点超时问题", "建议检查 mihomo socket"),
-                    ("conv-only2", "另一个会话", '["file:///Users/tom/Desktop/workspace"]', "2026-11-29 12:00:00+00:00", "普通提问", "这里包含 Clash 和 节点 两个关键词"),
+                    ("conv-shared", "跨号测试会话", '["file://~/Desktop/workspace"]', "2026-11-28 10:00:00+00:00", "排查 Clash 节点超时问题", "建议检查 mihomo socket"),
+                    ("conv-only2", "另一个会话", '["file://~/Desktop/workspace"]', "2026-11-29 12:00:00+00:00", "普通提问", "这里包含 Clash 和 节点 两个关键词"),
                 ],
             )
             t_shared = acc2_ag / "brain" / "conv-shared" / ".system_generated" / "logs" / "transcript.jsonl"
@@ -715,31 +746,31 @@ class TestAgySwitchEngine(unittest.TestCase):
             {"id": "cur", "email": "cur@gmail.com", "family_group": "E", "solo_group": True, "logged_in": True,
              "health": "ready", "app_exists": True, "running": True, "flagged": False, "email_mismatch": False,
              "turns_5h": 1, "turns_7d": 1, "latest_mtime": 1.0},
-            {"id": "8-tomyi0701", "email": "rewihbhsuh289@gmail.com", "family_group": "B", "solo_group": False, "logged_in": True,
+            {"id": "8-acct08", "email": "acct03@gmail.com", "family_group": "B", "solo_group": False, "logged_in": True,
              "health": "warning", "app_exists": True, "running": False, "flagged": False, "email_mismatch": True,
              "turns_5h": 0, "turns_7d": 0, "latest_mtime": 0.0},
-            {"id": "7-tomyi0702", "email": "tomyi0702@gmail.com", "family_group": "F", "solo_group": True, "logged_in": True,
+            {"id": "7-acct00", "email": "acct00@gmail.com", "family_group": "F", "solo_group": True, "logged_in": True,
              "health": "ready", "app_exists": True, "running": False, "flagged": False, "email_mismatch": False,
              "turns_5h": 0, "turns_7d": 0, "latest_mtime": 0.0},
         ]
         ranked = server.pick_best_candidates(accounts, "cur")
-        self.assertEqual([a["id"] for a in ranked], ["7-tomyi0702"])
+        self.assertEqual([a["id"] for a in ranked], ["7-acct00"])
 
     def test_detect_active_agent_turn_guard(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             multi = root / ".antigravity_multi_instances"
-            log_dir = multi / "7-tomyi0702" / ".gemini" / "antigravity" / "brain" / "c-live" / ".system_generated" / "logs"
+            log_dir = multi / "7-acct00" / ".gemini" / "antigravity" / "brain" / "c-live" / ".system_generated" / "logs"
             log_dir.mkdir(parents=True)
             tr = log_dir / "transcript.jsonl"
             tr.write_text('{"type":"USER_INPUT"}\n', encoding="utf-8")
             with mock.patch.object(server, "MULTI_DIR", multi):
-                res_active = server.detect_active_agent_turn("7-tomyi0702", window_sec=15.0)
+                res_active = server.detect_active_agent_turn("7-acct00", window_sec=15.0)
                 self.assertTrue(res_active["active"])
                 self.assertEqual(res_active["conv_id"], "c-live")
                 old_ts = time.time() - 60.0
                 os.utime(tr, (old_ts, old_ts))
-                res_idle = server.detect_active_agent_turn("7-tomyi0702", window_sec=15.0)
+                res_idle = server.detect_active_agent_turn("7-acct00", window_sec=15.0)
                 self.assertFalse(res_idle["active"])
 
     def test_ip_type_classification_residential_vs_hosting(self):
@@ -786,7 +817,8 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertFalse(dirty_res["clean_for_antigravity"])
             self.assertIn("142.252.100.67", dirty_res["error_message"])
 
-        with mock.patch("urllib.request.urlopen", side_effect=_make_urlopen("107.150.27.20", "AS36352 HostPapa", True)):
+        with mock.patch("urllib.request.urlopen", side_effect=_make_urlopen("203.0.113.20", "AS36352 HostPapa", True)), \
+             mock.patch.object(server, "DEDICATED_VPS_IPS", {"203.0.113.20"}):
             vps_res = server.probe_network_quality(save_cache=False)
             self.assertEqual(vps_res["ip_type"], "vps_dedicated")
             self.assertEqual(vps_res["ip_type_label"], "独享VPS(过渡)")
@@ -799,13 +831,13 @@ class TestAgySwitchEngine(unittest.TestCase):
             if cmd[:2] == ["pgrep", "-fl"]:
                 return "32256 /Applications/Antigravity.app/Contents/MacOS/Antigravity\n"
             if cmd[:3] == ["ps", "eww", "-p"]:
-                return "32256 ?? S 0:01 /Applications/Antigravity.app/Contents/MacOS/Antigravity HOME=/Users/tom/.antigravity_multi_instances/3-rewihbhsuh\n"
+                return "32256 ?? S 0:01 /Applications/Antigravity.app/Contents/MacOS/Antigravity HOME=~/.antigravity_multi_instances/3-acct03\n"
             return ""
 
         server._RUNNING_CACHE.clear()
         with mock.patch("subprocess.check_output", side_effect=_fake_check_output):
             inst_id, pid = server.detect_running_instance(force=True)
-            self.assertEqual(inst_id, "3-rewihbhsuh")
+            self.assertEqual(inst_id, "3-acct03")
             self.assertEqual(pid, 32256)
 
     def test_pick_best_candidates_with_workspace_preferred_group(self):
@@ -849,14 +881,14 @@ class TestAgySwitchEngine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             sdir = Path(td)
             with mock.patch.object(server, "STATE_DIR", sdir):
-                res = server.sync_agy_cli_scope("5-tomyi0703")
+                res = server.sync_agy_cli_scope("5-acct05")
                 self.assertTrue(res["ok"])
                 txt = (sdir / "agy_cli_env.sh").read_text(encoding="utf-8")
-                self.assertIn('ANTIGRAVITY_CREDENTIAL_SCOPE="5-tomyi0703"', txt)
+                self.assertIn('ANTIGRAVITY_CREDENTIAL_SCOPE="5-acct05"', txt)
 
     def test_antigravity_plugin_mcp_and_session_hook(self):
         import subprocess
-        plugin_dir = Path("/Users/tom/Desktop/workspace/agy-switch/antigravity-plugin")
+        plugin_dir = Path(__file__).resolve().parent.parent / "antigravity-plugin"
         mcp_py = plugin_dir / "mcp_server.py"
         hook_py = plugin_dir / "session_start_hook.py"
 
@@ -920,7 +952,7 @@ class TestAgySwitchEngine(unittest.TestCase):
 
     def test_agy_who_and_agy_use_cli_scripts(self):
         import subprocess
-        bin_dir = Path("/Users/tom/Desktop/workspace/agy-switch/bin")
+        bin_dir = Path(__file__).resolve().parent.parent / "bin"
         who_out = subprocess.check_output(["/usr/bin/python3", str(bin_dir / "agy-who")], text=True, timeout=10)
         self.assertIn("终端 agy 作用域", who_out)
         use_out = subprocess.check_output(["/usr/bin/python3", str(bin_dir / "agy-use")], text=True, timeout=10)
@@ -953,15 +985,15 @@ class TestAgySwitchEngine(unittest.TestCase):
 
     def test_should_auto_cooldown_ignores_quick_switch_and_stale_cockpit(self):
         now_ts = int(time.time())
-        state_quick = {"switch_history": [{"ts": now_ts - 60, "to_id": "2-djgarbage"}]}
-        acc_low = {"id": "2-djgarbage", "turns_5h": 0, "cockpit_quota": {"g4_neon_pct": 5, "updated_age_min": 1}}
+        state_quick = {"switch_history": [{"ts": now_ts - 60, "to_id": "2-primary"}]}
+        acc_low = {"id": "2-primary", "turns_5h": 0, "cockpit_quota": {"g4_neon_pct": 5, "updated_age_min": 1}}
         self.assertFalse(server._should_auto_cooldown(acc_low, state_quick))
 
-        state_old = {"switch_history": [{"ts": now_ts - 3600, "to_id": "2-djgarbage"}]}
-        acc_stale = {"id": "2-djgarbage", "turns_5h": 0, "cockpit_quota": {"g4_neon_pct": 5, "updated_age_min": 500}}
+        state_old = {"switch_history": [{"ts": now_ts - 3600, "to_id": "2-primary"}]}
+        acc_stale = {"id": "2-primary", "turns_5h": 0, "cockpit_quota": {"g4_neon_pct": 5, "updated_age_min": 500}}
         self.assertFalse(server._should_auto_cooldown(acc_stale, state_old))
 
-        acc_real_empty = {"id": "2-djgarbage", "turns_5h": 0, "cockpit_quota": {"g4_neon_pct": 5, "updated_age_min": 10}}
+        acc_real_empty = {"id": "2-primary", "turns_5h": 0, "cockpit_quota": {"g4_neon_pct": 5, "updated_age_min": 10}}
         self.assertTrue(server._should_auto_cooldown(acc_real_empty, state_old))
 
     def test_is_blocked_node_name_filters_subscription_info_rows(self):
@@ -975,12 +1007,12 @@ class TestAgySwitchEngine(unittest.TestCase):
             main_app = root / "Library" / "Application Support" / "Antigravity"
             main_app.mkdir(parents=True)
             (main_app / "app_storage.json").write_text(
-                json.dumps({"agy.onboarding.lastLoginUsername": "rewihbhsuh289@gmail.com"}),
+                json.dumps({"agy.onboarding.lastLoginUsername": "acct03@gmail.com"}),
                 encoding="utf-8",
             )
             (root / ".gemini" / "antigravity").mkdir(parents=True)
             multi = root / ".antigravity_multi_instances"
-            (multi / "3-rewihbhsuh" / ".gemini").mkdir(parents=True)
+            (multi / "3-acct03" / ".gemini").mkdir(parents=True)
             state = {"cooldowns": {}, "notes": {}, "calibrations": {}}
             with mock.patch.object(server, "HOME", root), \
                  mock.patch.object(server, "MULTI_DIR", multi), \
@@ -989,66 +1021,66 @@ class TestAgySwitchEngine(unittest.TestCase):
                 accounts, _, _, _ = server.list_accounts(state)
                 main_acc = next(a for a in accounts if a["id"] == "main")
                 self.assertTrue(main_acc["email_mismatch"])
-                self.assertIn("busmusbrw", main_acc["mismatch_hint"])
+                self.assertIn("需退出重登主号", main_acc["mismatch_hint"])
 
     def test_pick_best_candidates_prefers_g4_over_flash_only(self):
         accounts = [
             {"id": "cur", "email": "cur@gmail.com", "family_group": "F", "solo_group": True, "logged_in": True,
              "health": "ready", "app_exists": True, "running": True, "flagged": False, "email_mismatch": False,
              "has_gemini4": True, "model_tier": "g4_neon", "turns_5h": 1, "turns_7d": 1, "latest_mtime": 1.0},
-            {"id": "6-tomyi0705", "email": "tomyi0705@gmail.com", "family_group": "D", "solo_group": True, "logged_in": True,
+            {"id": "6-acct06", "email": "acct06@gmail.com", "family_group": "D", "solo_group": True, "logged_in": True,
              "health": "ready", "app_exists": True, "running": False, "flagged": False, "email_mismatch": False,
              "has_gemini4": False, "model_tier": "g38", "turns_5h": 0, "turns_7d": 0, "latest_mtime": 0.0,
              "cockpit_quota": {"g4_flash_pct": 100}},
-            {"id": "2-djgarbage", "email": "djgarbage@gmail.com", "family_group": "A", "solo_group": False, "logged_in": True,
+            {"id": "2-primary", "email": "primary@gmail.com", "family_group": "A", "solo_group": False, "logged_in": True,
              "health": "ready", "app_exists": True, "running": False, "flagged": False, "email_mismatch": False,
              "has_gemini4": True, "model_tier": "g4_neon", "turns_5h": 0, "turns_7d": 0, "latest_mtime": 0.0,
              "cockpit_quota": {"g4_neon_pct": 100}},
         ]
         ranked = server.pick_best_candidates(accounts, "cur")
-        self.assertEqual([a["id"] for a in ranked], ["2-djgarbage", "6-tomyi0705"])
+        self.assertEqual([a["id"] for a in ranked], ["2-primary", "6-acct06"])
 
     def test_auto_clear_stale_cooldown_when_cockpit_recovered(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             multi = root / ".antigravity_multi_instances"
-            acc_dir = multi / "5-tomyi0703"
+            acc_dir = multi / "5-acct05"
             (acc_dir / ".gemini").mkdir(parents=True)
             (acc_dir / "data").mkdir(parents=True)
             (acc_dir / "data" / "app_storage.json").write_text(
-                json.dumps({"agy.onboarding.lastLoginUsername": "tomyi0703@gmail.com"}),
+                json.dumps({"agy.onboarding.lastLoginUsername": "acct05@gmail.com"}),
                 encoding="utf-8",
             )
             cdir = root / ".cockpit_tools" / "cache" / "quota_api_v1_desktop" / "authorized"
             cdir.mkdir(parents=True)
             now_ts = time.time()
             (cdir / "5.json").write_text(json.dumps({
-                "email": "tomyi0703@gmail.com",
+                "email": "acct05@gmail.com",
                 "updatedAt": int(now_ts * 1000),
                 "payload": {"models": {"gemini-4-neon-high": {"quotaInfo": {"remainingFraction": 1.0}}}},
             }), encoding="utf-8")
-            state = {"cooldowns": {"5-tomyi0703": now_ts + 3600}, "notes": {}, "calibrations": {}}
+            state = {"cooldowns": {"5-acct05": now_ts + 3600}, "notes": {}, "calibrations": {}}
             with mock.patch.object(server, "HOME", root), \
                  mock.patch.object(server, "MULTI_DIR", multi), \
                  mock.patch.object(server, "APP_DIR", root / "apps"), \
                  mock.patch.object(server, "detect_running_instance", return_value=("", 0)):
                 accounts, _, _, _ = server.list_accounts(state)
-                acc5 = next(a for a in accounts if a["id"] == "5-tomyi0703")
+                acc5 = next(a for a in accounts if a["id"] == "5-acct05")
                 self.assertEqual(acc5["health"], "ready")
                 self.assertEqual(acc5["cooldown_remaining_min"], 0)
-                self.assertNotIn("5-tomyi0703", state["cooldowns"])
+                self.assertNotIn("5-acct05", state["cooldowns"])
 
                 # Older Cockpit snapshot should NOT clear cooldown
                 (cdir / "5.json").write_text(json.dumps({
-                    "email": "tomyi0703@gmail.com",
+                    "email": "acct05@gmail.com",
                     "updatedAt": int((now_ts - 5 * 3600) * 1000),
                     "payload": {"models": {"gemini-4-neon-high": {"quotaInfo": {"remainingFraction": 1.0}}}},
                 }), encoding="utf-8")
-                state2 = {"cooldowns": {"5-tomyi0703": now_ts + 3600}, "notes": {}, "calibrations": {}}
+                state2 = {"cooldowns": {"5-acct05": now_ts + 3600}, "notes": {}, "calibrations": {}}
                 accounts2, _, _, _ = server.list_accounts(state2)
-                acc5_old = next(a for a in accounts2 if a["id"] == "5-tomyi0703")
+                acc5_old = next(a for a in accounts2 if a["id"] == "5-acct05")
                 self.assertEqual(acc5_old["health"], "cooldown")
-                self.assertIn("5-tomyi0703", state2["cooldowns"])
+                self.assertIn("5-acct05", state2["cooldowns"])
 
     def test_pick_primary_clash_group_skips_direct_and_picks_proxy_selector(self):
         proxies = {
@@ -1080,12 +1112,13 @@ class TestAgySwitchEngine(unittest.TestCase):
             multi = Path(td) / "multi"
             (home / ".gemini" / "antigravity").mkdir(parents=True)
             (home / ".gemini" / "antigravity" / "antigravity_state.pbtxt").write_text("last_selected_agent_model: MODEL_OLD\n", encoding="utf-8")
-            (multi / "1-suyhghsum" / ".gemini" / "antigravity").mkdir(parents=True)
-            (multi / "1-suyhghsum" / ".gemini" / "antigravity" / "antigravity_state.pbtxt").write_text("last_selected_agent_model: MODEL_OLD\n", encoding="utf-8")
-            (multi / "2-djgarbage" / ".gemini" / "antigravity").mkdir(parents=True)
+            (multi / "1-acct01" / ".gemini" / "antigravity").mkdir(parents=True)
+            (multi / "1-acct01" / ".gemini" / "antigravity" / "antigravity_state.pbtxt").write_text("last_selected_agent_model: MODEL_OLD\n", encoding="utf-8")
+            (multi / "2-primary" / ".gemini" / "antigravity").mkdir(parents=True)
             with mock.patch.object(server, "HOME", home), \
                  mock.patch.object(server.Path, "home", return_value=home), \
-                 mock.patch.object(server, "MULTI_DIR", multi):
+                 mock.patch.object(server, "MULTI_DIR", multi), \
+                 mock.patch.dict(os.environ, {"AGY_FLASH_ONLY_IDS": "1-acct01,4-acct04,6-acct06"}):
                 res = server.sync_orchestrator_model_settings()
             self.assertTrue(res["ok"])
             self.assertEqual(res["synced_count"], 3)
@@ -1095,7 +1128,7 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertIs(main_cfg["userSettings"]["useAiCredits"], False)
             self.assertIs(main_cfg["userSettings"]["contextUsageIndicatorEnabled"], True)
             self.assertIs(main_cfg["userSettings"]["screenReaderMode"], True)
-            flash_cfg = json.loads((multi / "1-suyhghsum" / ".gemini" / "config" / "config.json").read_text(encoding="utf-8"))
+            flash_cfg = json.loads((multi / "1-acct01" / ".gemini" / "config" / "config.json").read_text(encoding="utf-8"))
             self.assertEqual(flash_cfg["userSettings"]["orchestratorModel"], "MODEL_PLACEHOLDER_M533")
             self.assertNotIn("orchestratorExecutorModel", flash_cfg["userSettings"])
             self.assertIs(flash_cfg["userSettings"]["contextUsageIndicatorEnabled"], True)
@@ -1103,7 +1136,7 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertTrue(main_cfg["plugins"]["agy-switch-cockpit"]["enabled"])
             self.assertFalse(main_cfg["plugins"]["oh-my-antigravity"]["enabled"])
             self.assertIn("last_selected_agent_model: MODEL_PLACEHOLDER_M537", (home / ".gemini" / "antigravity" / "antigravity_state.pbtxt").read_text(encoding="utf-8"))
-            self.assertIn("last_selected_agent_model: MODEL_PLACEHOLDER_M533", (multi / "1-suyhghsum" / ".gemini" / "antigravity" / "antigravity_state.pbtxt").read_text(encoding="utf-8"))
+            self.assertIn("last_selected_agent_model: MODEL_PLACEHOLDER_M533", (multi / "1-acct01" / ".gemini" / "antigravity" / "antigravity_state.pbtxt").read_text(encoding="utf-8"))
 
     def test_probe_network_quality_blocks_dirty_exit_ip(self):
         fake_ip = {"status": "success", "country": "United States", "countryCode": "US", "regionName": "California", "city": "Los Angeles", "isp": "EASY LINK LLC", "org": "AS46783 EASY LINK LLC", "hosting": False, "proxy": False, "query": "38.114.92.97"}
@@ -1149,13 +1182,13 @@ class TestAgySwitchEngine(unittest.TestCase):
         accounts = [
             {"id": "main", "family_group": "", "has_gemini4": True, "logged_in": True, "email_mismatch": False,
              "health": "ready", "running": False, "cockpit_quota": {"g4_neon_pct": 20, "updated_ts": 100}},
-            {"id": "8-tomyi0701", "family_group": "", "has_gemini4": True, "logged_in": True, "email_mismatch": False,
+            {"id": "8-acct08", "family_group": "", "has_gemini4": True, "logged_in": True, "email_mismatch": False,
              "health": "ready", "running": True, "cockpit_quota": {"g4_neon_pct": 25, "updated_ts": 100}},
         ]
         pools = server.compute_family_group_pools(accounts)
         self.assertEqual(len(pools), 2)
         self.assertTrue(all(not p["is_shared_pool"] for p in pools))
-        self.assertEqual({p["group"] for p in pools}, {"main", "8-tomyi0701"})
+        self.assertEqual({p["group"] for p in pools}, {"main", "8-acct08"})
 
     def test_sync_dock_antigravity_icon_replaces_wrapper_and_deduplicates(self):
         import plistlib
@@ -1173,17 +1206,17 @@ class TestAgySwitchEngine(unittest.TestCase):
                     "tile-type": "file-tile",
                     "tile-data": {
                         "book": b"fake-bookmark",
-                        "file-label": "Antigravity-3-rewihbhsuh",
-                        "bundle-identifier": "com.google.antigravity.instance.3-rewihbhsuh",
-                        "file-data": {"_CFURLString": "file:///Users/tom/Desktop/Antigravity-3-rewihbhsuh.app/", "_CFURLStringType": 15},
+                        "file-label": "Antigravity-3-acct03",
+                        "bundle-identifier": "com.google.antigravity.instance.3-acct03",
+                        "file-data": {"_CFURLString": "file://~/Desktop/Antigravity-3-acct03.app/", "_CFURLStringType": 15},
                     },
                 },
                 {
                     "tile-type": "file-tile",
                     "tile-data": {
-                        "file-label": "Antigravity-6-tomyi0705",
-                        "bundle-identifier": "com.google.antigravity.instance.6-tomyi0705",
-                        "file-data": {"_CFURLString": "file:///Users/tom/Desktop/Antigravity-6-tomyi0705.app/", "_CFURLStringType": 15},
+                        "file-label": "Antigravity-6-acct06",
+                        "bundle-identifier": "com.google.antigravity.instance.6-acct06",
+                        "file-data": {"_CFURLString": "file://~/Desktop/Antigravity-6-acct06.app/", "_CFURLStringType": 15},
                     },
                 },
             ],
@@ -1191,9 +1224,9 @@ class TestAgySwitchEngine(unittest.TestCase):
                 {
                     "tile-type": "file-tile",
                     "tile-data": {
-                        "file-label": "Antigravity-8-tomyi0701",
-                        "bundle-identifier": "com.google.antigravity.instance.8-tomyi0701",
-                        "file-data": {"_CFURLString": "file:///Users/tom/Desktop/Antigravity-8-tomyi0701.app/", "_CFURLStringType": 15},
+                        "file-label": "Antigravity-8-acct08",
+                        "bundle-identifier": "com.google.antigravity.instance.8-acct08",
+                        "file-data": {"_CFURLString": "file://~/Desktop/Antigravity-8-acct08.app/", "_CFURLStringType": 15},
                     },
                 },
             ],
@@ -1228,7 +1261,7 @@ class TestAgySwitchEngine(unittest.TestCase):
     def test_perform_switch_isolated_app_runs_launcher_directly(self):
         import subprocess
         with tempfile.TemporaryDirectory() as td:
-            app_dir = Path(td) / "Antigravity-6-tomyi0705.app"
+            app_dir = Path(td) / "Antigravity-6-acct06.app"
             launcher = app_dir / "Contents" / "MacOS" / "launcher"
             launcher.parent.mkdir(parents=True)
             launcher.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
@@ -1242,7 +1275,7 @@ class TestAgySwitchEngine(unittest.TestCase):
                  mock.patch.object(server, "notify_macos"), \
                  mock.patch("time.sleep"), \
                  mock.patch("subprocess.Popen") as popen_mock:
-                server.perform_switch(str(app_dir), "6-tomyi0705", workspace=ws, is_login=False)
+                server.perform_switch(str(app_dir), "6-acct06", workspace=ws, is_login=False)
                 popen_mock.assert_called_once_with(
                     [str(launcher), ws],
                     start_new_session=True,
@@ -1283,7 +1316,7 @@ class TestAgySwitchEngine(unittest.TestCase):
 
         dirty_dock = {
             "persistent-apps": [
-                {"tile-data": {"bundle-identifier": "com.google.antigravity.instance.3-rewihbhsuh", "file-label": "Antigravity-3-rewihbhsuh", "file-data": {"_CFURLString": "file:///Users/tom/Desktop/Antigravity-3-rewihbhsuh.app/"}}},
+                {"tile-data": {"bundle-identifier": "com.google.antigravity.instance.3-acct03", "file-label": "Antigravity-3-acct03", "file-data": {"_CFURLString": "file://~/Desktop/Antigravity-3-acct03.app/"}}},
             ],
             "recent-apps": [],
         }
@@ -1296,30 +1329,30 @@ class TestAgySwitchEngine(unittest.TestCase):
         now = int(time.time())
         st = {
             "account_exit_ips": {
-                "3-rewihbhsuh": {"ip": "142.252.100.108", "updated_ts": now - 60},
-                "6-tomyi0705": {"ip": "142.252.100.108", "updated_ts": now - 120},
-                "8-tomyi0701": {"ip": "198.51.100.1", "updated_ts": now - 120},
-                "2-djgarbage": {"ip": "198.51.100.1", "updated_ts": now - 48 * 3600},  # expired
+                "3-acct03": {"ip": "142.252.100.108", "updated_ts": now - 60},
+                "6-acct06": {"ip": "142.252.100.108", "updated_ts": now - 120},
+                "8-acct08": {"ip": "198.51.100.1", "updated_ts": now - 120},
+                "2-primary": {"ip": "198.51.100.1", "updated_ts": now - 48 * 3600},  # expired
             }
         }
         res = server.detect_exit_ip_collisions(st, window_hours=24)
         self.assertTrue(res["has_collision"])
-        self.assertEqual(res["collisions"], {"142.252.100.108": ["3-rewihbhsuh", "6-tomyi0705"]})
+        self.assertEqual(res["collisions"], {"142.252.100.108": ["3-acct03", "6-acct06"]})
 
     def test_compute_account_session_spans(self):
         now = int(time.time())
         st = {
             "switch_history": [
-                {"ts": now - 300, "from_id": "6-tomyi0705", "to_id": "3-rewihbhsuh"},
-                {"ts": now - 3900, "from_id": "8-tomyi0701", "to_id": "6-tomyi0705"},
+                {"ts": now - 300, "from_id": "6-acct06", "to_id": "3-acct03"},
+                {"ts": now - 3900, "from_id": "8-acct08", "to_id": "6-acct06"},
             ]
         }
-        spans = server.compute_account_session_spans(st, running_id="3-rewihbhsuh", now_ts=now)
-        self.assertEqual(spans["3-rewihbhsuh"]["last_switch_out"], "进行中")
-        self.assertEqual(spans["3-rewihbhsuh"]["last_session_min"], 5)
-        self.assertEqual(spans["6-tomyi0705"]["last_session_min"], 60)
-        self.assertTrue(bool(spans["6-tomyi0705"]["last_switch_in"]))
-        self.assertTrue(bool(spans["6-tomyi0705"]["last_switch_out"]))
+        spans = server.compute_account_session_spans(st, running_id="3-acct03", now_ts=now)
+        self.assertEqual(spans["3-acct03"]["last_switch_out"], "进行中")
+        self.assertEqual(spans["3-acct03"]["last_session_min"], 5)
+        self.assertEqual(spans["6-acct06"]["last_session_min"], 60)
+        self.assertTrue(bool(spans["6-acct06"]["last_switch_in"]))
+        self.assertTrue(bool(spans["6-acct06"]["last_switch_out"]))
 
     def test_perform_switch_detaches_legacy_brain_symlink(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1327,7 +1360,7 @@ class TestAgySwitchEngine(unittest.TestCase):
             multi = root / "multi"
             main_brain = root / "main_brain"
             main_brain.mkdir()
-            src_ag = multi / "3-rewihbhsuh" / ".gemini" / "antigravity"
+            src_ag = multi / "3-acct03" / ".gemini" / "antigravity"
             src_ag.mkdir(parents=True)
             src_brain = src_ag / "brain"
             src_brain.symlink_to(main_brain)
@@ -1339,7 +1372,7 @@ class TestAgySwitchEngine(unittest.TestCase):
                  mock.patch.object(server, "notify_macos"), \
                  mock.patch("time.sleep"), \
                  mock.patch("subprocess.Popen"):
-                server.perform_switch("/tmp/fake.app", "fake", source_id="3-rewihbhsuh", target_id="8-tomyi0701")
+                server.perform_switch("/tmp/fake.app", "fake", source_id="3-acct03", target_id="8-acct08")
             self.assertFalse(src_brain.is_symlink())
             self.assertTrue(src_brain.is_dir())
             self.assertTrue(main_brain.is_dir())
@@ -1350,7 +1383,7 @@ class TestAgySwitchEngine(unittest.TestCase):
             home = root / "home"
             multi = root / "multi"
             src_proj = home / ".gemini" / "config" / "projects"
-            dst_proj = multi / "10-sutftdywy" / ".gemini" / "config" / "projects"
+            dst_proj = multi / "10-acct10" / ".gemini" / "config" / "projects"
             src_proj.mkdir(parents=True)
             dst_proj.mkdir(parents=True)
 
@@ -1359,7 +1392,7 @@ class TestAgySwitchEngine(unittest.TestCase):
             (dst_proj / "sidecar_dst.json").write_text(json.dumps({"id": "sc2", "sidecar": {"y": 2}}), encoding="utf-8")
 
             with mock.patch.object(server, "HOME", home), mock.patch.object(server, "MULTI_DIR", multi):
-                cnt = server.sync_projects("main", "10-sutftdywy")
+                cnt = server.sync_projects("main", "10-acct10")
 
             self.assertEqual(cnt, 1)
             self.assertTrue((dst_proj / "ws.json").is_file())
@@ -1372,12 +1405,12 @@ class TestAgySwitchEngine(unittest.TestCase):
             home = root / "home"
             multi = root / "multi"
             src_proj = home / ".gemini" / "config" / "projects"
-            dst_proj = multi / "10-sutftdywy" / ".gemini" / "config" / "projects"
+            dst_proj = multi / "10-acct10" / ".gemini" / "config" / "projects"
             src_proj.mkdir(parents=True)
             dst_proj.mkdir(parents=True)
 
             src_app = home / "Library" / "Application Support" / "Antigravity" / "app_storage.json"
-            dst_app = multi / "10-sutftdywy" / "data" / "app_storage.json"
+            dst_app = multi / "10-acct10" / "data" / "app_storage.json"
             src_app.parent.mkdir(parents=True)
             dst_app.parent.mkdir(parents=True)
 
@@ -1393,7 +1426,7 @@ class TestAgySwitchEngine(unittest.TestCase):
             }), encoding="utf-8")
 
             with mock.patch.object(server, "HOME", home), mock.patch.object(server, "MULTI_DIR", multi):
-                server.sync_projects("main", "10-sutftdywy")
+                server.sync_projects("main", "10-acct10")
 
             updated = json.loads(dst_app.read_text(encoding="utf-8"))
             self.assertEqual(updated["projectsGroupBy"], "project")
@@ -1407,13 +1440,13 @@ class TestAgySwitchEngine(unittest.TestCase):
             g_multi = root / "g_multi"
             (home / "Library" / "Keychains").mkdir(parents=True)
             (home / "Desktop").mkdir(parents=True)
-            (g_multi / "10-sutftdywy").mkdir(parents=True)
+            (g_multi / "10-acct10").mkdir(parents=True)
 
             with mock.patch.object(server, "HOME", home), mock.patch.object(server, "GEMINI_MULTI_DIR", g_multi):
-                res = server.sync_gemini_shared_assets("10-sutftdywy")
+                res = server.sync_gemini_shared_assets("10-acct10")
 
             self.assertTrue(res["ok"])
-            kc = g_multi / "10-sutftdywy" / "Library" / "Keychains"
+            kc = g_multi / "10-acct10" / "Library" / "Keychains"
             self.assertTrue(kc.is_symlink())
 
     def test_auto_backup_state_creates_daily_snapshot_and_prunes_old(self):
@@ -1457,9 +1490,9 @@ class TestAgySwitchEngine(unittest.TestCase):
             state_dir = root / ".agy-switch"
             state_file = state_dir / "state.json"
             with mock.patch.object(server, "STATE_DIR", state_dir), mock.patch.object(server, "STATE_FILE", state_file):
-                server.save_state({"account_nodes": {"7-tomyi0702": "美国 B09 IPv6双栈 Gemini"}})
+                server.save_state({"account_nodes": {"7-acct00": "美国 B09 IPv6双栈 Gemini"}})
                 loaded = server.load_state()
-            self.assertEqual(loaded["account_nodes"].get("7-tomyi0702"), "美国 B09 IPv6双栈 Gemini")
+            self.assertEqual(loaded["account_nodes"].get("7-acct00"), "美国 B09 IPv6双栈 Gemini")
 
     def test_inspect_workspace_git_detects_branch_dirty_and_worktrees(self):
         import subprocess
@@ -1538,26 +1571,27 @@ class TestAgySwitchEngine(unittest.TestCase):
             log_dir = Path(tmp)
             clean_log = log_dir / "main.log"
             clean_log.write_text("2026-12-06 INFO started ok\n", encoding="utf-8")
-            r_clean = server.scan_instance_risk_signals("3-rewihbhsuh", base_dirs=[log_dir])
+            r_clean = server.scan_instance_risk_signals("3-acct03", base_dirs=[log_dir])
             self.assertFalse(r_clean["has_risk"])
             self.assertEqual(r_clean["scanned_files"], 1)
 
             bad_log = log_dir / "auth.log"
             bad_log.write_text("2026-12-06 ERROR oauth failed: invalid_grant for user\n", encoding="utf-8")
-            r_bad = server.scan_instance_risk_signals("3-rewihbhsuh", base_dirs=[log_dir])
+            r_bad = server.scan_instance_risk_signals("3-acct03", base_dirs=[log_dir])
             self.assertTrue(r_bad["has_risk"])
             self.assertEqual(r_bad["signals"][0]["signal"], "invalid_grant")
 
         now_ts = int(time.time())
         state = {
             "account_exit_ips": {
-                "3-rewihbhsuh": {"ip": "107.150.27.20", "updated_ts": now_ts},
-                "4-djgarbage77": {"ip": "107.150.27.20", "updated_ts": now_ts},
+                "3-acct03": {"ip": "203.0.113.20", "updated_ts": now_ts},
+                "4-acct04": {"ip": "203.0.113.20", "updated_ts": now_ts},
             }
         }
-        self.assertTrue(server.check_vps_shared_ip_cap(state, "107.150.27.20", "5-tomyi0703")["blocked"])
-        self.assertFalse(server.check_vps_shared_ip_cap(state, "107.150.27.20", "3-rewihbhsuh")["blocked"])
-        self.assertFalse(server.check_vps_shared_ip_cap(state, "1.2.3.4", "5-tomyi0703")["blocked"])
+        with mock.patch.object(server, "DEDICATED_VPS_IPS", {"203.0.113.20"}):
+            self.assertTrue(server.check_vps_shared_ip_cap(state, "203.0.113.20", "5-acct05")["blocked"])
+        self.assertFalse(server.check_vps_shared_ip_cap(state, "203.0.113.20", "3-acct03")["blocked"])
+        self.assertFalse(server.check_vps_shared_ip_cap(state, "1.2.3.4", "5-acct05")["blocked"])
 
     def test_probe_network_quality_detects_google_429_challenge(self):
         import io
@@ -1577,7 +1611,7 @@ class TestAgySwitchEngine(unittest.TestCase):
                     "isp": "RackNerd",
                     "hosting": True,
                     "proxy": False,
-                    "query": "107.150.27.20",
+                    "query": "203.0.113.20",
                 }).encode()
                 return m
             m = mock.MagicMock()
@@ -1630,24 +1664,24 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertEqual(res_http["endpoint"], "http://127.0.0.1:7897")
 
     def test_check_account_country_guard(self):
-        st = {"account_expected_countries": {"7-tomyi0702": "US"}}
-        self.assertFalse(server.check_account_country_guard(st, "US", "7-tomyi0702")["blocked"])
-        mismatch = server.check_account_country_guard(st, "JP", "7-tomyi0702")
+        st = {"account_expected_countries": {"7-acct00": "US"}}
+        self.assertFalse(server.check_account_country_guard(st, "US", "7-acct00")["blocked"])
+        mismatch = server.check_account_country_guard(st, "JP", "7-acct00")
         self.assertTrue(mismatch["blocked"])
         self.assertEqual(mismatch["expected_country"], "US")
         self.assertEqual(mismatch["actual_country"], "JP")
-        self.assertFalse(server.check_account_country_guard(st, "JP", "8-tomyi0701")["blocked"])
+        self.assertFalse(server.check_account_country_guard(st, "JP", "8-acct08")["blocked"])
 
     def test_format_statusline_output(self):
         out = server.format_statusline_output({
-            "running_id": "7-tomyi0702",
+            "running_id": "7-acct00",
             "accounts": [
-                {"id": "7-tomyi0702", "running": True, "logged_in": True, "health": "ok"},
-                {"id": "8-tomyi0701", "running": False, "logged_in": True, "health": "ok"},
-                {"id": "1-suyhghsum", "running": False, "logged_in": True, "health": "cooldown"},
+                {"id": "7-acct00", "running": True, "logged_in": True, "health": "ok"},
+                {"id": "8-acct08", "running": False, "logged_in": True, "health": "ok"},
+                {"id": "1-acct01", "running": False, "logged_in": True, "health": "cooldown"},
             ],
         })
-        self.assertEqual(out, "AGY: 7-tomyi0702 · 余1")
+        self.assertEqual(out, "AGY: 7-acct00 · 余1")
 
     def test_cli_statusline_exits_cleanly(self):
         import subprocess
@@ -1677,14 +1711,14 @@ class TestAgySwitchEngine(unittest.TestCase):
             ws = Path(tmp)
             tr = ws / "transcript.jsonl"
             tr.write_text('{"type":"USER_INPUT"}\n', encoding="utf-8")
-            sessions = [{"account_id": "8-tomyi0701", "path": str(tr)}]
+            sessions = [{"account_id": "8-acct08", "path": str(tr)}]
             with mock.patch.object(
                 server,
                 "_parse_transcript_usage",
                 return_value={"turns": 16, "latest_context_tokens": 160000, "conv_id": "conv-123"},
             ):
                 with mock.patch.object(server, "generate_handoff") as m_hf:
-                    res = server.check_long_session_guard("8-tomyi0701", str(ws), sessions)
+                    res = server.check_long_session_guard("8-acct08", str(ws), sessions)
             self.assertTrue(res["should_warn"])
             self.assertTrue(res["handoff_refreshed"])
             self.assertEqual(res["conv_id"], "conv-123")
@@ -1785,9 +1819,9 @@ class TestAgySwitchEngine(unittest.TestCase):
             prefs.mkdir(parents=True)
             plist_path = prefs / "com.google.GeminiMacOS.plist"
 
-            bm_ws = b"book\x00/Users/tom/Desktop/workspace\x00end"
+            bm_ws = b"book\x00~/Desktop/workspace\x00end"
             bm_3tb = b"book\x00/Volumes/100.124.49.41\x00end"
-            bm_wb = b"book\x00/Users/tom/WorkBuddy\x00end"
+            bm_wb = b"book\x00~/WorkBuddy\x00end"
             initial_pl = {
                 "user1_connected_folders_bookmarks": {"U1-WS": bm_ws},
                 "user2_connected_folders_bookmarks": {"U2-WS": bm_ws, "U2-3TB": bm_3tb, "U2-WB": bm_wb},
@@ -1813,25 +1847,25 @@ class TestAgySwitchEngine(unittest.TestCase):
     def test_pick_best_candidates_skips_duplicate_slot(self):
         accounts = [
             {
-                "id": "6-tomyi0705", "email": "tomyi0705@gmail.com", "family_group": "A",
+                "id": "6-acct06", "email": "acct06@gmail.com", "family_group": "A",
                 "solo_group": True, "logged_in": True, "health": "ok", "app_exists": True,
                 "running": True, "flagged": False, "turns_5h": 1, "turns_7d": 5, "latest_mtime": 100,
                 "duplicate_of": "",
             },
             {
-                "id": "main", "email": "tomyi0702@gmail.com", "family_group": "B",
+                "id": "main", "email": "acct00@gmail.com", "family_group": "B",
                 "solo_group": True, "logged_in": True, "health": "ok", "app_exists": True,
                 "running": False, "flagged": False, "turns_5h": 0, "turns_7d": 2, "latest_mtime": 50,
                 "duplicate_of": "",
             },
             {
-                "id": "7-tomyi0702", "email": "tomyi0702@gmail.com", "family_group": "C",
+                "id": "7-acct00", "email": "acct00@gmail.com", "family_group": "C",
                 "solo_group": True, "logged_in": True, "health": "ok", "app_exists": True,
                 "running": False, "flagged": False, "turns_5h": 0, "turns_7d": 0, "latest_mtime": 10,
                 "duplicate_of": "main",
             },
         ]
-        ranked = server.pick_best_candidates(accounts, "6-tomyi0705")
+        ranked = server.pick_best_candidates(accounts, "6-acct06")
         self.assertEqual([a["id"] for a in ranked], ["main"])
 
     def test_handoff_isolates_projects_and_backups_previous_gemini_handoff(self):
@@ -1872,13 +1906,13 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertEqual(info["native_slots"], ["user1", "user2", "user5"])
 
             fake_agy = [
-                {"id": "4-djgarbage77", "label": "4-djgarbage77", "email": "djgarbage77@gmail.com", "note": "FREE 免费号", "duplicate_of": ""},
-                {"id": "9-busmusbrw", "label": "9-busmusbrw", "email": "busmusbrw@gmail.com", "note": "独享AI Pro", "duplicate_of": ""},
-                {"id": "6-tomyi0705", "label": "6-tomyi0705", "email": "tomyi0705@gmail.com", "note": "独享AI Pro", "duplicate_of": ""},
-                {"id": "main", "label": "0-tomyi0702", "email": "tomyi0702@gmail.com", "note": "独享AI Pro", "duplicate_of": ""},
-                {"id": "7-tomyi0702", "label": "7-tomyi0702", "email": "tomyi0702@gmail.com", "note": "独享AI Pro", "duplicate_of": "main"},
+                {"id": "4-acct04", "label": "4-acct04", "email": "acct04@gmail.com", "note": "FREE 免费号", "duplicate_of": ""},
+                {"id": "9-acct09", "label": "9-acct09", "email": "acct09@gmail.com", "note": "独享AI Pro", "duplicate_of": ""},
+                {"id": "6-acct06", "label": "6-acct06", "email": "acct06@gmail.com", "note": "独享AI Pro", "duplicate_of": ""},
+                {"id": "main", "label": "0-acct00", "email": "acct00@gmail.com", "note": "独享AI Pro", "duplicate_of": ""},
+                {"id": "7-acct00", "label": "7-acct00", "email": "acct00@gmail.com", "note": "独享AI Pro", "duplicate_of": "main"},
             ]
-            st = {"gemini_native_emails": {"user1": "djgarbage77@gmail.com", "user5": "busmusbrw@gmail.com"}}
+            st = {"gemini_native_emails": {"user1": "acct04@gmail.com", "user5": "acct09@gmail.com"}}
             with mock.patch.object(server, "list_accounts", return_value=(fake_agy, [], "", [])):
                 details, unlinked = server.build_gemini_native_account_map(st, ["user1", "user5"], "user5")
 
@@ -1886,8 +1920,8 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertEqual(details[0]["tier"], "FREE")
             self.assertTrue(details[1]["active"])
             self.assertEqual(details[1]["tier"], "PRO")
-            # tomyi0702 去重后只出现一次，且不包含已接入的 djgarbage77 / busmusbrw
-            self.assertEqual([u["email"] for u in unlinked], ["tomyi0702@gmail.com", "tomyi0705@gmail.com"])
+            # acct00 去重后只出现一次，且不包含已接入的 acct04 / acct09
+            self.assertEqual([u["email"] for u in unlinked], ["acct00@gmail.com", "acct06@gmail.com"])
 
     def test_gemini_native_bind_email_and_local_cooldown(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1896,9 +1930,9 @@ class TestAgySwitchEngine(unittest.TestCase):
             state_file = state_dir / "state.json"
             with mock.patch.object(server, "STATE_DIR", state_dir), mock.patch.object(server, "STATE_FILE", state_file):
                 st = server.load_state()
-                r_bind = server.bind_gemini_native_email("user6", "tomyi0705@gmail.com", st)
+                r_bind = server.bind_gemini_native_email("user6", "acct06@gmail.com", st)
                 self.assertTrue(r_bind["ok"])
-                self.assertEqual(server.load_state()["gemini_native_emails"]["user6"], "tomyi0705@gmail.com")
+                self.assertEqual(server.load_state()["gemini_native_emails"]["user6"], "acct06@gmail.com")
 
                 r_cd = server.set_gemini_native_cooldown("user6", 5.0, st)
                 self.assertTrue(r_cd["cooling"])
@@ -1941,17 +1975,17 @@ class TestAgySwitchEngine(unittest.TestCase):
             with mock.patch.object(server, "STATE_DIR", st_dir), \
                  mock.patch.object(server, "STATE_FILE", st_file):
                 st = server.load_state()
-                st["account_exit_ips"]["6-tomyi0705"] = {
+                st["account_exit_ips"]["6-acct06"] = {
                     "ip": "203.0.113.10",
                     "country": "United States",
                     "updated_ts": 1796800000,
                 }
-                st["model_tiers"]["6-tomyi0705"] = "g4"
+                st["model_tiers"]["6-acct06"] = "g4"
                 server.save_state(st)
 
                 reloaded = server.load_state()
-                self.assertEqual(reloaded["account_exit_ips"]["6-tomyi0705"]["ip"], "203.0.113.10")
-                self.assertEqual(reloaded["model_tiers"]["6-tomyi0705"], "g4")
+                self.assertEqual(reloaded["account_exit_ips"]["6-acct06"]["ip"], "203.0.113.10")
+                self.assertEqual(reloaded["model_tiers"]["6-acct06"], "g4")
 
     def test_run_doctor_persists_exit_ip_without_clobbering_concurrent_state(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1968,12 +2002,12 @@ class TestAgySwitchEngine(unittest.TestCase):
                     # 模拟网络探测期间并发进程更新了 notes 与 cooldowns
                     with server.state_lock(shared=False):
                         cur = server.load_state()
-                        cur["notes"]["6-tomyi0705"] = "concurrent-note"
+                        cur["notes"]["6-acct06"] = "concurrent-note"
                         server.save_state(cur)
                     return {"clean_for_antigravity": True, "exit_ip": "198.51.100.42", "country": "United States", "latency_ms": 50}
 
                 with mock.patch.object(server, "probe_network_quality", side_effect=fake_probe), \
-                     mock.patch.object(server, "detect_running_instance", return_value=("6-tomyi0705", 1234)), \
+                     mock.patch.object(server, "detect_running_instance", return_value=("6-acct06", 1234)), \
                      mock.patch.object(server, "audit_antigravity_risk_posture", return_value={
                          "official_signed": True, "active_proxy_procs": [], "dormant_proxy_dirs": [],
                          "cockpit_running": False, "cockpit_recently_active": False,
@@ -1985,8 +2019,8 @@ class TestAgySwitchEngine(unittest.TestCase):
                     server.run_doctor(stale_state)
 
                 final_state = server.load_state()
-                self.assertEqual(final_state["notes"].get("6-tomyi0705"), "concurrent-note")
-                self.assertEqual(final_state["account_exit_ips"]["6-tomyi0705"]["ip"], "198.51.100.42")
+                self.assertEqual(final_state["notes"].get("6-acct06"), "concurrent-note")
+                self.assertEqual(final_state["account_exit_ips"]["6-acct06"]["ip"], "198.51.100.42")
 
     def test_compute_active_minutes_and_weekly_load(self):
         # 两个连续对话段：0..600s (11m) + 间隔 3600s 后孤立 1 轮 (2m) = 13m
@@ -2037,12 +2071,12 @@ class TestAgySwitchEngine(unittest.TestCase):
                 "flagged": False, "turns_5h": 5, "turns_7d": 50, "latest_mtime": 500, "has_gemini4": True,
             },
             {
-                "id": "8-tomyi0701", "email": "tomyi0701@gmail.com", "family_group": "B", "solo_group": True,
+                "id": "8-acct08", "email": "acct08@gmail.com", "family_group": "B", "solo_group": True,
                 "logged_in": True, "health": "ready", "app_exists": True, "running": False,
                 "flagged": False, "watch_locked": True, "turns_5h": 0, "turns_7d": 10, "latest_mtime": 100, "has_gemini4": True,
             },
             {
-                "id": "main", "email": "tomyi0702@gmail.com", "family_group": "C", "solo_group": True,
+                "id": "main", "email": "acct00@gmail.com", "family_group": "C", "solo_group": True,
                 "logged_in": True, "health": "ready", "app_exists": True, "running": False,
                 "flagged": False, "watch_locked": False, "turns_5h": 0, "turns_7d": 160, "latest_mtime": 200, "has_gemini4": True,
             },
@@ -2081,10 +2115,10 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertEqual(len(res["nodes"]), 2)
 
     def test_detect_account_model_tier_ai_pro_and_free_notes(self):
-        pro_info = server._detect_account_model_tier("1-suyhghsum", note="独享AI Pro")
+        pro_info = server._detect_account_model_tier("1-acct01", note="独享AI Pro")
         self.assertTrue(pro_info["has_gemini4"])
         self.assertEqual(pro_info["model_tier_source"], "note")
-        free_info = server._detect_account_model_tier("4-djgarbage77", note="FREE 免费号")
+        free_info = server._detect_account_model_tier("4-acct04", note="FREE 免费号")
         self.assertFalse(free_info["has_gemini4"])
         self.assertEqual(free_info["model_tier_source"], "note")
 
@@ -2095,10 +2129,10 @@ class TestAgySwitchEngine(unittest.TestCase):
             (root / "Profile 2").mkdir()
             (root / "Local State").write_text(json.dumps({"profile": {"info_cache": {"Profile 5": {"name": "old"}}}}), encoding="utf-8")
             state = {}
-            res = browser_guard.create_and_bind_clean_ego_profile(state, "8-tomyi0701", ego_root=root)
+            res = browser_guard.create_and_bind_clean_ego_profile(state, "8-acct08", ego_root=root)
             self.assertTrue(res["ok"])
             self.assertEqual(res["ego_profile_id"], "Profile 6")
-            self.assertEqual(state["account_ego_profiles"]["8-tomyi0701"], "Profile 6")
+            self.assertEqual(state["account_ego_profiles"]["8-acct08"], "Profile 6")
             self.assertTrue((root / "Profile 6" / "Preferences").is_file())
 
 

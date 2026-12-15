@@ -38,7 +38,7 @@
 4. **按套餐类型自适应展示行（Pro/Free 5h+7d vs 按量/AI Credits 预算）**（源自 `aiusagebar v1.1.0`）
    - **做法**：为不同账号类型自动切换最简展示字段，避免无用字段占位，进一步保持界面清爽。
 5. **伴生轻量 CLI / Statusline 输出**（源自 `CodexBar` + `ccusage`）
-   - **做法**：基于 `server.py --cli-status` 输出极短单行状态（如 `AGY: 7-tomyi0702 (4h12m) | 5 ready`），方便直接嵌入终端 Prompt / tmux / Raycast。
+   - **做法**：基于 `server.py --cli-status` 输出极短单行状态（如 `AGY: 7-acct00 (4h12m) | 5 ready`），方便直接嵌入终端 Prompt / tmux / Raycast。
 
 ### P2 · 长期生态护城河
 6. **Git Worktree 跨号接力联动**（源自 `t3code v0.1.14`）

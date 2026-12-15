@@ -209,6 +209,15 @@ struct MainRootView: View {
                                 .font(.system(size: 14, weight: isActive ? .semibold : .regular))
                                 .foregroundStyle(isActive ? Theme.accent : Theme.textSecondary)
                                 .frame(width: 20, alignment: .center)
+                                .overlay(alignment: .topTrailing) {
+                                    if item == .about && store.hasNewAppRelease {
+                                        Circle()
+                                            .fill(Theme.statusOk)
+                                            .frame(width: 6, height: 6)
+                                            .overlay(Circle().stroke(Theme.canvasBg, lineWidth: 1))
+                                            .offset(x: 2, y: -2)
+                                    }
+                                }
 
                             if !sidebarCollapsed {
                                 Text(item.rawValue)
@@ -400,6 +409,8 @@ struct MainRootView: View {
                     HealthHubView(store: store)
                 case .settings:
                     SettingsHubView(store: store)
+                case .about:
+                    AgyAboutView(store: store)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

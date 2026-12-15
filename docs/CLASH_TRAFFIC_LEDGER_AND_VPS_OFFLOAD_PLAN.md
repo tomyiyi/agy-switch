@@ -1,6 +1,6 @@
 # Clash Rule 模式双通道分流优化 + AGY Switch 流量账本集成需求方案
 
-> 生成时间：2026-12-10｜适用项目：`/Users/tom/Desktop/workspace/agy-switch` + 本机 Clash Verge Rev（Mihomo 内核）
+> 生成时间：2026-12-10｜适用项目：`~/Desktop/workspace/agy-switch` + 本机 Clash Verge Rev（Mihomo 内核）
 > 依据：本机 Clash 真实生效脚本实读 + 3 个 GitHub 开源仓源码级拆解（`severin-ye/mihomo-traffic-ledger`、`TYBLHQY/mihomo-skill`、`tankeito/clash-verge-auto-switch`）
 
 ---
@@ -11,7 +11,7 @@
 2. **本机 BiuBiu 生效配置**：`profiles.yaml` 当前激活 `RsMoUZfu5ZN4`（`BiuBiu`，30GB 套餐，节点 `US 美国04 ATT [x1.5]`），已绑定专属分流脚本 `profiles/sG3asWH5EQOT.js`。
 3. **`sG3asWH5EQOT.js` 已有双通道基础**：
    - `AI_GROUP = "🚀 BiuBiu"`（美区住宅/洁净 IP，专供 AI 对话与鉴权）
-   - `DL_GROUP = "📦 大流量下载(VPS+CNIX)"`（`fallback` 组：优先自建 `VPS-美国-LA-Hysteria2` `107.150.27.20:443`，兜底 `cnix_768g` 768G 机场）
+   - `DL_GROUP = "📦 大流量下载(VPS+CNIX)"`（`fallback` 组：优先自建 `VPS-美国-LA-Hysteria2` `203.0.113.20:443`，兜底 `cnix_768g` 768G 机场）
 4. **今日（12-10）仍消耗 BiuBiu `7.70 GB`（上传 `3.74 GB` + 下载 `3.59 GB`）的 3 个真实根因**：
    - **根因 A（下载漏网规则）**：`sG3asWH5EQOT.js` 的 `downloadDomains` 漏掉了今日实际触发大下载的域名与更新器——如 `crunchdao.com`（`685 MB` `X.reduced.parquet`）、客户端静默更新器（Orca `258 MB`、MiniMax Code `253 MB`、TRAE CN `460 MB`）、以及 `Antigravity` / `Codex` 进程自身拉取 runtime/更新包时命中了 `aiProcessRules` 走 `🚀 BiuBiu`；
    - **根因 B（`VPS-美国-LA-Hysteria2` 健康状态与兜底不可见）**：无法直观看到 `VPS-美国-LA-Hysteria2` 当前是否存活、有没有静默回退到 `cnix_768g`，也看不到 `downloadRules` 之外还有哪些隐藏大流量域名落进了 `🚀 BiuBiu`；
@@ -62,7 +62,7 @@
 
 ## 四、请 Gemini App 深度评审并输出以下交付物
 
-请阅读本方案与 `/Users/tom/Desktop/workspace/agy-switch` 现有代码结构（`server.py`、`fleet_telemetry.py`、`browser_guard.py`、`macos/Sources/AnalyticsView.swift`、`macos/Sources/DoctorView.swift`），直接给出：
+请阅读本方案与 `~/Desktop/workspace/agy-switch` 现有代码结构（`server.py`、`fleet_telemetry.py`、`browser_guard.py`、`macos/Sources/AnalyticsView.swift`、`macos/Sources/DoctorView.swift`），直接给出：
 1. **架构红队挑刺**：指出上述方案中可能踩坑的边界条件（如 Clash Verge Rev 重载 `sG3asWH5EQOT.js` 的正确方式、Unix Socket 权限/断连重连、`traffic.db` 体积自动裁剪、后台采集器放在 AGY Switch 主进程定时刷新还是独立轻守护）。
 2. **`clash_ledger.py` 完整可执行模块设计**（Python 3.9 兼容、零第三方依赖、含单元测试用例清单）。
 3. **`sG3asWH5EQOT.js` 漏网域名/进程精确补丁清单**（确保不误伤 Google/OpenAI/Claude 鉴权与 ChatGPT 传图）。

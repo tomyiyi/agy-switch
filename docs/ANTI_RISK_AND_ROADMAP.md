@@ -74,7 +74,7 @@
    - Google 按账号 UID 记录试用与家庭组资格，历史领过试用或 24 小时内高频绑卡失败会锁定支付通道并触发严重安全警报；若提交过密码/备用码，事后务必立即修改登录密码并刷新 8 位备用码。
 5. **v7.6.1 → v7.6.4 已落地工程修复**：
    - **工作区与左侧栏同步**（`7497af9` / `29f7d2c`）：切号自动同步 `.gemini/config/projects/*.json`（保留独立 sidecar）及 `app_storage.json` 的 `projectsGroupBy="project"` 与 `projectsOrder`。
-   - **会话与视图升级**（`4430b70` / `791543f` / `6b547ee`）：`main` 曾展示为 `1-busmusbrw`（`v7.9.1` 已改为 `0-busmusbrw` 以消除与 `1-suyhghsum` 序号撞车）；总览页拆分为 **「待轮换 · 可立即接力」** 与 **「已用 · 休息 / 冷却中」** 双区隔，高亮展示 `用过 HH:MM → 退出 HH:MM · 用时 XhYm`，支持右键一键调配；内置每日 09:30 `--cli-doctor` 自动巡检。
+   - **会话与视图升级**（`4430b70` / `791543f` / `6b547ee`）：`main` 曾展示为 `1-acct09`（`v7.9.1` 已改为 `0-acct09` 以消除与 `1-acct01` 序号撞车）；总览页拆分为 **「待轮换 · 可立即接力」** 与 **「已用 · 休息 / 冷却中」** 双区隔，高亮展示 `用过 HH:MM → 退出 HH:MM · 用时 XhYm`，支持右键一键调配；内置每日 09:30 `--cli-doctor` 自动巡检。
 
 ---
 
@@ -110,19 +110,19 @@
 | --- | --- | --- | --- |
 | 哨兵报「受限/不可达」但节点有延迟 | 命中 `DIRTY_EXIT_IPS` 黑名单（`38.114.92.97` / `142.252.100.67` / `142.252.100.108`） | 看哨兵弹窗「出口 IP / 地区」右侧标签是否为 `风控脏IP` | 严禁使用脏 IP；`v7.9.0` 已在弹窗直接显示 `error_message` 拦截原因 |
 | 机场显示可用但反重力卡死/用不了 | `CNIX 2.4TB` 21 个美区节点全撞 `142.252.100.67`（EGIHosting 机房 IP + 760–1358ms 丢包） | 用 `probe_cnix_clean.py` 实测出口 IP 与延迟 | 已将该 IP 加入 `DIRTY_EXIT_IPS`；切回 `BiuBiu` 双源分流或独享 VPS 过渡 |
-| BiuBiu 30G 用完且冷连接偶发报红 | 住宅流量耗尽；VPS Hysteria2 首次 TLS 握手约 `5.5s`，超过旧版 `4.5s` 超时 | `probe_network_quality` 实测延迟与 `ip_type_label` | 临时走 `VPS-美国-LA-Hysteria2`（`107.150.27.20`，`独享VPS(过渡)`），超时放宽至 `8.0s`；固定 1–2 号，BiuBiu 重置后点回 `US 美国08 CenturyLink` |
+| BiuBiu 30G 用完且冷连接偶发报红 | 住宅流量耗尽；VPS Hysteria2 首次 TLS 握手约 `5.5s`，超过旧版 `4.5s` 超时 | `probe_network_quality` 实测延迟与 `ip_type_label` | 临时走 `VPS-美国-LA-Hysteria2`（`203.0.113.20`，`独享VPS(过渡)`），超时放宽至 `8.0s`；固定 1–2 号，BiuBiu 重置后点回 `US 美国08 CenturyLink` |
 | 顶栏误报橙色横幅 `main · 误绑 xxx` | `detect_running_instance()` 只扫命令行参数，未读隔离进程 `HOME` 环境变量 | 运行 `ps eww -p <pid> \| tr ' ' '\n' \| grep '^HOME='` | `v7.9.1` 已在 `detect_running_instance()` 读取 `ps eww` 环境变量 `HOME`，彻底根治误判 |
-| 9 账号序号撞车、列表乱序、按钮被压扁 | `main` 与 `1-suyhghsum` 同为 `1-`；列表按 `hasGemini4` 劈成两段；列表行按钮未锁宽 | 打开账号池列表视图检查序号顺序与右侧按钮文字 | `v7.9.1` 将 `main` 改为 `0-busmusbrw`，列表严格自然序号升序（`0→1→3→4→5→6→7→8→10`），按钮加 `.fixedSize` |
+| 9 账号序号撞车、列表乱序、按钮被压扁 | `main` 与 `1-acct01` 同为 `1-`；列表按 `hasGemini4` 劈成两段；列表行按钮未锁宽 | 打开账号池列表视图检查序号顺序与右侧按钮文字 | `v7.9.1` 将 `main` 改为 `0-acct09`，列表严格自然序号升序（`0→1→3→4→5→6→7→8→10`），按钮加 `.fixedSize` |
 | 点击切号没有生效 | 当前窗口处于活跃 Agent 回合，被「活跃对话保护」拦截防打断 | 查 `~/.agy-switch/state.json` 的 `switch_history` 与 `agy-who` | 等当前对话回合结束后再切号，不强杀正在生成的任务 |
 
 ### 2. 1 分钟一键自检命令清单
 
 ```bash
 # 1. 全池 15 项防风控深度体检
-HOME=/Users/tom /usr/bin/python3 /Users/tom/Desktop/workspace/agy-switch/server.py --cli-doctor
+HOME=~ /usr/bin/python3 ~/Desktop/workspace/agy-switch/server.py --cli-doctor
 
 # 2. 核对终端作用域、桌面端运行实例与当前代理节点
-HOME=/Users/tom /Users/tom/Desktop/workspace/agy-switch/bin/agy-who
+HOME=~ ~/Desktop/workspace/agy-switch/bin/agy-who
 
 # 3. 核验运行中 Antigravity 进程的真实 HOME 隔离目录
 for p in $(pgrep -f "Antigravity.app/Contents/MacOS/Antigravity"); do echo "PID $p:"; ps eww -p "$p" | tr ' ' '\n' | grep '^HOME='; done

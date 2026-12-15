@@ -190,16 +190,16 @@ class TestBuildFleetSnapshot(unittest.TestCase):
         state = {
             "account_ego_profiles": {"1-acc": "Profile 3"},
             "account_watch_locks": {
-                "6-tomyi0705": {"until_ts": now + 36 * 3600, "hours": 48.0, "reason": "二次校验保护"}
+                "6-acct06": {"until_ts": now + 36 * 3600, "hours": 48.0, "reason": "二次校验保护"}
             },
             "gemini_cooldowns": {"slot_b": now + 2 * 3600},
             "switch_history": [
-                {"ts": int(now - 600), "from_id": "1-acc", "to_id": "6-tomyi0705", "cross_group": True}
+                {"ts": int(now - 600), "from_id": "1-acc", "to_id": "6-acct06", "cross_group": True}
             ],
         }
         accounts = [
             {"id": "1-acc", "label": "1-acc", "email": "acc1@gmail.com", "family_group": "A", "logged_in": True, "health": "ok", "has_gemini4": True, "turns_5h": 3, "turns_7d": 12, "cooldown_remaining_min": 0},
-            {"id": "6-tomyi0705", "label": "6-tomyi0705", "email": "tomyi0705@gmail.com", "family_group": "B", "logged_in": True, "health": "cooldown", "has_gemini4": False, "turns_5h": 0, "turns_7d": 5, "cooldown_remaining_min": 120},
+            {"id": "6-acct06", "label": "6-acct06", "email": "acct06@gmail.com", "family_group": "B", "logged_in": True, "health": "cooldown", "has_gemini4": False, "turns_5h": 0, "turns_7d": 5, "cooldown_remaining_min": 120},
         ]
         gemini_native = {"active_slot": "slot_a", "native_slots": ["slot_a", "slot_b"]}
 
@@ -225,7 +225,7 @@ class TestBuildFleetSnapshot(unittest.TestCase):
         self.assertEqual(snap["lanes"]["total"], 2)
         self.assertEqual(snap["lanes"]["active_count"], 1)
         self.assertEqual(snap["watch_locks"]["active_count"], 1)
-        self.assertEqual(snap["watch_locks"]["accounts"]["6-tomyi0705"]["remaining_hours"], 36.0)
+        self.assertEqual(snap["watch_locks"]["accounts"]["6-acct06"]["remaining_hours"], 36.0)
         self.assertEqual(snap["browser_risk"]["status"], "error")
         self.assertEqual(snap["browser_risk"]["mixed_profile_count"], 1)
         self.assertEqual(snap["browser_risk"]["unbound_account_count"], 1)

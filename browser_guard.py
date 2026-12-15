@@ -36,7 +36,7 @@ DEFAULT_EGO_APP_CANDIDATES: Tuple[Path, ...] = (
     HOME / "Applications" / "Ego.app",
 )
 
-CHROME_PRIMARY_EMAIL = "djgarbage@gmail.com"
+CHROME_PRIMARY_EMAIL = os.environ.get("AGY_CHROME_PRIMARY_EMAIL", "")
 
 DEFAULT_BROWSER_BUNDLE_IDS: Dict[str, str] = {
     "chrome": "com.google.Chrome",

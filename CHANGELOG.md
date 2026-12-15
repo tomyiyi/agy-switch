@@ -2,6 +2,16 @@
 
 > 版本线与 tag 对应：`v4.0.0` · `v5.0.0` · `v8.6.0`。v6 / v7 系列按下列里程碑归档（此前未单独打 tag，可从对应提交回溯）。
 
+## v8.9.9 (2026-12-15) — 关于页与 GitHub 新版本提醒 + 真实上下文哨兵修复 + 开源全面脱敏
+
+- **新增「关于」页面与 GitHub Releases 自动更新提醒（`AboutView.swift`、`SwitchStore.swift`）**：
+  - 在侧栏「系统设置」下方新增「关于」一级栏目，内置开源初心说明、GitHub Star 引导条与原生「近期更新」弹窗（直接读取打包内置 `CHANGELOG.md`）。
+  - 接入 GitHub Releases 自动/手动检查更新（每 6 小时节流，仅查本项目 Releases）：发现新版本时侧栏「关于」图标亮起绿点并推送 macOS 系统通知。
+  - 完整收录并致敬 9 个持续跟进学习的参考开源项目，支持一键直达各仓库 Releases 跟踪最新动态。
+- **修复真实上下文与 `/compact` 长会话哨兵统计口径（`server.py`）**：
+  - 修正 `_parse_transcript_usage()` 中 `total_in = input_tokens + cache_read_tokens`，升级 `ANALYTICS_CACHE_VERSION = 2` 自动重建缓存；彻底解决热缓存超长会话被误算为低上下文导致 `long_session_guard` 与 `cache_drops` 失明的问题（新增单元测试，总计 177 项全绿）。
+- **对外开源全面脱敏**：将 `DEDICATED_VPS_IPS`、`AGY_FLASH_ONLY_IDS`、`CHROME_PRIMARY_EMAIL` 等个人配置改为环境变量动态注入，清理全部源码、脚本、文档与测试中的个人邮箱、账号名、公网 IP 与本机绝对路径。
+
 ## v8.9.8 (2026-12-15) — Liquid Glass 全面落地 + 竞品零风控精华吸收
 
 - **macOS 26/27 原生 Liquid Glass 视觉体系与新 Logo**：
@@ -13,7 +23,7 @@
 
 ## v8.9.7 (2026-12-14) — Pro/G4 识别修复 + 体检页 VPS+ISP 预检卡片 + 一键新建干净 Ego Profile
 
-- **修复 AI Pro / G4 账号误判（`server.py`）**：`_detect_account_model_tier()` 支持识别备注中的 `AI Pro` 与 `FREE/免费`，且过期超过 4 小时的旧 Cockpit 快照不再强行把 Pro 账号降级覆写为 `仅 Flash / G4=False`（`1-suyhghsum` 与 `6-tomyi0705` 恢复正确识别，`4-djgarbage77` 保持 `FREE 免费`）。
+- **修复 AI Pro / G4 账号误判（`server.py`）**：`_detect_account_model_tier()` 支持识别备注中的 `AI Pro` 与 `FREE/免费`，且过期超过 4 小时的旧 Cockpit 快照不再强行把 Pro 账号降级覆写为 `仅 Flash / G4=False`（`1-acct01` 与 `6-acct06` 恢复正确识别，`4-acct04` 保持 `FREE 免费`）。
 - **App「运行体检页」集成 VPS + ISP 实时预检卡片（`DoctorView` + `--cli-egress-health` / `--cli-egress-heal`）**：纯本地只读 mihomo 展示主出口组、原生 ISP / VPS / 直连并发水位与 DIRECT 泄漏数，提供「刷新预检」与「一键自愈（绝不换节点）」按钮。
 - **App「浏览器账号页」新增「一键新建干净 Ego Profile 并绑定」（`BrowserAccountsView` + `--cli-create-ego-profile`）**：自动分配新 `Profile N` 目录、写入 `Preferences` 与 `Local State` 并建立 1:1 绑定，杜绝覆盖现有 Profile。
 - **单测与构建**：新增 2 项单元测试（总计 174 项全绿），`./build.sh` 0 错误 0 警告重新打包安装 `/Applications/AGY Switch.app`。
@@ -60,7 +70,7 @@
   不再把串行 `cliQueue` 堵满、导致 status 排队超时。
 - **`server.py` 的 `APP_VERSION` 仍停留在 8.6.0**（第六处版本锚点，未被守卫覆盖），已修正为 8.7.1。
 - 装机验证：`status_snapshot.json` 正常生成（28.9KB / 9 账号），`cli_trace.log` 只余 `enter` 一行（无慢阶段），
-  仪表盘显示「账号池 9 · 6 个 G4 · 8 可接力」、活跃账户 `9-busmusbrw` PID 89,877、21 项余量与冷却时间全部就位。
+  仪表盘显示「账号池 9 · 6 个 G4 · 8 可接力」、活跃账户 `9-acct09` PID 89,877、21 项余量与冷却时间全部就位。
 - 单测 169 项全绿（`test_detect_running_instance_reads_home_env_for_isolated_app` 随实现由 `ps -eo`
   改为 `pgrep -fl` 同步更新，并加 `force=True` 绕过缓存）。
 
@@ -151,8 +161,8 @@
 
 ## v5.7.0 (2026-11-25)
 - **Clash Verge 本地控制直连与一键优选 (`--cli-clash-switch` / `--cli-clash-auto`)**：零外部依赖直连 `/var/run/clash-verge-service/users/*/verge-mihomo.sock`，在总览页节点哨兵直接显示当前节点名（如 `US · 美国东部`）；点击弹出原生 `NetworkSentinelPopover`，展示出口 IP/通道健康度与合规候选节点，支持点击秒切与用 `antigravity.google/favicon.svg` 并发测活「自动优选」最快健康节点。
-- **视觉减法与卡片标题零截断**：移除推荐池卡片冗余的静态「已登录」绿色胶囊，家庭组主号徽章收敛为克制的描边样式，彻底释放顶行宽度让 `6-tomyi0705` 等长账号名完整显示；顶部状态栏去掉重复的「跨组首选」，统一为「可接力 X / 总池 Y」对齐用户心智。
-- **Hero 主卡第一眼辨识度 & 撞车显性提示**：`main` 主账号识别到登录邮箱后主标题优先展示 `主账号 · busmusbrw`，扫一眼即可确认身份；对未登录但与已登录账号邮箱前缀撞车的实例（如 `9-busmusbrw` 与 `main`）在卡片内显性提示避免重复登录。
+- **视觉减法与卡片标题零截断**：移除推荐池卡片冗余的静态「已登录」绿色胶囊，家庭组主号徽章收敛为克制的描边样式，彻底释放顶行宽度让 `6-acct06` 等长账号名完整显示；顶部状态栏去掉重复的「跨组首选」，统一为「可接力 X / 总池 Y」对齐用户心智。
+- **Hero 主卡第一眼辨识度 & 撞车显性提示**：`main` 主账号识别到登录邮箱后主标题优先展示 `主账号 · acct09`，扫一眼即可确认身份；对未登录但与已登录账号邮箱前缀撞车的实例（如 `9-acct09` 与 `main`）在卡片内显性提示避免重复登录。
 - **交接单轻量 Markdown 渲染 & 语义 Toast**：`HandoffView` 预览支持标题/列表/引用/分隔线排版；底部 Toast 增加成功/警告/错误语义配色与弹簧进出场动画；单测扩充至 13 项。
 
 ## v5.6.0 (2026-11-25)
@@ -274,7 +284,7 @@ fallback 对**每条新连接独立**挑第一个健康节点，同一账号因�
 `challenges.cloudflare.com`（Turnstile / JS Challenge）原先跟主流量一起走 `🚀 BiuBiu`。
 实测单条连接可达 10MB 量级（本轮抓到 11.5M + 6.1M，占会话总流量 1/3），是 AI 出口配额的隐形消耗源。
 
-新增 `CF_CHALLENGE_SUFFIXES`，指向 `📦 大流量下载(VPS+CNIX)`（VPS，独立出口 107.150.27.20）。
+新增 `CF_CHALLENGE_SUFFIXES`，指向 `📦 大流量下载(VPS+CNIX)`（VPS，独立出口 203.0.113.20）。
 依据：Turnstile 是站点内嵌 iframe 验证，不校验与主请求的 IP 一致性，换出口不影响通过率。
 
 顺带清掉订阅自带的 2 条重复规则（289 → 287）。
@@ -284,7 +294,7 @@ fallback 对**每条新连接独立**挑第一个健康节点，同一账号因�
 此前记录的「VPS-美国-LA-Hysteria2 与 8 个 CNIX 共用 142.252.100.67」**不成立**。
 
 实测：
-- `VPS-美国-LA-Hysteria2` → **107.150.27.20**（LAX，独立）
+- `VPS-美国-LA-Hysteria2` → **203.0.113.20**（LAX，独立）
 - `CNIX-美国E01~E20` → 142.252.100.67（AS46783 EASY LINK LLC）
 
 两者是不同机器、不同 IP、不同带宽。含义：
@@ -305,7 +315,7 @@ fallback 对**每条新连接独立**挑第一个健康节点，同一账号因�
 | VPS-美国-LA-Hysteria2 | **15/15** | 183–510ms |
 | CNIX-美国E05-Gemini | 14/15 | 232–1441ms |
 
-VPS 出口 107.150.27.20（AS36352 HostPapa / ColoCrossing，洛杉矶），与 CNIX 的
+VPS 出口 203.0.113.20（AS36352 HostPapa / ColoCrossing，洛杉矶），与 CNIX 的
 142.252.100.67（AS46783 EASY LINK）不同机不同 IP。切换等于换登录地，
 所以只保证「随时能切」，不替用户切。验证：切过去 204、实测 239ms、切回 204。
 
@@ -345,7 +355,7 @@ VPS 出口 107.150.27.20（AS36352 HostPapa / ColoCrossing，洛杉矶），与 
 
 ### 封号事故的完整因果链（已定位到具体账号与时刻）
 
-`6-tomyi0705` 实例的 `language_server.log`：
+`6-acct06` 实例的 `language_server.log`：
 
 ```
 11:07:58  [auth-status] rpc=has_auth_token has_token=true
@@ -473,7 +483,7 @@ CLI：
   - `firebasestorage.googleapis.com`
 
 ### 为什么这 4 条必须补
-biubiu 订阅里 `📦 大流量下载(VPS+CNIX)` 组指 VPS（`107.150.27.20`），上面这些域名不在注入列表里就会掉进去，形成「同一个 Google 账号，主流量走 142.252.100.67、推送与实时库走 107.150.27.20」——两个 IP，是 Google 关联判定的直接诱因。
+biubiu 订阅里 `📦 大流量下载(VPS+CNIX)` 组指 VPS（`203.0.113.20`），上面这些域名不在注入列表里就会掉进去，形成「同一个 Google 账号，主流量走 142.252.100.67、推送与实时库走 203.0.113.20」——两个 IP，是 Google 关联判定的直接诱因。
 
 ### 验证
 `--audit` 28/28 规则一致、活跃出口单一 `🚀 BiuBiu → CNIX-美国E05-Gemini`；清连接后 23 条 AI 连接全部同源；`chatgpt.com` 200、`gemini.google.com` 302、`antigravity.google` 200、`aistudio.google.com` 302；出口 `142.252.100.67 / LAX / US`。

@@ -20,8 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-REAL_HOME = "/Users/tom"
-CUA_BIN = "/Users/tom/.local/bin/cua-driver"
+REAL_HOME = str(Path.home())
+CUA_BIN = str(Path.home() / ".local" / "bin" / "cua-driver")
 CUA_SESSION = "agy-gemini-bridge"
 BRIDGE_LOG = Path(REAL_HOME) / ".agy-switch" / "bridge_history.jsonl"
 BRIDGE_LOCK = Path(REAL_HOME) / ".agy-switch" / "gemini_bridge.lock"

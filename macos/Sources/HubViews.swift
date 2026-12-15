@@ -10,6 +10,7 @@ enum PrimaryNavTab: String, CaseIterable, Identifiable {
     case search = "会话检索"
     case health = "健康与维护"
     case settings = "系统设置"
+    case about = "关于"
 
     var id: String { rawValue }
 
@@ -22,6 +23,7 @@ enum PrimaryNavTab: String, CaseIterable, Identifiable {
         case .search: return "magnifyingglass"
         case .health: return "wrench.and.screwdriver"
         case .settings: return "gearshape"
+        case .about: return "info.circle"
         }
     }
 }

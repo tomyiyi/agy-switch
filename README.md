@@ -10,16 +10,18 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v8.9.8-111827?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-v8.9.9-111827?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-macOS%2014%2B-0071E3?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/stack-SwiftUI%20%2B%20Python%203-10B981?style=flat-square" alt="Stack" />
-  <img src="https://img.shields.io/badge/tests-176%20passed-22C55E?style=flat-square" alt="Tests" />
+  <img src="https://img.shields.io/badge/tests-177%20passed-22C55E?style=flat-square" alt="Tests" />
   <img src="https://img.shields.io/badge/design-Liquid%20Glass-5C94FA?style=flat-square" alt="Liquid Glass" />
 </p>
 
 ---
 
-## 为什么选择 AGY Switch？（零风控架构对照）
+## 为什么开发 AGY Switch？（开源初心 & 零风控架构对照）
+
+自从 Google 推出 Antigravity 这么好用的工具后，手头几个不同的账号都能派上用场，但手动来回切换账号既麻烦又容易踩坑，于是从零开发了这个开源工具。一路迭代到现在，把大家日常最常遇到的坑——**多账号物理隔离、切号稳定性、网络与浏览器防风控，以及超长会话缓存与 `/compact` 额度消耗优化**——都做成了自动化兜底，让新手用户上手也不用折腾。
 
 市面上不少多账号工具通过读取 OAuth `refresh_token`、后台定时轮询私有额度接口、无重启热切号或搭建反代网关来“实时查额度”，极易触发 `VALIDATION_REQUIRED` / `TOS_VIOLATION` 风控。AGY Switch 坚守 **100% 纯本地只读** 红线：
 
@@ -133,3 +135,23 @@ agy-switch/
 ```
 
 完整风控复盘与设计规范见 [docs/ANTI_RISK_AND_ROADMAP.md](docs/ANTI_RISK_AND_ROADMAP.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
+## 持续学习与开源生态参考（9 个项目）
+
+AGY Switch 会持续跟踪开源社区的优秀项目与新版本升级，不断学习、叠加、迭代并保持更新；同时严守底线——**绝不做云端 OAuth 轮询、第三方反代或客户端插件注入**。
+
+| 仓库 | 仅借鉴的纯本地零风控实践 |
+| :--- | :--- |
+| [farion1231/cc-switch](https://github.com/farion1231/cc-switch) | 活跃热力图下钻、轻量托盘交互、关于页与版本更新提醒体验 |
+| [jlcodes99/cockpit-tools](https://github.com/jlcodes99/cockpit-tools) | 账号级独立代理思路、周配额更早重置优先与多入口路径记忆 |
+| [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager) | 5H / 7D 双时间透镜与精确进程收敛退出编排 |
+| [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | Git Worktree 隔离与跨会话交接单（HANDOFF）接力联动 |
+| [steipete/CodexBar](https://github.com/steipete/CodexBar) | macOS 原生菜单栏状态胶囊与零登录本地用量监控标杆 |
+| [ryoppippi/ccusage](https://github.com/ryoppippi/ccusage) | 极轻量本地只读 CLI / Statusline 用量统计思路 |
+| [BoyGR/antigravity-account-switcher](https://github.com/BoyGR/antigravity-account-switcher) | 聚合配额耗尽通知与一键切换最佳可用号体验 |
+| [mttpla/aiusagebar](https://github.com/mttpla/aiusagebar) | 按套餐类型自适应展示 5h / 7d 窗口行 |
+| [Duoasa/Liquid-Glass-Design-Spec](https://github.com/Duoasa/Liquid-Glass-Design-Spec) | macOS 26+ 原生 Liquid Glass 光学规范、色板与四态无障碍降级 |
+
+> ⭐ **如果 AGY Switch 帮到了你，欢迎在右上角点个 Star，这对开源项目持续维护意义重大！**

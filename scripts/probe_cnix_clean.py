@@ -31,8 +31,14 @@ from typing import Any
 MIHOMO_SOCK = "/var/run/clash-verge-service/users/501/verge-mihomo.sock"
 PROXY_URL = "http://127.0.0.1:7897"
 GROUP_NAME = "🚀 节点选择"
-SCRIPT_PATH = "/Users/tom/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/profiles/sI0DYry28S5Z.js"
-PROFILE_YAML = "/Users/tom/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/profiles/RPHP2rKxKDTD.yaml"
+SCRIPT_PATH = os.environ.get(
+    "CLASH_SCRIPT_PATH",
+    os.path.expanduser("~/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/profiles/script.js"),
+)
+PROFILE_YAML = os.environ.get(
+    "CLASH_PROFILE_YAML",
+    os.path.expanduser("~/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/profiles/profile.yaml"),
+)
 DIRTY_EXIT_IPS = {"38.114.92.97", "142.252.100.67", "142.252.100.108"}
 ALLOWED_COUNTRIES = {"US", "JP", "SG", "TW", "CA"}
 BLOCKED_COUNTRIES = {"HK", "CN", "MO", "RU", "IR"}

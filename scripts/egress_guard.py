@@ -199,7 +199,7 @@ def _refresh_egress_group() -> str:
             return name
     return EGRESS_GROUP
 
-# 自建 VPS（Hysteria2，107.150.27.20，AS36352 HostPapa/ColoCrossing，洛杉矶）。
+# 自建 VPS（Hysteria2，独立公网 IP，洛杉矶）。
 # 实测 5 端点 × 3 轮：15/15、183–510ms，优于 CNIX 的 14/15、最高 1441ms。
 # 它是池子里唯一「独立 IP + 独立带宽 + 不限额」的出口，但与 CNIX 不同机不同 IP，
 # 切换会让 Google/ChatGPT 看到新的登录地，所以只作为可选备选挂在组里，不擅自切换。

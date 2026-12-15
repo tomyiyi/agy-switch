@@ -85,7 +85,7 @@ struct BrowserAccountsView: View {
         var result: [String] = []
         let add: (String) -> Void = { raw in
             let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !cleaned.isEmpty, cleaned.contains("@"), cleaned != "djgarbage@gmail.com" else { return }
+            guard !cleaned.isEmpty, cleaned.contains("@") else { return }
             if !seen.contains(cleaned) {
                 seen.insert(cleaned)
                 result.append(cleaned)

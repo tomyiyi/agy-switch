@@ -84,14 +84,14 @@ class TestBrowserGuardAudit(unittest.TestCase):
             self.ego_root,
             {
                 "Profile 12": {"name": "榨男-主力", "gaia_emails": ten_emails},
-                "Profile 3": {"name": "1-busmusbrw", "gaia_emails": ["busmusbrw@gmail.com"]},
+                "Profile 3": {"name": "1-acct09", "gaia_emails": ["acct09@gmail.com"]},
             },
             last_used="Profile 12",
         )
-        state = {"account_ego_profiles": {"1-busmusbrw": "Profile 3"}}
+        state = {"account_ego_profiles": {"1-acct09": "Profile 3"}}
         res = bg.audit_browser_multi_account_risk(
             state,
-            ["1-busmusbrw", "6-tomyi0705"],
+            ["1-acct09", "6-acct06"],
             browser_roots={"ego": ("ego lite", self.ego_root)},
         )
         self.assertEqual(res["name"], "浏览器多号混登哨兵")
@@ -100,12 +100,12 @@ class TestBrowserGuardAudit(unittest.TestCase):
         self.assertEqual(res["mixed_profiles"][0]["dir_name"], "Profile 12")
         self.assertEqual(res["mixed_profiles"][0]["email_count"], 10)
         self.assertTrue(res["mixed_profiles"][0]["is_last_used"])
-        self.assertEqual(res["unbound_accounts"], ["6-tomyi0705"])
+        self.assertEqual(res["unbound_accounts"], ["6-acct06"])
 
     def test_detects_chrome_account_info_mix_as_warn(self) -> None:
         _write_browser_fixture(
             self.ego_root,
-            {"Profile 3": {"name": "1-busmusbrw", "gaia_emails": ["busmusbrw@gmail.com"]}},
+            {"Profile 3": {"name": "1-acct09", "gaia_emails": ["acct09@gmail.com"]}},
             last_used="Profile 3",
         )
         _write_browser_fixture(
@@ -119,10 +119,10 @@ class TestBrowserGuardAudit(unittest.TestCase):
             },
             last_used="Default",
         )
-        state = {"account_ego_profiles": {"1-busmusbrw": "Profile 3"}}
+        state = {"account_ego_profiles": {"1-acct09": "Profile 3"}}
         res = bg.audit_browser_multi_account_risk(
             state,
-            [{"id": "1-busmusbrw"}],
+            [{"id": "1-acct09"}],
             browser_roots={
                 "ego": ("ego lite", self.ego_root),
                 "chrome": ("Google Chrome", self.chrome_root),
@@ -137,20 +137,20 @@ class TestBrowserGuardAudit(unittest.TestCase):
         _write_browser_fixture(
             self.ego_root,
             {
-                "Profile 3": {"name": "1-busmusbrw", "gaia_emails": ["busmusbrw@gmail.com"]},
-                "Profile 4": {"name": "10-sutftdywy", "gaia_emails": ["sutftdywy@gmail.com"]},
+                "Profile 3": {"name": "1-acct09", "gaia_emails": ["acct09@gmail.com"]},
+                "Profile 4": {"name": "10-acct10", "gaia_emails": ["acct10@gmail.com"]},
             },
             last_used="Profile 3",
         )
         state = {
             "account_ego_profiles": {
-                "1-busmusbrw": "Profile 3",
-                "10-sutftdywy": "Profile 4",
+                "1-acct09": "Profile 3",
+                "10-acct10": "Profile 4",
             }
         }
         res = bg.audit_browser_multi_account_risk(
             state,
-            ["1-busmusbrw", "10-sutftdywy"],
+            ["1-acct09", "10-acct10"],
             browser_roots={"ego": ("ego lite", self.ego_root)},
         )
         self.assertEqual(res["status"], "ok")
@@ -161,7 +161,7 @@ class TestBrowserGuardAudit(unittest.TestCase):
     def test_duplicate_binding_and_missing_profile_detection(self) -> None:
         _write_browser_fixture(
             self.ego_root,
-            {"Profile 3": {"name": "1-busmusbrw", "gaia_emails": ["busmusbrw@gmail.com"]}},
+            {"Profile 3": {"name": "1-acct09", "gaia_emails": ["acct09@gmail.com"]}},
             last_used="Profile 3",
         )
         state = {
@@ -199,12 +199,12 @@ class TestEgoBindingAndLaunch(unittest.TestCase):
         _write_browser_fixture(
             self.ego_root,
             {
-                "Profile 3": {"name": "1-busmusbrw", "gaia_emails": ["busmusbrw@gmail.com"]},
+                "Profile 3": {"name": "1-acct09", "gaia_emails": ["acct09@gmail.com"]},
                 "Profile 12": {
                     "name": "榨男-主力",
                     "gaia_emails": ["a@gmail.com", "b@gmail.com", "c@gmail.com"],
                 },
-                "Profile 14": {"name": "tomyi-2", "gaia_emails": ["djgarbage77@gmail.com"]},
+                "Profile 14": {"name": "tomyi-2", "gaia_emails": ["acct04@gmail.com"]},
             },
             last_used="Profile 12",
         )
@@ -219,13 +219,13 @@ class TestEgoBindingAndLaunch(unittest.TestCase):
 
         # 拒绝混登 Profile
         with self.assertRaises(ValueError) as ctx:
-            bg.bind_ego_profile(state, "6-tomyi0705", "Profile 12", ego_root=self.ego_root)
+            bg.bind_ego_profile(state, "6-acct06", "Profile 12", ego_root=self.ego_root)
         self.assertIn("混登", str(ctx.exception))
 
         # 正常绑定干净单号 Profile
-        res = bg.bind_ego_profile(state, "1-busmusbrw", "Profile 3", ego_root=self.ego_root)
+        res = bg.bind_ego_profile(state, "1-acct09", "Profile 3", ego_root=self.ego_root)
         self.assertTrue(res["ok"])
-        self.assertEqual(state["account_ego_profiles"]["1-busmusbrw"], "Profile 3")
+        self.assertEqual(state["account_ego_profiles"]["1-acct09"], "Profile 3")
 
         # 拒绝另一账号重复绑定同一 Profile
         with self.assertRaises(ValueError) as ctx2:
@@ -235,22 +235,22 @@ class TestEgoBindingAndLaunch(unittest.TestCase):
         # list_ego_profiles 反映已绑定账号
         profiles_after = bg.list_ego_profiles(state=state, ego_root=self.ego_root)
         p3 = next(p for p in profiles_after if p["dir_name"] == "Profile 3")
-        self.assertEqual(p3["bound_account_id"], "1-busmusbrw")
+        self.assertEqual(p3["bound_account_id"], "1-acct09")
 
         # 解绑
-        unbind_res = bg.bind_ego_profile(state, "1-busmusbrw", "", ego_root=self.ego_root)
+        unbind_res = bg.bind_ego_profile(state, "1-acct09", "", ego_root=self.ego_root)
         self.assertEqual(unbind_res["ego_profile_id"], "")
-        self.assertNotIn("1-busmusbrw", state["account_ego_profiles"])
+        self.assertNotIn("1-acct09", state["account_ego_profiles"])
 
     def test_open_ego_profile_uses_verified_binary_and_profile_arg(self) -> None:
         app_bundle = self.base / "ego lite.app"
         bin_path = _write_fake_ego_app(app_bundle, executable_name="ego lite")
-        state = {"account_ego_profiles": {"1-busmusbrw": "Profile 3"}}
+        state = {"account_ego_profiles": {"1-acct09": "Profile 3"}}
         launched: List[List[str]] = []
 
         res = bg.open_ego_profile(
             state,
-            "1-busmusbrw",
+            "1-acct09",
             ego_root=self.ego_root,
             app_path=app_bundle,
             launcher=lambda cmd: launched.append(cmd),
@@ -271,30 +271,30 @@ class TestWatchLock(unittest.TestCase):
 
         res = bg.set_watch_lock(
             state,
-            "6-tomyi0705",
+            "6-acct06",
             hours=48.0,
             reason="触发二次校验与新Mac登录",
             now_ts=t0,
         )
         self.assertTrue(res["active"])
         self.assertEqual(res["remaining_hours"], 48.0)
-        self.assertIn("6-tomyi0705", state["account_watch_locks"])
+        self.assertIn("6-acct06", state["account_watch_locks"])
 
         # 12 小时后剩余 36 小时
         active_12h = bg.get_active_watch_locks(state, now_ts=t0 + 12 * 3600)
-        self.assertIn("6-tomyi0705", active_12h)
-        self.assertEqual(active_12h["6-tomyi0705"]["remaining_hours"], 36.0)
-        self.assertIsNotNone(bg.check_watch_lock(state, "6-tomyi0705", now_ts=t0 + 12 * 3600))
+        self.assertIn("6-acct06", active_12h)
+        self.assertEqual(active_12h["6-acct06"]["remaining_hours"], 36.0)
+        self.assertIsNotNone(bg.check_watch_lock(state, "6-acct06", now_ts=t0 + 12 * 3600))
 
         # 49 小时后自动过期
         active_49h = bg.get_active_watch_locks(state, now_ts=t0 + 49 * 3600)
         self.assertEqual(active_49h, {})
-        self.assertIsNone(bg.check_watch_lock(state, "6-tomyi0705", now_ts=t0 + 49 * 3600))
+        self.assertIsNone(bg.check_watch_lock(state, "6-acct06", now_ts=t0 + 49 * 3600))
 
         # hours=0 手动解除
-        clr = bg.set_watch_lock(state, "6-tomyi0705", hours=0, now_ts=t0 + 100)
+        clr = bg.set_watch_lock(state, "6-acct06", hours=0, now_ts=t0 + 100)
         self.assertFalse(clr["active"])
-        self.assertNotIn("6-tomyi0705", state["account_watch_locks"])
+        self.assertNotIn("6-acct06", state["account_watch_locks"])
 
 
 if __name__ == "__main__":

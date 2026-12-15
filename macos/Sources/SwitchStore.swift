@@ -53,6 +53,21 @@ final class SwitchStore: ObservableObject {
     @Published var lastDecodeError: String = ""
     @Published var inspectedAccountId: String? = nil
     @Published var lowQuotaThreshold: Int = UserDefaults.standard.object(forKey: "agy_low_threshold") == nil ? 15 : UserDefaults.standard.integer(forKey: "agy_low_threshold")
+    @Published var autoCheckAppUpdate: Bool = UserDefaults.standard.object(forKey: "agy_auto_check_update") == nil ? true : UserDefaults.standard.bool(forKey: "agy_auto_check_update")
+    @Published var latestReleaseVersion: String? = nil
+    @Published var latestReleaseURL: String? = nil
+    @Published var checkingAppUpdate: Bool = false
+    @Published var appUpdateStatusText: String = ""
+    @Published var appUpdateStatusIsError: Bool = false
+
+    var currentAppVersion: String {
+        status?.version ?? "8.9.9"
+    }
+
+    var hasNewAppRelease: Bool {
+        guard let latest = latestReleaseVersion else { return false }
+        return Self.compareSemver(latest, currentAppVersion) > 0
+    }
     @Published var egoProfiles: [EgoProfileInfo] = []
     @Published var watchLocks: [String: WatchLockInfo] = [:]
     @Published var browserMatrix: BrowserMatrixPayload?
@@ -141,6 +156,9 @@ final class SwitchStore: ObservableObject {
                 }
             }
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+            self?.checkAppUpdate(manual: false)
+        }
     }
 
     deinit {
@@ -151,6 +169,97 @@ final class SwitchStore: ObservableObject {
         let clamped = max(5, min(50, val))
         lowQuotaThreshold = clamped
         UserDefaults.standard.set(clamped, forKey: "agy_low_threshold")
+    }
+
+    func setAutoCheckAppUpdate(_ enabled: Bool) {
+        autoCheckAppUpdate = enabled
+        UserDefaults.standard.set(enabled, forKey: "agy_auto_check_update")
+    }
+
+    func checkAppUpdate(manual: Bool) {
+        if !manual {
+            guard autoCheckAppUpdate else { return }
+            let lastTs = UserDefaults.standard.double(forKey: "agy_last_update_check_ts")
+            if Date().timeIntervalSince1970 - lastTs < 21600 {
+                return
+            }
+        }
+        guard !checkingAppUpdate,
+              let url = URL(string: "https://api.github.com/repos/tomyiyi/agy-switch/releases/latest")
+        else { return }
+
+        checkingAppUpdate = true
+        if manual {
+            appUpdateStatusIsError = false
+            appUpdateStatusText = "正在查询 GitHub Releases..."
+        }
+
+        let cur = currentAppVersion
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("AGY-Switch/\(cur)", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.checkingAppUpdate = false
+                if let err = err {
+                    if manual {
+                        self.appUpdateStatusIsError = true
+                        self.appUpdateStatusText = "检查更新失败：\(err.localizedDescription)（请确认网络后重试）"
+                    }
+                    return
+                }
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "agy_last_update_check_ts")
+                if let http = resp as? HTTPURLResponse, http.statusCode == 404 {
+                    self.latestReleaseVersion = cur
+                    if manual {
+                        self.appUpdateStatusIsError = false
+                        self.appUpdateStatusText = "当前已是最新开发版 v\(cur)（仓库暂未发布 Release Tag）"
+                    }
+                    return
+                }
+                guard let data = data,
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let rawTag = obj["tag_name"] as? String
+                else {
+                    if manual {
+                        self.appUpdateStatusIsError = true
+                        self.appUpdateStatusText = "未解析到有效版本信息，可直接点击「GitHub 仓库」查看"
+                    }
+                    return
+                }
+                let ver = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+                self.latestReleaseVersion = ver
+                self.latestReleaseURL = (obj["html_url"] as? String) ?? "https://github.com/tomyiyi/agy-switch/releases"
+                if Self.compareSemver(ver, cur) > 0 {
+                    self.appUpdateStatusIsError = false
+                    self.appUpdateStatusText = "检测到新版本：v\(ver)，点击右上角按钮前往下载"
+                    if UserDefaults.standard.string(forKey: "agy_notified_release_version") != ver {
+                        UserDefaults.standard.set(ver, forKey: "agy_notified_release_version")
+                        self.sendSafeNotification(
+                            message: "检测到新版本 v\(ver)（当前 v\(cur)），打开「关于」页即可查看更新并下载。",
+                            title: "AGY Switch · 发现新版本"
+                        )
+                    }
+                } else if manual {
+                    self.appUpdateStatusIsError = false
+                    self.appUpdateStatusText = "当前已是最新版本 v\(cur)"
+                }
+            }
+        }.resume()
+    }
+
+    private static func compareSemver(_ a: String, _ b: String) -> Int {
+        let pa = a.split(separator: ".").map { Int($0) ?? 0 }
+        let pb = b.split(separator: ".").map { Int($0) ?? 0 }
+        let n = max(pa.count, pb.count)
+        for i in 0..<n {
+            let va = i < pa.count ? pa[i] : 0
+            let vb = i < pb.count ? pb[i] : 0
+            if va != vb { return va > vb ? 1 : -1 }
+        }
+        return 0
     }
 
     private func sanitizeAppleScript(_ s: String) -> String {

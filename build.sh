@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="AGY Switch.app"
-APP_VERSION="8.9.8"
+APP_VERSION="8.9.9"
 APP_BUNDLE="$ROOT_DIR/$APP_NAME"
 ICONSET="/tmp/AGYSwitch.iconset"
 ICON_PNG="$ROOT_DIR/macos/icon_1024.png"
@@ -44,6 +44,7 @@ for pyf in "$ROOT_DIR"/*.py; do
 done
 mkdir -p "$APP_BUNDLE/Contents/Resources/scripts"
 cp "$ROOT_DIR/scripts/egress_guard.py" "$APP_BUNDLE/Contents/Resources/scripts/egress_guard.py"
+[ -f "$ROOT_DIR/CHANGELOG.md" ] && cp "$ROOT_DIR/CHANGELOG.md" "$APP_BUNDLE/Contents/Resources/CHANGELOG.md"
 
 # 打包产物脱离源码目录独立冒烟检查（防漏打依赖模块）
 (cd /tmp && /usr/bin/python3 -c "
@@ -53,6 +54,7 @@ sys.path.insert(0, str(res))
 for mod in ('server', 'relay_strategy', 'browser_guard', 'clash_ledger', 'fleet_telemetry'):
     __import__(mod)
 assert (res / 'scripts' / 'egress_guard.py').is_file(), 'missing scripts/egress_guard.py'
+assert (res / 'CHANGELOG.md').is_file(), 'missing CHANGELOG.md'
 print('✅ 打包产物脱离源码目录冒烟检查通过')
 ")
 

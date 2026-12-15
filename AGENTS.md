@@ -26,7 +26,7 @@
 - **切号后看不到「工作」目录**：根因是 `app_storage.json` 的 `projectsGroupBy` 默认 `"status"`；`sync_projects()` 必须同时同步非 sidecar `projects/*.json` 与 `projectsGroupBy="project"`（绝不碰 `agy.onboarding.lastLoginUsername`）。
 - **Dock 双图标**：隔离 `.app` 必须直接执行 `Contents/MacOS/launcher`，绝不用 `open -n` 写入 LaunchServices Recent Apps。
 - **macOS 原生 Gemini.app**：无视 `$HOME` 隔离，原生槽位存于 `~/Library/Application Support/com.google.GeminiMacOS/Data/user1..4`，切勿重建无效 `$HOME` 沙盒。
-- **单测与推送**：始终用 `/usr/bin/python3 -m unittest discover -s tests -v`（macOS Python 3.9），推送用 `HOME=/Users/tom GIT_TERMINAL_PROMPT=0 git push origin main`。
+- **单测与推送**：始终用 `/usr/bin/python3 -m unittest discover -s tests -v`（macOS Python 3.9），推送用 `HOME=~ GIT_TERMINAL_PROMPT=0 git push origin main`。
 
 ## 开源参考边界（每周定期跟踪，详见 `docs/ANTI_RISK_AND_ROADMAP.md`）
 

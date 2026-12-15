@@ -42,7 +42,9 @@ DIRTY_EXIT_IPS = {
     "142.252.100.108", # CNIX 768G Gemini 节点共用 EGIHosting 机房 IP
 }
 DEDICATED_VPS_IPS = {
-    "107.150.27.20",   # 自建独享 RackNerd LA VPS（短期过渡可用，建议固定 1-2 个号）
+    ip.strip()
+    for ip in os.environ.get("AGY_DEDICATED_VPS_IPS", "").split(",")
+    if ip.strip()
 }
 ZH_UI_CDP_PORT = 9229
 
@@ -66,7 +68,7 @@ STATE_FILE = STATE_DIR / "state.json"
 LOCK_FILE = STATE_DIR / "state.lock"
 NET_CACHE_FILE = STATE_DIR / "network_cache.json"
 ANALYTICS_CACHE_FILE = STATE_DIR / "analytics_cache.json"
-ANALYTICS_CACHE_VERSION = 1
+ANALYTICS_CACHE_VERSION = 2
 NET_CACHE_TTL = 60.0
 # 等效 API 公开参考价（USD / 1M tokens，仅作订阅制用量参考估算）
 PRICE_FRESH_INPUT_PER_M = 1.25
@@ -602,24 +604,23 @@ def _parse_transcript_usage(file_path: str) -> dict:
                     _bucket(ts)["errors"] += 1
                 elif t == "PLANNER_RESPONSE":
                     requests += 1
-                    in_tok = int(obj.get("input_tokens") or 0)
-                    cache_tok = int(obj.get("cache_read_tokens") or 0)
-                    out_tok = int(obj.get("output_tokens") or 0)
-                    if cache_tok > in_tok > 0:
-                        cache_tok = in_tok
-                    input_tokens += max(0, in_tok)
-                    cache_read_tokens += max(0, cache_tok)
-                    output_tokens += max(0, out_tok)
+                    fresh_in_tok = max(0, int(obj.get("input_tokens") or 0))
+                    cache_tok = max(0, int(obj.get("cache_read_tokens") or 0))
+                    out_tok = max(0, int(obj.get("output_tokens") or 0))
+                    total_in_tok = fresh_in_tok + cache_tok
+                    input_tokens += total_in_tok
+                    cache_read_tokens += cache_tok
+                    output_tokens += out_tok
 
                     b = _bucket(ts)
                     b["req"] += 1
-                    b["in"] += max(0, in_tok)
-                    b["cache"] += max(0, cache_tok)
-                    b["out"] += max(0, out_tok)
+                    b["in"] += total_in_tok
+                    b["cache"] += cache_tok
+                    b["out"] += out_tok
 
-                    if in_tok > 0:
-                        hit = cache_tok / in_tok
-                        latest_context_tokens = in_tok
+                    if total_in_tok > 0:
+                        hit = cache_tok / total_in_tok
+                        latest_context_tokens = total_in_tok
                         latest_cache_hit_rate = hit
                         # 5 分钟内连续高上下文请求且未经历压缩，缓存命中率从 >=70% 骤降至 <30% 视为异常掉缓存
                         if (
@@ -627,14 +628,14 @@ def _parse_transcript_usage(file_path: str) -> dict:
                             and prev_req_ts > 0
                             and 0 < (ts - prev_req_ts) <= 300
                             and prev_req_in >= 20_000
-                            and in_tok >= 20_000
+                            and total_in_tok >= 20_000
                             and prev_req_hit >= 0.70
                             and hit < 0.30
                         ):
                             cache_drops += 1
                             b["drops"] += 1
                         prev_req_ts = ts
-                        prev_req_in = in_tok
+                        prev_req_in = total_in_tok
                         prev_req_hit = hit
                         compacted_since_prev = False
     except Exception:
@@ -2064,7 +2065,7 @@ def list_accounts(state: dict):
             local_part = real_email.split("@")[0].lower()
             if any(h in local_part for h in other_hints):
                 email_mismatch = True
-                mismatch_hint = f"误绑 {real_email.split('@')[0]}，需退出重登主号 busmusbrw"
+                mismatch_hint = f"误绑 {real_email.split('@')[0]}，需退出重登主号"
 
         if not logged_in:
             health = "unverified"
@@ -3419,7 +3420,9 @@ def unify_shared_assets() -> dict:
 
 def sync_orchestrator_model_settings() -> dict:
     """统一同步全池账号的 .gemini/config/config.json -> userSettings（规划模型=Gemini 4 Neon Medium, 执行模型=Gemini 4 Hydrogen Low, contextUsageIndicatorEnabled=true, screenReaderMode=true）。"""
-    flash_only_ids = {"1-suyhghsum", "4-djgarbage77", "6-tomyi0705"}
+    flash_only_ids = {
+        x.strip() for x in os.environ.get("AGY_FLASH_ONLY_IDS", "").split(",") if x.strip()
+    }
     roots = [("main", HOME)]
     if MULTI_DIR.exists():
         for d in sorted(MULTI_DIR.iterdir()):
@@ -5736,7 +5739,7 @@ def check_long_session_guard(
     conv_id = str(usage.get("conv_id") or "")
     reasons = []
     if ctx >= context_limit:
-        reasons.append(f"上下文约 {ctx // 1000}k")
+        reasons.append(f"上下文约 {ctx // 1000}k（建议先 /compact 压缩）")
     if turns >= turn_limit:
         reasons.append(f"已聊 {turns} 轮")
     should_warn = bool(reasons)

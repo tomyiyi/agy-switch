@@ -28,7 +28,7 @@ class TestAgyGeminiBridge(unittest.TestCase):
     def test_is_waiting_approval_and_readonly_whitelist(self):
         readonly_tree = "\n".join([
             '[10] AXStaticText = "Gemini 要运行 desktop-commander 工具 read_file"',
-            '[11] AXStaticText = "path: /Users/tom/Desktop/workspace/agy-switch/AGENTS.md"',
+            '[11] AXStaticText = "path: ~/Desktop/workspace/agy-switch/AGENTS.md"',
             '[12] AXButton (拒绝) [id=tab_stop_拒绝]',
             '[13] AXButton (允许) [id=tab_stop_允许]',
         ])
