@@ -86,6 +86,8 @@ final class SwitchStore: ObservableObject {
     private var pollTickCount: Int = 0
     private var lastContextAlertConvId: String = ""
     private var lastContextAlertTime: Date = .distantPast
+    private var lastEgressAlertSig: String = ""
+    private var lastEgressAlertTime: Date = .distantPast
     private var lastZhAppliedRunId: String = ""
 
     /// 解释器选择（顺序即优先级）。
@@ -141,6 +143,10 @@ final class SwitchStore: ObservableObject {
             // 60s 周期只做轻量刷新：--cli-status（约 2.5s）+ Gemini 槽位。
             self.refresh(showFeedback: false)
             self.refreshGemini(showFeedback: false)
+            // 每 5 分钟在独立 netQueue 做一次纯本地 mihomo 出口健康预检，发现 DIRECT 泄漏或出口分裂第一时间弹系统通知
+            if self.pollTickCount % 5 == 0 {
+                self.refreshEgressHealth(showFeedback: false)
+            }
             // 重活（analytics / 防风控体检 / 浏览器矩阵）单次 15–30s，
             // 放进 60s 周期会把串行 cliQueue 堵满、彼此抢 IO，导致 status 排队超时。
             // 改为 10 分钟一轮，且三者再错开 6s 起跑。
@@ -968,7 +974,7 @@ final class SwitchStore: ObservableObject {
                     self.isBusy = false
                     self.showToast("切换未执行：\(err)", kind: .warning)
                     self.sendSafeNotification(message: err, title: "AGY Switch · 启动已拦截")
-                    if code == "NETWORK_BLOCKED" || code == "ACTIVE_TURN_BLOCKED" || code == "SWITCH_VELOCITY_BLOCKED" || code == "VPS_SHARED_IP_CAP_BLOCKED" {
+                    if code == "NETWORK_BLOCKED" || code == "ACTIVE_TURN_BLOCKED" || code == "SWITCH_VELOCITY_BLOCKED" || code == "VPS_SHARED_IP_CAP_BLOCKED" || code == "EGRESS_LEAK_BLOCKED" || code == "EGRESS_SPLIT_BLOCKED" || code == "COUNTRY_MISMATCH_BLOCKED" {
                         if code == "NETWORK_BLOCKED" {
                             self.probeNetwork(showFeedback: false)
                         }
@@ -978,11 +984,17 @@ final class SwitchStore: ObservableObject {
                             alertTitle = "当前账号正在执行对话，已拦截切号"
                             cancelTitle = "取消（等它说完）"
                         } else if code == "SWITCH_VELOCITY_BLOCKED" {
-                            alertTitle = "切号频率过高，已触发防风控保护"
-                            cancelTitle = "取消（稍后再切）"
+                            alertTitle = "10 分钟内高频切号，已触发防风控保护"
+                            cancelTitle = "取消（冷一会再切）"
                         } else if code == "VPS_SHARED_IP_CAP_BLOCKED" {
                             alertTitle = "独享 VPS 单出口账号数提醒"
                             cancelTitle = "取消（仅轮换已用号）"
+                        } else if code == "EGRESS_LEAK_BLOCKED" || code == "EGRESS_SPLIT_BLOCKED" {
+                            alertTitle = "检测到出口泄漏或分裂，已拦截切号"
+                            cancelTitle = "取消（先一键自愈）"
+                        } else if code == "COUNTRY_MISMATCH_BLOCKED" {
+                            alertTitle = "出口国家不匹配，已拦截切号"
+                            cancelTitle = "取消（检查节点）"
                         } else {
                             alertTitle = "代理节点异常，已拦截启动"
                             cancelTitle = "取消（去切节点）"
@@ -1314,11 +1326,38 @@ final class SwitchStore: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.egressHealth = decoded
+                self.checkEgressHealthNotification(decoded)
                 if showFeedback {
                     self.showToast(decoded.summary, kind: decoded.ok ? .success : .warning)
                 }
             }
         }
+    }
+
+    private func checkEgressHealthNotification(_ decoded: EgressHealthPayload) {
+        guard !decoded.ok else {
+            lastEgressAlertSig = ""
+            return
+        }
+        let sig = "online=\(decoded.clash_online)|leaks=\(decoded.leaks.count)|split=\(decoded.split_nodes.count)"
+        let now = Date()
+        if sig == lastEgressAlertSig && now.timeIntervalSince(lastEgressAlertTime) < 1800 {
+            return
+        }
+        lastEgressAlertSig = sig
+        lastEgressAlertTime = now
+        let msg: String
+        if !decoded.clash_online {
+            msg = "未检测到本地 Clash Verge 服务，请先确认代理在线再操作账号！"
+        } else if !decoded.leaks.isEmpty {
+            let hosts = decoded.leaks.prefix(2).joined(separator: "、")
+            msg = "发现 AI 认证流量走 DIRECT 直连泄漏（\(hosts)），请立即到「健康与维护」点击「一键自愈」！"
+        } else if decoded.split_nodes.count >= 2 {
+            msg = "发现 AI 流量跨 \(decoded.split_nodes.count) 个出口节点分裂，请先自愈规则并避免此刻切号！"
+        } else {
+            msg = decoded.summary
+        }
+        sendSafeNotification(message: msg, title: "AGY Switch · 出口防风控预警")
     }
 
     func runEgressHeal() {

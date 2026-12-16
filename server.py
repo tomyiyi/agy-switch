@@ -5511,6 +5511,42 @@ def check_account_country_guard(state: dict, actual_country: str, target_id: str
     }
 
 
+def check_rapid_switch_guard(
+    state: dict,
+    target_id: str,
+    min_interval_sec: int = 600,
+    now_ts: Optional[float] = None,
+) -> dict:
+    """10 分钟内高频切号防风控门禁：纯本地只读 switch_history，短时间连续切多号时拦截提醒。"""
+    now = time.time() if now_ts is None else float(now_ts)
+    history = state.get("switch_history") or []
+    recent = [
+        h for h in history
+        if isinstance(h, dict) and (now - float(h.get("ts") or 0)) <= min_interval_sec
+    ]
+    if not recent:
+        return {"blocked": False, "code": "", "reason": "", "count_10m": 0, "elapsed_sec": None}
+    newest = max(recent, key=lambda h: float(h.get("ts") or 0))
+    elapsed = max(0, int(now - float(newest.get("ts") or 0)))
+    last_to = str(newest.get("to_id") or "")
+    # 若 10 分钟内刚切过其他账号（或 10 分钟内累计切号 ≥ 2 次），触发防风控提醒
+    if (last_to and target_id and last_to != target_id) or len(recent) >= 2:
+        mins, secs = divmod(elapsed, 60)
+        remain = max(1, (min_interval_sec - elapsed + 59) // 60)
+        return {
+            "blocked": True,
+            "code": "SWITCH_VELOCITY_BLOCKED",
+            "count_10m": len(recent),
+            "elapsed_sec": elapsed,
+            "last_to_id": last_to,
+            "reason": (
+                f"距上次切号（{last_to or '未知'}）仅过去 {mins} 分 {secs} 秒（不足 10 分钟，10 分钟内已切 {len(recent)} 次），"
+                f"高频切号易触发 Google 异常登录风控；建议再冷约 {remain} 分钟，或点「仍要强制启动」跳过"
+            ),
+        }
+    return {"blocked": False, "code": "", "reason": "", "count_10m": len(recent), "elapsed_sec": elapsed}
+
+
 _EGRESS_AI_AUTH_SUFFIXES = (
     "antigravity.google",
     "gemini.google.com",
@@ -6881,12 +6917,11 @@ def main():
                         "running_id": running_id,
                     }, ensure_ascii=False))
                     return
-                now_sw = time.time()
-                sw_10m = sum(1 for h in (snap.get("switch_history") or []) if (now_sw - float(h.get("ts") or 0)) <= 600)
-                if sw_10m >= 3:
+                rapid_guard = check_rapid_switch_guard(snap, target["id"], min_interval_sec=600)
+                if rapid_guard.get("blocked"):
                     print(json.dumps({
-                        "error": f"10 分钟内已连续切号 {sw_10m} 次，为降低 Google 异常登录风控已暂缓切换；如确认继续请点「强制切号」",
-                        "code": "SWITCH_VELOCITY_BLOCKED",
+                        "error": rapid_guard["reason"],
+                        "code": rapid_guard["code"],
                         "target_id": target["id"],
                         "running_id": running_id,
                     }, ensure_ascii=False))

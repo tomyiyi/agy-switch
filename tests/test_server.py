@@ -2135,6 +2135,18 @@ class TestAgySwitchEngine(unittest.TestCase):
             self.assertEqual(state["account_ego_profiles"]["8-acct08"], "Profile 6")
             self.assertTrue((root / "Profile 6" / "Preferences").is_file())
 
+    def test_check_rapid_switch_guard_blocks_within_10m_and_allows_after(self):
+        now = 2_000_000.0
+        snap_recent = {"switch_history": [{"ts": now - 120, "to_id": "1-acct01"}]}
+        blocked = server.check_rapid_switch_guard(snap_recent, "8-acct08", min_interval_sec=600, now_ts=now)
+        self.assertTrue(blocked["blocked"])
+        self.assertEqual(blocked["code"], "SWITCH_VELOCITY_BLOCKED")
+        self.assertIn("不足 10 分钟", blocked["reason"])
+
+        snap_cooled = {"switch_history": [{"ts": now - 700, "to_id": "1-acct01"}]}
+        ok = server.check_rapid_switch_guard(snap_cooled, "8-acct08", min_interval_sec=600, now_ts=now)
+        self.assertFalse(ok["blocked"])
+
 
 if __name__ == "__main__":
     unittest.main()
