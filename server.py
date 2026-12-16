@@ -2107,7 +2107,8 @@ def list_accounts(state: dict):
             # 5h 窗口超过 5 小时或本轮对话已完全归零时，自动恢复 5h 为 100%；7d 超过 7 天自动失效
             if age_sec < 7 * 86400:
                 is_calibrated = True
-                if age_sec >= 5 * 3600 or (metrics["turns_5h"] == 0 and int(cal.get("base_5h", 0)) > 0):
+                cal_reset_ts = float(cal.get("window_reset_ts") or 0)
+                if age_sec >= 5 * 3600 or (cal_reset_ts > 0 and now >= cal_reset_ts) or (metrics["turns_5h"] == 0 and int(cal.get("base_5h", 0)) > 0):
                     remain_5h_pct = 100
                 elif cal.get("base_w5") is not None:
                     delta_w5 = max(0.0, w_5h - float(cal.get("base_w5", w_5h)))
@@ -7373,6 +7374,9 @@ def main():
                 base_7d = matched[0]["turns_7d"] if matched else 0
                 base_w5 = float(matched[0].get("weighted_turns_5h", base_5h)) if matched else 0.0
                 base_w7 = float(matched[0].get("weighted_turns_7d", base_7d)) if matched else 0.0
+                reset_5h_min = int(matched[0].get("reset_5h_min", 0)) if matched else 0
+                now_cal = time.time()
+                window_reset_ts = now_cal + min(5 * 3600, reset_5h_min * 60) if reset_5h_min > 0 else now_cal + 5 * 3600
                 state.setdefault("calibrations", {})[acc_id] = {
                     "pct_5h": max(0, min(100, int(float(p5)))),
                     "pct_7d": max(0, min(100, int(float(p7)))),
@@ -7380,7 +7384,8 @@ def main():
                     "base_7d": base_7d,
                     "base_w5": base_w5,
                     "base_w7": base_w7,
-                    "ts": time.time(),
+                    "window_reset_ts": window_reset_ts,
+                    "ts": now_cal,
                     "updated_at": datetime.now().strftime("%m-%d %H:%M"),
                 }
                 save_state(state)
