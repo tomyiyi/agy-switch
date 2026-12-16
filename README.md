@@ -72,8 +72,16 @@ bin/agys --cli-relay-plan --relay-emergency            # 容灾模式：豁免�
 bin/agys --cli-egress-health                           # VPS + ISP 出口与并发水位预检
 bin/agys --cli-egress-heal                             # 规则自愈（补齐 AI 规则与 QUIC REJECT，绝不换节点）
 bin/agys --cli-create-ego-profile <ACC_ID>             # 为指定账号分配干净浏览器 Profile 并 1:1 绑定
-bin/agys --cli-doctor                                  # 18 项本地环境全量体检
+bin/agys --cli-powertools-status                         # 检测 Agy Powertools 安装与协同冲突状态
+bin/agys --cli-powertools-install                        # 一键安装 Agy Powertools 并自动协同优化
+bin/agys --cli-powertools-optimize [--clean-cache]       # 一键关闭冲突开关（可选清理非运行大缓存）
+bin/agys --cli-doctor                                  # 18+ 项本地环境全量体检
 ```
+
+### 推荐搭配：Agy Powertools（外层隔离 + 内层增强）
+
+- **职责互补**：**AGY Switch** 负责外层多账号物理隔离、防风控切号、Clash 出口容灾与浏览器门禁；**[Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools)** 运行在 Antigravity 窗口内部，提供中文界面、上下文拆解、缓存命中诊断、会话分支与右侧进度概览。
+- **一键安装与协同优化**：可在客户端「关于 / 设置」页或终端执行 `bin/agys --cli-powertools-install` / `--cli-powertools-optimize`，自动关闭 Powertools 中会与 AGY Switch 冲突的 4 个开关（`multiAccount`、`autoSwitchAccount`、`proxyEnabled`、`macAutoRelaunch`），并将动画限频至 30 FPS。
 
 ### 接力策略引擎（`relay_strategy.py`）
 

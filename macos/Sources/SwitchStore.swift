@@ -62,6 +62,11 @@ final class SwitchStore: ObservableObject {
     @Published var checkingAppUpdate: Bool = false
     @Published var appUpdateStatusText: String = ""
     @Published var appUpdateStatusIsError: Bool = false
+    @Published var governanceSnapshot: GovernanceSnapshotPayload? = nil
+    @Published var isLoadingGovernance: Bool = false
+    @Published var governanceDays: Int = 1
+    @Published var governanceError: String? = nil
+    @Published var isExportingCliManifest: Bool = false
 
     var currentAppVersion: String {
         status?.version ?? "8.9.9"
@@ -1690,6 +1695,64 @@ final class SwitchStore: ObservableObject {
             DispatchQueue.main.async {
                 self.showToast(msg, kind: ok ? .success : .warning)
             }
+        }
+    }
+
+    func fetchGovernanceSnapshot() {
+        guard !isLoadingGovernance else { return }
+        let days = max(1, governanceDays)
+        isLoadingGovernance = true
+        governanceError = nil
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-governance-snapshot", "--audit-days", "\(days)"], timeoutSec: 30.0)
+            DispatchQueue.main.async {
+                self.isLoadingGovernance = false
+            }
+            guard res.exitCode == 0, let data = res.data else {
+                let errMsg = "治理体检失败（exit=\(res.exitCode)），请点击重试"
+                DispatchQueue.main.async {
+                    self.governanceError = errMsg
+                    self.showToast(errMsg, kind: .error)
+                }
+                return
+            }
+            do {
+                let decoded = try JSONDecoder().decode(GovernanceSnapshotPayload.self, from: data)
+                DispatchQueue.main.async {
+                    self.governanceSnapshot = decoded
+                    self.governanceError = nil
+                }
+            } catch {
+                let errMsg = "治理快照解析失败：\(error.localizedDescription)"
+                DispatchQueue.main.async {
+                    self.governanceError = errMsg
+                    self.lastDecodeError = errMsg
+                    self.showToast(errMsg, kind: .error)
+                }
+            }
+        }
+    }
+
+    func exportCliManifests() {
+        guard !isExportingCliManifest else { return }
+        isExportingCliManifest = true
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-export-cli-manifest"], timeoutSec: 40.0)
+            DispatchQueue.main.async {
+                self.isExportingCliManifest = false
+            }
+            guard res.exitCode == 0 else {
+                DispatchQueue.main.async {
+                    self.showToast("导出 CLI 清单失败（exit=\(res.exitCode)）", kind: .error)
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                self.showToast("已刷新 M5 CLI 脱敏清单草案", kind: .success)
+            }
+            self.fetchGovernanceSnapshot()
         }
     }
 }

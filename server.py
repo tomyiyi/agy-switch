@@ -36,6 +36,8 @@ import browser_guard
 import clash_ledger
 import fleet_telemetry
 import powertools_bridge
+import audit_engine
+import phase2_planner
 
 APP_VERSION = "8.9.7"
 DIRTY_EXIT_IPS = {
@@ -6644,6 +6646,22 @@ def main():
     parser.add_argument("--cli-powertools-install", action="store_true", help="一键下载安装 Agy Powertools 并完成全池协同优化")
     parser.add_argument("--cli-powertools-optimize", action="store_true", help="一键关闭 Powertools 与 AGY Switch 冲突的开关并优化性能")
     parser.add_argument("--clean-cache", action="store_true", help="配合 --cli-powertools-optimize 清理非运行实例的 Powertools 大缓存")
+    parser.add_argument("--cli-phase1-audit", action="store_true", help="一期纯只读体检：全账号 MCP/Skills/插件差异 + 20K水位 + 爆额红绿灯 + 全机CLI盘点")
+    parser.add_argument("--cli-burn-guard", action="store_true", help="120K黄/150K红会话爆额红绿灯体检（纯本地只读）")
+    parser.add_argument("--cli-export-cli-manifest", action="store_true", help="脱敏导出 cli-inventory.json 与 cli-manifest.draft.json 至 ~/.agy-switch/manifests/")
+    parser.add_argument("--cli-phase2-mcp-dryrun", nargs=2, metavar=("ACCOUNT_ID", "SERVER_NAME"), help="二期 Step1 只读 dry-run：单号单条无凭据 MCP 规划（零写入，验证前后哈希）")
+    parser.add_argument("--cli-phase2-intel-dryrun", metavar="CLI_NAME", help="二期 Step1 只读 dry-run：黑苹果单条已批准 Intel 原生 CLI 安装规划（拒收草案/混批/哈希不符）")
+    parser.add_argument("--cli-phase2-sandbox-rehearsal", action="store_true", help="二期 Step2 纯沙盒演练：零生产写入，验证路径防逃逸/硬链/递归凭据/原子写入/幂等/并发回滚/正式入口门禁全套 10 项")
+    parser.add_argument("--cli-phase2-m5-pilot-apply", action="store_true", help="二期 Step2 专用正式受限入口：仅允许 M5/3-rewihbhsuh/context7/add-only，强制绑定条目摘要、基线摘要与实时空闲证明")
+    parser.add_argument("--cli-phase2-m5-verified-apply", metavar="ACCOUNT_ID", help="二期推广受限入口：仅允许 M5 已审计白名单账号(3/6/10号)执行 context7 add-only 写入，强制绑定摘要与实时空闲证明")
+    parser.add_argument("--cli-approve-cli-manifest", action="store_true", help="将已校验的 cli-manifest.draft.json 原子定稿为 cli-manifest.approved.json 并更新 latest-snapshot.json")
+    parser.add_argument("--cli-governance-snapshot", action="store_true", help="输出供原生 UI 使用的轻量治理快照 JSON（爆额红绿灯 + 20K池 + MCP漂移 + CLI清单状态）")
+    parser.add_argument("--expected-entry-sha256", default="", help="配合 --cli-phase2-m5-pilot-apply 强制绑定已批准的 context7 条目 SHA-256")
+    parser.add_argument("--expected-before-sha256", default="", help="配合 --cli-phase2-m5-pilot-apply 强制绑定 3-rewihbhsuh 原 mcp_config.json 基线 SHA-256")
+    parser.add_argument("--manifest-dir", default="", help="配合 --cli-phase2-intel-dryrun 指定清单目录（默认 ~/.agy-switch/manifests）")
+    parser.add_argument("--manifest-file", default="cli-manifest.approved.json", help="配合 --cli-phase2-intel-dryrun 指定清单文件名（默认 cli-manifest.approved.json）")
+    parser.add_argument("--summary", action="store_true", help="配合 --cli-phase1-audit 输出精简可读摘要")
+    parser.add_argument("--audit-days", type=int, default=1, help="配合 --cli-phase1-audit / --cli-burn-guard 指定扫描天数（默认 1=今日）")
     parser.add_argument("--cli-workspace-group", nargs=2, metavar=("WORKSPACE", "GROUP"), help="为指定工作区绑定首选家庭组")
     parser.add_argument("--cli-sync-agy-cli", choices=["on", "off"], help="开关切号时自动同步终端 agy CLI 凭证作用域")
     parser.add_argument("--cli-handoff", action="store_true", help="生成 HANDOFF_AUTO.md 并复制接力词")
@@ -6959,8 +6977,100 @@ def main():
             print(json.dumps(powertools_bridge.inspect_powertools_status(HOME, MULTI_DIR), ensure_ascii=False))
             return
 
+        if args.cli_phase1_audit:
+            state = _read_state_snapshot()
+            ws = Path(state.get("workspace", DEFAULT_WORKSPACE))
+            report = audit_engine.run_phase1_audit(
+                HOME,
+                MULTI_DIR,
+                workspace_dir=ws if ws.is_dir() else None,
+                days=args.audit_days,
+                include_cli_inventory=True,
+            )
+            if args.summary:
+                print(audit_engine.format_phase1_summary(report))
+            else:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_burn_guard:
+            res = audit_engine.audit_session_burn(HOME, MULTI_DIR, days=args.audit_days)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_export_cli_manifest:
+            state = _read_state_snapshot()
+            ws = Path(state.get("workspace", DEFAULT_WORKSPACE))
+            res = audit_engine.export_cli_manifests(
+                HOME,
+                STATE_DIR / "manifests",
+                workspace_dir=ws if ws.is_dir() else None,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_phase2_mcp_dryrun:
+            acc_id, srv_name = args.cli_phase2_mcp_dryrun
+            res = phase2_planner.plan_single_account_mcp_dry_run(HOME, MULTI_DIR, acc_id, srv_name)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_phase2_intel_dryrun:
+            mdir = Path(args.manifest_dir).expanduser() if args.manifest_dir else (STATE_DIR / "manifests")
+            res = phase2_planner.plan_intel_cli_dry_run(
+                mdir,
+                args.cli_phase2_intel_dryrun,
+                manifest_filename=args.manifest_file,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_phase2_sandbox_rehearsal:
+            res = phase2_planner.run_step2_sandbox_rehearsal(real_home_dir=HOME)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_phase2_m5_pilot_apply:
+            strict_idle_probe = phase2_planner.make_strict_instance_idle_probe(MULTI_DIR)
+            res = phase2_planner.apply_m5_pilot_account3_context7(
+                HOME,
+                MULTI_DIR,
+                expected_entry_sha256=args.expected_entry_sha256,
+                expected_before_sha256=args.expected_before_sha256,
+                is_instance_active_fn=strict_idle_probe,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_phase2_m5_verified_apply:
+            strict_idle_probe = phase2_planner.make_strict_instance_idle_probe(MULTI_DIR)
+            res = phase2_planner.apply_m5_verified_account_context7(
+                HOME,
+                MULTI_DIR,
+                args.cli_phase2_m5_verified_apply,
+                expected_entry_sha256=args.expected_entry_sha256,
+                expected_before_sha256=args.expected_before_sha256,
+                is_instance_active_fn=strict_idle_probe,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_approve_cli_manifest:
+            mdir = Path(args.manifest_dir).expanduser() if args.manifest_dir else (STATE_DIR / "manifests")
+            res = phase2_planner.approve_cli_manifest_bundle(mdir)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_governance_snapshot:
+            mdir = Path(args.manifest_dir).expanduser() if args.manifest_dir else (STATE_DIR / "manifests")
+            res = phase2_planner.build_governance_snapshot(
+                HOME, MULTI_DIR, mdir, days=max(1, int(args.audit_days or 1))
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
         if args.cli_powertools_install:
-            res = powertools_bridge.install_powertools(HOME, MULTI_DIR, sync_assets_fn=sync_shared_assets)
+            res = powertools_bridge.install_powertools(HOME, MULTI_DIR, sync_assets_fn=unify_shared_assets)
             print(json.dumps(res, ensure_ascii=False))
             return
 

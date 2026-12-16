@@ -173,6 +173,13 @@ private let openSourceReferences: [ReferenceProject] = [
         learned: "macOS 26+ 原生 Liquid Glass 光学规范、色板与四态无障碍降级",
         icon: "sparkles"
     ),
+    ReferenceProject(
+        id: "agy-powertools",
+        name: "Agy Powertools",
+        repoSlug: "WhiteBr1ck/agy-powertools",
+        learned: "窗口内中文界面、上下文拆解、SQLite 竞态快照与只读风控雷达",
+        icon: "puzzlepiece.extension"
+    ),
 ]
 
 // MARK: - 关于页面（对标 CC Switch 清晰结构 + AGY Switch 零风控开源理念）
@@ -385,7 +392,10 @@ struct AgyAboutView: View {
                     }
                 }
 
-                // 2. 开源初心卡片
+                // 2. 推荐搭配 · Agy Powertools（外层隔离 + 内层增强互补）
+                powertoolsCompanionCard
+
+                // 3. 开源初心卡片
                 BentoCard {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 7) {
@@ -492,6 +502,162 @@ struct AgyAboutView: View {
                 currentVersion: store.currentAppVersion,
                 changelogURL: changelogURL
             )
+        }
+        .onAppear {
+            store.fetchPowertoolsStatus()
+        }
+    }
+
+    private var powertoolsCompanionCard: some View {
+        let pt = store.powertoolsStatus
+        let installed = pt?.installed ?? false
+        let hasConflicts = (pt?.conflict_count ?? 0) > 0
+        let needsOpt = pt?.needs_optimize ?? false
+        let badgeText: String = {
+            guard let pt = pt else { return "检测中" }
+            if !pt.installed { return "未安装" }
+            if pt.conflict_count > 0 { return "v\(pt.version) · \(pt.conflict_count) 项冲突" }
+            if pt.needs_optimize { return "v\(pt.version) · 可优化" }
+            return "v\(pt.version) · 协同正常"
+        }()
+        let badgeTint: Color = {
+            guard let pt = pt else { return Theme.textSecondary }
+            if !pt.installed { return Theme.textSecondary }
+            if pt.conflict_count > 0 { return Theme.statusWarn }
+            if pt.needs_optimize { return Theme.accent }
+            return Theme.statusOk
+        }()
+
+        return BentoCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "puzzlepiece.extension")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    Text("推荐搭配 · Agy Powertools")
+                        .font(Theme.cardTitleFont)
+                        .foregroundStyle(Theme.textPrimary)
+                    Spacer(minLength: 8)
+                    Text(badgeText)
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(badgeTint)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(badgeTint.opacity(0.12)))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                Text("AGY Switch 负责外层多账号物理隔离、Clash 出口容灾与浏览器防风控；Agy Powertools 负责 Antigravity 窗口内的中文界面、上下文/缓存诊断与会话分支，两者完全互补。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineSpacing(3)
+
+                if let pt = pt, pt.installed {
+                    HStack(spacing: 12) {
+                        Text("覆盖实例 \(pt.enabled_instances)/\(pt.total_instances)")
+                            .font(Theme.monoMetaFont)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textPrimary)
+                        Text("·")
+                            .foregroundStyle(Theme.textSecondary.opacity(0.6))
+                        Text("缓存 \(String(format: "%.1f", pt.cache_mb)) MB")
+                            .font(Theme.monoMetaFont)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                        if hasConflicts {
+                            Text("·")
+                                .foregroundStyle(Theme.textSecondary.opacity(0.6))
+                            Text("建议关闭多账号/代理/自动重启冲突开关")
+                                .font(Theme.metaFont)
+                                .foregroundStyle(Theme.statusWarn)
+                                .lineLimit(1)
+                        } else if !pt.optimizable_items.isEmpty {
+                            Text("·")
+                                .foregroundStyle(Theme.textSecondary.opacity(0.6))
+                            Text(pt.optimizable_items.prefix(2).joined(separator: "、"))
+                                .font(Theme.metaFont)
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    if !installed {
+                        Button {
+                            store.installPowertools()
+                        } label: {
+                            HStack(spacing: 5) {
+                                if store.isInstallingPowertools {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.down.circle.fill")
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                Text(store.isInstallingPowertools ? "安装中..." : "一键安装 Powertools")
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                        }
+                        .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: Theme.accent))
+                        .disabled(store.isInstallingPowertools)
+                    } else {
+                        if hasConflicts || needsOpt {
+                            Button {
+                                store.optimizePowertools(cleanCache: false)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if store.isOptimizingPowertools {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "wand.and.stars")
+                                            .font(.system(size: 11, weight: .semibold))
+                                    }
+                                    Text(store.isOptimizingPowertools ? "优化中..." : "一键优化协同配置")
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                            }
+                            .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: hasConflicts ? Theme.statusWarn : Theme.accent))
+                            .disabled(store.isOptimizingPowertools)
+                        } else {
+                            quickLinkButton(
+                                title: store.isOptimizingPowertools ? "优化中..." : "重新校验优化",
+                                icon: "checkmark.shield"
+                            ) {
+                                store.optimizePowertools(cleanCache: false)
+                            }
+                            .disabled(store.isOptimizingPowertools)
+                        }
+
+                        quickLinkButton(
+                            title: store.isInstallingPowertools ? "更新中..." : "更新 / 重装",
+                            icon: "arrow.clockwise"
+                        ) {
+                            store.installPowertools()
+                        }
+                        .disabled(store.isInstallingPowertools)
+
+                        if (pt?.cache_mb ?? 0) >= 20.0 {
+                            quickLinkButton(
+                                title: "清理缓存 (\(String(format: "%.0f", pt?.cache_mb ?? 0)) MB)",
+                                icon: "trash"
+                            ) {
+                                store.optimizePowertools(cleanCache: true)
+                            }
+                            .disabled(store.isOptimizingPowertools)
+                        }
+                    }
+
+                    quickLinkButton(title: "GitHub 仓库", icon: "globe") {
+                        openURL(pt?.repo_url ?? "https://github.com/WhiteBr1ck/agy-powertools")
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
         }
     }
 
