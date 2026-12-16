@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="AGY Switch.app"
-APP_VERSION="8.9.9"
+APP_VERSION="9.0.0"
 APP_BUNDLE="$ROOT_DIR/$APP_NAME"
 ICONSET="/tmp/AGYSwitch.iconset"
 ICON_PNG="$ROOT_DIR/macos/icon_1024.png"
@@ -51,7 +51,7 @@ cp "$ROOT_DIR/scripts/egress_guard.py" "$APP_BUNDLE/Contents/Resources/scripts/e
 import sys, pathlib
 res = pathlib.Path(r'$APP_BUNDLE/Contents/Resources')
 sys.path.insert(0, str(res))
-for mod in ('server', 'relay_strategy', 'browser_guard', 'clash_ledger', 'fleet_telemetry', 'powertools_bridge', 'audit_engine', 'phase2_planner', 'mcp_profiles'):
+for mod in ('server', 'relay_strategy', 'browser_guard', 'clash_ledger', 'fleet_telemetry', 'powertools_bridge', 'audit_engine', 'phase2_planner', 'mcp_profiles', 'third_party_cli_guard'):
     __import__(mod)
 assert (res / 'scripts' / 'egress_guard.py').is_file(), 'missing scripts/egress_guard.py'
 assert (res / 'CHANGELOG.md').is_file(), 'missing CHANGELOG.md'

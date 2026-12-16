@@ -1270,10 +1270,17 @@ struct DoctorView: View {
                 .disabled(store.isAuditingCache)
                 .help("扫描全池 Brain / Browser / Electron 缓存体积")
 
+                Button(action: { store.copyRedactedDiagnosticReport() }) {
+                    Label("脱敏报告", systemImage: "doc.on.clipboard")
+                }
+                .buttonStyle(SubtlePillButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
+                .help("复制自动脱敏（隐藏邮箱与真实用户名路径）的 19 项体检 Markdown 诊断报告")
+
                 Button("体检") { store.runDoctor() }
                     .buttonStyle(PrimaryPillButtonStyle(compact: true))
                     .fixedSize(horizontal: true, vertical: false)
-                    .help("立即重新运行 17 项本地防风控体检")
+                    .help("立即重新运行 19 项本地防风控体检")
             }
 
             ScrollView {

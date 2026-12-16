@@ -1827,4 +1827,24 @@ final class SwitchStore: ObservableObject {
             self.fetchGovernanceSnapshot()
         }
     }
+
+    func copyRedactedDiagnosticReport() {
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-diagnostic-report"], timeoutSec: 30.0)
+            guard res.exitCode == 0, let data = res.data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let md = obj["markdown"] as? String, !md.isEmpty else {
+                DispatchQueue.main.async {
+                    self.showToast("生成脱敏诊断报告失败（exit=\(res.exitCode)）", kind: .error)
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(md, forType: .string)
+                self.showToast("已复制 19 项自动脱敏诊断报告（可直接粘贴至 GitHub Issue）", kind: .success)
+            }
+        }
+    }
 }

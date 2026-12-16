@@ -2,6 +2,11 @@
 
 > 版本线与 tag 对应：`v4.0.0` · `v5.0.0` · `v8.6.0`。v6 / v7 系列按下列里程碑归档（此前未单独打 tag，可从对应提交回溯）。
 
+## v9.0.0 (2026-12-17) — 纯第三方 CLI 白名单防逃逸守卫（第 19 项体检）+ 一键脱敏诊断报告 + 开源首发套件
+- **新增第 19 项防风控体检（`third_party_cli_guard.py`）**：支持纯第三方开发 CLI（GitHub CLI / Vercel CLI / Supabase CLI）可选共享（Opt-in，默认全隔离），严格叶级软链 + `state.lock` 排他锁 + 旧配置自动备份迁移；通过 `os.path.realpath()` 强校验黑名单（Google / Antigravity / Chromium / Keychain / `.ssh` / `.aws` / `.gitconfig`），触碰即红灯阻断。
+- **一键复制脱敏诊断报告**：体检页新增「脱敏报告」按钮，自动隐藏真实用户名、邮箱与绝对路径，一键导出 19 项体检 Markdown 便于开源 Issue 排障。
+- **新增 v9.0 开源首发宣发套件**：归档 `docs/NEON_V9_REVIEW.md` 与 `docs/LAUNCH_KIT_V9.md`。
+
 ## v8.9.9 (2026-12-15) — 关于页与 GitHub 新版本提醒 + 真实上下文哨兵修复 + 开源全面脱敏
 
 - **新增「关于」页面与 GitHub Releases 自动更新提醒（`AboutView.swift`、`SwitchStore.swift`）**：

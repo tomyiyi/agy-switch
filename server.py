@@ -39,8 +39,9 @@ import powertools_bridge
 import audit_engine
 import phase2_planner
 import mcp_profiles
+import third_party_cli_guard
 
-APP_VERSION = "8.9.7"
+APP_VERSION = "9.0.0"
 DIRTY_EXIT_IPS = {
     "38.114.92.97",    # CNIX 16 个普通美区节点共用风控脏 IP
     "142.252.100.67",  # CNIX 2.4TB 21 个美区节点共用 EGIHosting 机房 IP（高延迟丢包）
@@ -6476,6 +6477,7 @@ def run_doctor(state: dict) -> dict:
     checks.append(browser_guard.audit_browser_multi_account_risk(state, doctor_accounts))
     checks.append(clash_ledger.audit_clash_dual_channel_health())
     checks.append(powertools_bridge.audit_powertools_doctor_check(HOME, MULTI_DIR))
+    checks.append(third_party_cli_guard.audit_third_party_cli_whitelist(HOME, MULTI_DIR))
 
     return {
         "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -6718,9 +6720,35 @@ def main():
     parser.add_argument("--cli-add-offload-domain", default=None, help="将漏网非 AI 域名安全追加到 BiuBiu 分流脚本 downloadDomains")
     parser.add_argument("--cli-bind-tabbit", metavar="EMAIL", help="绑定或清除 Tabbit Browser 专职日常主力 2 号邮箱（空串清除）")
     parser.add_argument("--cli-open-browser", nargs=2, metavar=("BROWSER", "PROFILE_DIR"), help="打开指定浏览器 (chrome|tabbit|ego) 的指定 Profile 窗口")
+    parser.add_argument("--cli-third-party-cli-status", action="store_true", help="只读查看纯第三方开发 CLI（gh/vercel/supabase）全池共享状态 JSON")
+    parser.add_argument("--cli-sync-third-party-cli", nargs="+", metavar="ARG", help="显式开启或关闭纯第三方 CLI 白名单软链共享：<on|off> [gh|vercel|supabase...]")
+    parser.add_argument("--cli-diagnostic-report", action="store_true", help="输出自动脱敏的 19 项体检 Markdown 诊断报告（隐藏邮箱与真实用户名路径）")
     args = parser.parse_args()
 
     try:
+        if args.cli_third_party_cli_status:
+            print(json.dumps(third_party_cli_guard.get_third_party_cli_status(HOME, MULTI_DIR), ensure_ascii=False))
+            return
+
+        if args.cli_sync_third_party_cli:
+            mode = (args.cli_sync_third_party_cli[0] or "").strip().lower()
+            if mode not in ("on", "off"):
+                print(json.dumps({"ok": False, "error": "首参数必须为 on 或 off"}, ensure_ascii=False))
+                return
+            keys = [k.strip().lower() for k in args.cli_sync_third_party_cli[1:] if k.strip()] or None
+            with state_lock(shared=False):
+                res = third_party_cli_guard.sync_third_party_cli(HOME, MULTI_DIR, enable=(mode == "on"), keys=keys)
+            print(json.dumps(res, ensure_ascii=False))
+            return
+
+        if args.cli_diagnostic_report:
+            state = _read_state_snapshot()
+            doc = run_doctor(state)
+            cli_st = third_party_cli_guard.get_third_party_cli_status(HOME, MULTI_DIR)
+            md = third_party_cli_guard.build_redacted_diagnostic_markdown(APP_VERSION, doc, cli_st)
+            print(json.dumps({"ok": True, "version": APP_VERSION, "markdown": md}, ensure_ascii=False))
+            return
+
         if args.cli_gemini_detect:
             print(json.dumps(detect_gemini_app(), ensure_ascii=False))
             return
