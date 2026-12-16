@@ -741,32 +741,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return turns < 100 ? "🟢" : (turns < 160 ? "🟡" : "🔴")
         }()
 
+        let burnBadge: String = {
+            guard let g = store.status?.long_session_guard, g.context_tokens > 0 else { return "" }
+            let k = g.context_tokens / 1000
+            switch g.effectiveRiskLevel {
+            case "red": return " · 🔥\(k)K"
+            case "yellow": return " · ⚠️\(k)K"
+            default: return ""
+            }
+        }()
+
         switch menuBarMetric {
         case "minimal":
-            button.title = "⚡"
+            button.title = burnBadge.isEmpty ? "⚡" : "⚡\(burnBadge)"
         case "recovery_5h":
             let readyCnt = (store.status?.accounts ?? []).filter {
                 !$0.running && $0.logged_in && $0.health != "cooldown" && $0.app_exists && !$0.isFlagged
             }.count
             let recTxt = activeAcc.recoveryHeadline.isEmpty ? "满血" : activeAcc.recoveryHeadline
-            button.title = "\(icon) \(activeAcc.shortTitle) · \(recTxt) · 余\(readyCnt)"
+            button.title = "\(icon) \(activeAcc.shortTitle) · \(recTxt) · 余\(readyCnt)\(burnBadge)"
         case "duration":
             let dur = activeAcc.sessionDurationMin
             let durTxt = dur >= 60 ? "\(dur / 60)h\(dur % 60)m" : "\(max(1, dur))m"
-            button.title = "\(icon) \(activeAcc.shortTitle) · \(durTxt)"
+            button.title = "\(icon) \(activeAcc.shortTitle) · \(durTxt)\(burnBadge)"
         case "turns":
             let grp = activeAcc.groupLetter
             let tag = grp.isEmpty ? "" : " · \(grp)组"
             if activeAcc.calibrated {
-                button.title = "\(icon) ⚡ \(activeAcc.remain_5h_pct)%\(tag)"
+                button.title = "\(icon) ⚡ \(activeAcc.remain_5h_pct)%\(tag)\(burnBadge)"
             } else {
-                button.title = "\(icon) ⚡ \(activeAcc.turns_5h)轮\(tag)"
+                button.title = "\(icon) ⚡ \(activeAcc.turns_5h)轮\(tag)\(burnBadge)"
             }
         default: // "account_ready"
             let readyCnt = (store.status?.accounts ?? []).filter {
                 !$0.running && $0.logged_in && $0.health != "cooldown" && $0.app_exists && !$0.isFlagged
             }.count
-            button.title = "\(icon) \(activeAcc.shortTitle) · 余\(readyCnt)"
+            button.title = "\(icon) \(activeAcc.shortTitle) · 余\(readyCnt)\(burnBadge)"
         }
     }
 
@@ -774,13 +784,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func checkAndNotifyLongSession() {
         guard let g = store.status?.long_session_guard, g.should_warn else { return }
+        let level = g.effectiveRiskLevel
         let bucket = g.turns / 5
-        let alertKey = "\(g.conv_id):\(bucket)"
+        let alertKey = "\(g.conv_id):\(level):\(bucket)"
         guard alertKey != lastLongSessionAlertKey else { return }
         lastLongSessionAlertKey = alertKey
 
         let content = UNMutableNotificationContent()
-        content.title = "AGY Switch · 长对话提醒"
+        content.title = level == "red" ? "AGY Switch · 上下文爆额红灯" : (level == "yellow" ? "AGY Switch · 上下文 120K 预警" : "AGY Switch · 长对话提醒")
         content.body = "当前对话（\(g.reason)），已自动备好 HANDOFF_AUTO.md，建议输入 /compact 或新开会话说「继续」。"
         content.sound = .default
         let req = UNNotificationRequest(identifier: "agy-switch-long-session", content: content, trigger: nil)
@@ -833,6 +844,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let headerItem = NSMenuItem(title: "⚡ Antigravity 正在使用：\(activeTag)", action: nil, keyEquivalent: "")
         headerItem.isEnabled = false
         menu.addItem(headerItem)
+
+        if let g = store.status?.long_session_guard, g.context_tokens > 0 {
+            let k = g.context_tokens / 1000
+            let burnLine: String = {
+                switch g.effectiveRiskLevel {
+                case "red": return "🔥 活跃会话上下文：\(k)K（红灯 >150K · 建议 /compact）"
+                case "yellow": return "⚠️ 活跃会话上下文：\(k)K（黄灯 >120K · 建议 /compact）"
+                default: return "🟢 活跃会话上下文：\(k)K（健康）"
+                }
+            }()
+            let burnItem = NSMenuItem(title: burnLine, action: nil, keyEquivalent: "")
+            burnItem.isEnabled = false
+            menu.addItem(burnItem)
+        }
 
         let geminiActiveAcc = store.geminiStatus?.accounts.first(where: { $0.running })
         let geminiNativeSlot = store.geminiStatus?.active_slot ?? ""

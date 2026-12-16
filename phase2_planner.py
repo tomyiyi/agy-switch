@@ -1418,6 +1418,7 @@ def build_governance_snapshot(
             "accounts": accounts_list,
         },
         "cli_manifest": cli_manifest_state,
+        "mcp_profiles": __import__("mcp_profiles").preview_mcp_profiles(home_dir, instances_root, target="master"),
     }
 
 

@@ -11,6 +11,31 @@ struct GovernanceSnapshotPayload: Codable {
     let pool: GovernancePoolInfo
     let mcp_drift: GovernanceMcpDriftInfo
     let cli_manifest: GovernanceCliManifestInfo
+    let mcp_profiles: GovernanceMcpProfilesInfo?
+}
+
+struct GovernanceMcpProfilesInfo: Codable {
+    let ok: Bool
+    let status: String
+    let target: String
+    let total_servers: Int?
+    let enabled_count: Int?
+    let disabled_count: Int?
+    let current_est_tokens: Int?
+    let active_profile_id: String?
+    let has_backup: Bool?
+    let profiles: [GovernanceMcpProfileItem]?
+}
+
+struct GovernanceMcpProfileItem: Codable, Identifiable {
+    let id: String
+    let name: String
+    let subtitle: String
+    let enabled_count: Int
+    let disabled_count: Int
+    let est_tokens: Int
+    let est_saved_tokens: Int
+    let is_active: Bool
 }
 
 struct GovernanceBurnInfo: Codable {
@@ -139,6 +164,9 @@ struct GovernanceView: View {
                     loadingCard
                 } else if let snap = store.governanceSnapshot {
                     kpiRow(snap)
+                    if let prof = snap.mcp_profiles, prof.ok, let items = prof.profiles, !items.isEmpty {
+                        mcpProfilesCard(prof, items: items)
+                    }
                     sessionsCard(snap)
                     accountsAndCliRow(snap)
                 } else {
@@ -519,6 +547,103 @@ struct GovernanceView: View {
                 .monospacedDigit()
                 .foregroundStyle(Theme.textPrimary)
                 .lineLimit(1)
+        }
+    }
+
+    // MARK: - 场景化 MCP Profile 切换（仅改 disabled 开关 + 0600 原子快照）
+    private func mcpProfilesCard(_ info: GovernanceMcpProfilesInfo, items: [GovernanceMcpProfileItem]) -> some View {
+        BentoCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 8) {
+                    Label("场景化 MCP Profile 切换（主配置 · 重启生效）", systemImage: "slider.horizontal.3")
+                        .font(Theme.cardTitleFont)
+                        .foregroundStyle(Theme.textPrimary)
+
+                    Spacer(minLength: 8)
+
+                    Text("当前启用 \(info.enabled_count ?? 0)/\(info.total_servers ?? 0) · 约 \(fmtTokens(info.current_est_tokens ?? 0))/轮")
+                        .font(Theme.monoMetaFont)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+
+                    if info.has_backup == true {
+                        Button {
+                            store.restoreLastMcpProfile()
+                        } label: {
+                            Label("恢复快照", systemImage: "arrow.uturn.backward")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(SubtlePillButtonStyle())
+                        .disabled(store.isApplyingMcpProfile)
+                    }
+                }
+
+                HStack(alignment: .top, spacing: Theme.gridGap) {
+                    ForEach(items) { item in
+                        Button {
+                            store.applyMcpProfile(item.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 4) {
+                                    Text(item.name)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(Theme.textPrimary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 2)
+                                    if item.is_active {
+                                        Circle()
+                                            .fill(Theme.statusOk)
+                                            .frame(width: 7, height: 7)
+                                    }
+                                }
+
+                                Text("\(item.enabled_count) 启 · \(item.disabled_count) 关")
+                                    .font(Theme.monoMetaFont)
+                                    .monospacedDigit()
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .lineLimit(1)
+
+                                Spacer(minLength: 0)
+
+                                Group {
+                                    if item.is_active {
+                                        Text("当前已激活")
+                                            .foregroundStyle(Theme.statusOk)
+                                    } else if item.est_saved_tokens > 0 {
+                                        Text("省 \(fmtTokens(item.est_saved_tokens))/轮")
+                                            .foregroundStyle(Theme.accent)
+                                    } else if item.est_saved_tokens < 0 {
+                                        Text("增 \(fmtTokens(-item.est_saved_tokens))/轮")
+                                            .foregroundStyle(Theme.statusWarn)
+                                    } else {
+                                        Text("等量切换")
+                                            .foregroundStyle(Theme.textSecondary)
+                                    }
+                                }
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(item.is_active ? Theme.accent.opacity(0.08) : Theme.subtleBg)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(item.is_active ? Theme.accent.opacity(0.6) : Theme.border.opacity(0.7), lineWidth: item.is_active ? 1.5 : 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.isApplyingMcpProfile)
+                        .help(item.subtitle)
+                    }
+                }
+            }
         }
     }
 

@@ -38,6 +38,7 @@ import fleet_telemetry
 import powertools_bridge
 import audit_engine
 import phase2_planner
+import mcp_profiles
 
 APP_VERSION = "8.9.7"
 DIRTY_EXIT_IPS = {
@@ -6130,10 +6131,12 @@ def check_long_session_guard(
     context_limit: int = 150000,
     turn_limit: int = 15,
     auto_handoff: bool = True,
+    yellow_limit: int = 120000,
 ) -> dict:
-    """检查当前运行实例最近会话是否超过 150k token 或 15 轮，必要时自动刷新 HANDOFF_AUTO.md。"""
+    """检查当前运行实例最近会话是否超过 120k 黄线 / 150k 红线或 15 轮，必要时自动刷新 HANDOFF_AUTO.md。"""
     empty = {
         "should_warn": False,
+        "risk_level": "green",
         "conv_id": "",
         "turns": 0,
         "context_tokens": 0,
@@ -6165,9 +6168,12 @@ def check_long_session_guard(
     turns = int(usage.get("turns") or 0)
     ctx = int(usage.get("latest_context_tokens") or 0)
     conv_id = str(usage.get("conv_id") or "")
+    risk_level = "red" if ctx >= context_limit else ("yellow" if ctx >= yellow_limit else "green")
     reasons = []
     if ctx >= context_limit:
-        reasons.append(f"上下文约 {ctx // 1000}k（建议先 /compact 压缩）")
+        reasons.append(f"上下文约 {ctx // 1000}k（已破 150K 红线，建议立即 /compact）")
+    elif ctx >= yellow_limit:
+        reasons.append(f"上下文约 {ctx // 1000}k（已过 120K 黄线，建议尽快 /compact）")
     if turns >= turn_limit:
         reasons.append(f"已聊 {turns} 轮")
     should_warn = bool(reasons)
@@ -6183,6 +6189,7 @@ def check_long_session_guard(
             pass
     return {
         "should_warn": should_warn,
+        "risk_level": risk_level,
         "conv_id": conv_id,
         "turns": turns,
         "context_tokens": ctx,
@@ -6656,6 +6663,11 @@ def main():
     parser.add_argument("--cli-phase2-m5-verified-apply", metavar="ACCOUNT_ID", help="二期推广受限入口：仅允许 M5 已审计白名单账号(3/6/10号)执行 context7 add-only 写入，强制绑定摘要与实时空闲证明")
     parser.add_argument("--cli-approve-cli-manifest", action="store_true", help="将已校验的 cli-manifest.draft.json 原子定稿为 cli-manifest.approved.json 并更新 latest-snapshot.json")
     parser.add_argument("--cli-governance-snapshot", action="store_true", help="输出供原生 UI 使用的轻量治理快照 JSON（爆额红绿灯 + 20K池 + MCP漂移 + CLI清单状态）")
+    parser.add_argument("--cli-mcp-profiles", action="store_true", help="只读预览目标配置下的场景化 MCP Profile 切换效果与预计省额")
+    parser.add_argument("--cli-mcp-profile-apply", metavar="PROFILE_ID", help="按场景 Profile 原子切换目标 mcp_config.json 的 disabled 开关（绝不增删条目或动凭据）")
+    parser.add_argument("--cli-mcp-profile-restore", action="store_true", help="一键原子回滚目标 mcp_config.json 到最近一次 Profile 切换前备份")
+    parser.add_argument("--profile-target", default="master", help="配合 --cli-mcp-profile* 指定目标（master 或隔离账号目录名，默认 master）")
+    parser.add_argument("--dry-run", action="store_true", help="配合 --cli-mcp-profile-apply 仅预览不写盘")
     parser.add_argument("--expected-entry-sha256", default="", help="配合 --cli-phase2-m5-pilot-apply 强制绑定已批准的 context7 条目 SHA-256")
     parser.add_argument("--expected-before-sha256", default="", help="配合 --cli-phase2-m5-pilot-apply 强制绑定 3-rewihbhsuh 原 mcp_config.json 基线 SHA-256")
     parser.add_argument("--manifest-dir", default="", help="配合 --cli-phase2-intel-dryrun 指定清单目录（默认 ~/.agy-switch/manifests）")
@@ -7065,6 +7077,37 @@ def main():
             mdir = Path(args.manifest_dir).expanduser() if args.manifest_dir else (STATE_DIR / "manifests")
             res = phase2_planner.build_governance_snapshot(
                 HOME, MULTI_DIR, mdir, days=max(1, int(args.audit_days or 1))
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_mcp_profiles:
+            res = mcp_profiles.preview_mcp_profiles(
+                HOME, MULTI_DIR, target=args.profile_target or "master"
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_mcp_profile_apply:
+            strict_idle_probe = phase2_planner.make_strict_instance_idle_probe(MULTI_DIR)
+            res = mcp_profiles.apply_mcp_profile(
+                HOME,
+                MULTI_DIR,
+                profile_id=args.cli_mcp_profile_apply,
+                target=args.profile_target or "master",
+                dry_run=bool(args.dry_run),
+                is_instance_active_fn=strict_idle_probe,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_mcp_profile_restore:
+            strict_idle_probe = phase2_planner.make_strict_instance_idle_probe(MULTI_DIR)
+            res = mcp_profiles.restore_last_mcp_profile_backup(
+                HOME,
+                MULTI_DIR,
+                target=args.profile_target or "master",
+                is_instance_active_fn=strict_idle_probe,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return

@@ -332,11 +332,19 @@ struct BlockedSwitchAlert: Identifiable {
 
 struct LongSessionGuard: Decodable {
     let should_warn: Bool
+    let risk_level: String?
     let conv_id: String
     let turns: Int
     let context_tokens: Int
     let handoff_refreshed: Bool
     let reason: String
+
+    var effectiveRiskLevel: String {
+        if let rl = risk_level, !rl.isEmpty { return rl }
+        if context_tokens >= 150_000 { return "red" }
+        if context_tokens >= 120_000 { return "yellow" }
+        return "green"
+    }
 }
 
 /// 接力决策计划（由 relay_strategy.py 计算，纯本地只读，零网络）

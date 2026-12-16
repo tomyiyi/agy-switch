@@ -67,6 +67,7 @@ final class SwitchStore: ObservableObject {
     @Published var governanceDays: Int = 1
     @Published var governanceError: String? = nil
     @Published var isExportingCliManifest: Bool = false
+    @Published var isApplyingMcpProfile: Bool = false
 
     var currentAppVersion: String {
         status?.version ?? "8.9.9"
@@ -1751,6 +1752,77 @@ final class SwitchStore: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.showToast("已刷新 M5 CLI 脱敏清单草案", kind: .success)
+            }
+            self.fetchGovernanceSnapshot()
+        }
+    }
+
+    func applyMcpProfile(_ profileId: String, target: String = "master") {
+        guard !isApplyingMcpProfile else { return }
+        isApplyingMcpProfile = true
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(
+                ["--cli-mcp-profile-apply", profileId, "--profile-target", target],
+                timeoutSec: 20.0
+            )
+            DispatchQueue.main.async {
+                self.isApplyingMcpProfile = false
+            }
+            guard res.exitCode == 0, let data = res.data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async {
+                    self.showToast("MCP 场景切换失败（exit=\(res.exitCode)）", kind: .error)
+                }
+                return
+            }
+            let ok = (obj["ok"] as? Bool) ?? false
+            let status = (obj["status"] as? String) ?? ""
+            let name = (obj["profile_name"] as? String) ?? profileId
+            let saved = (obj["est_saved_tokens"] as? Int) ?? 0
+            DispatchQueue.main.async {
+                if ok && status == "applied" {
+                    let savedText = saved > 0 ? String(format: "，预计每轮省 %.1fK", Double(saved) / 1000.0) : ""
+                    self.showToast("已切换至「\(name)」\(savedText)，请重启客户端生效", kind: .success)
+                } else if ok && status == "noop" {
+                    self.showToast("当前已是「\(name)」场景，无需写入", kind: .info)
+                } else {
+                    self.showToast("切换被安全拦截：\(status)", kind: .warning)
+                }
+            }
+            self.fetchGovernanceSnapshot()
+        }
+    }
+
+    func restoreLastMcpProfile(target: String = "master") {
+        guard !isApplyingMcpProfile else { return }
+        isApplyingMcpProfile = true
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(
+                ["--cli-mcp-profile-restore", "--profile-target", target],
+                timeoutSec: 20.0
+            )
+            DispatchQueue.main.async {
+                self.isApplyingMcpProfile = false
+            }
+            guard res.exitCode == 0, let data = res.data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async {
+                    self.showToast("回滚快照失败（exit=\(res.exitCode)）", kind: .error)
+                }
+                return
+            }
+            let ok = (obj["ok"] as? Bool) ?? false
+            let status = (obj["status"] as? String) ?? ""
+            DispatchQueue.main.async {
+                if ok && status == "restored" {
+                    self.showToast("已逐字节回滚至上次 MCP 快照，请重启客户端生效", kind: .success)
+                } else if ok && status == "noop" {
+                    self.showToast("当前配置已与最近快照一致", kind: .info)
+                } else {
+                    self.showToast("回滚未执行：\(status)", kind: .warning)
+                }
             }
             self.fetchGovernanceSnapshot()
         }
