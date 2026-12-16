@@ -243,10 +243,43 @@ struct DashboardHeroBento: View {
                                 .lineLimit(1)
                         }
                         .buttonStyle(SubtlePillButtonStyle())
+
+                        Button {
+                            store.markExhaustedAndRelay(a.id, autoSwitch: true)
+                        } label: {
+                            Label("已限额·接力", systemImage: "gauge.with.dots.needle.0percent")
+                                .lineLimit(1)
+                                .foregroundStyle(Theme.statusErr)
+                        }
+                        .buttonStyle(SubtlePillButtonStyle())
+                        .disabled(store.isBusy)
+                        .help("标为 0% 冷却、用当前真实消耗自适应校准 5h 上限，并立即切到推荐跨组号")
                     }
                     Spacer(minLength: 0)
                 }
                 .agyGlassGroup(spacing: 8)
+
+                if let pool = activeAcc?.pool_turns_5h {
+                    let gCnt = pool["gemini"] ?? 0
+                    let cCnt = pool["claude"] ?? 0
+                    let fCnt = pool["flash"] ?? 0
+                    if gCnt + cCnt + fCnt > 0 {
+                        HStack(spacing: 10) {
+                            Text("5h 分池步数")
+                                .font(Theme.metaFont)
+                                .foregroundStyle(Theme.textSecondary)
+                            Text("G4 \(gCnt) · Claude \(cCnt) · Flash \(fCnt)")
+                                .font(Theme.monoMetaFont)
+                                .foregroundStyle(Theme.textSecondary)
+                            if let w5 = activeAcc?.weighted_turns_5h {
+                                Text("· 等效 \(String(format: "%.1f", w5))/\(activeAcc?.limit_5h ?? 200)")
+                                    .font(Theme.monoMetaFont)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
 
                 // 接力决策结论（由 relay_strategy 计算，纯本地只读）
                 if let plan = store.status?.relay_plan {

@@ -54,6 +54,9 @@ struct AccountInfo: Decodable, Identifiable {
     let health: String
     let turns_5h: Int
     let turns_today: Int?
+    let weighted_turns_5h: Double?
+    let pool_turns_5h: [String: Int]?
+    let quota_exhausted_signal: Bool?
     let limit_5h: Int
     let reset_5h_min: Int
     let window_5h_start: String?
@@ -710,5 +713,27 @@ struct EgressHealthPayload: Codable {
     let direct_connections: Int
     let leaks: [String]
     let split_nodes: [String]
+    let summary: String
+}
+
+struct PowertoolsConflictItem: Codable, Identifiable {
+    var id: String { account_id }
+    let account_id: String
+    let keys: [String]
+}
+
+struct PowertoolsStatusPayload: Codable {
+    let installed: Bool
+    let version: String
+    let enabled_in_config: Bool
+    let total_instances: Int
+    let enabled_instances: Int
+    let conflict_count: Int
+    let conflicts: [PowertoolsConflictItem]
+    let needs_optimize: Bool
+    let optimizable_items: [String]
+    let cache_bytes: Int
+    let cache_mb: Double
+    let repo_url: String
     let summary: String
 }

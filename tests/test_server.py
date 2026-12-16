@@ -2147,6 +2147,44 @@ class TestAgySwitchEngine(unittest.TestCase):
         ok = server.check_rapid_switch_guard(snap_cooled, "8-acct08", min_interval_sec=600, now_ts=now)
         self.assertFalse(ok["blocked"])
 
+    def test_scan_account_metrics_weights_tokens_and_splits_model_pools(self):
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as td:
+            gdir = Path(td)
+            log_path = gdir / "antigravity" / "brain" / "conv1" / ".system_generated" / "logs" / "transcript.jsonl"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            lines = [
+                json.dumps({"type": "USER_INPUT", "created_at": now_iso, "content": "hi"}),
+                json.dumps({"type": "PLANNER_RESPONSE", "created_at": now_iso, "model": "gemini-4-neon-medium", "input_tokens": 120000, "cache_read_tokens": 20000, "output_tokens": 5000}),
+                json.dumps({"type": "PLANNER_RESPONSE", "created_at": now_iso, "model": "claude-sonnet-4-5", "input_tokens": 30000, "cache_read_tokens": 0, "output_tokens": 2000}),
+                json.dumps({"type": "PLANNER_RESPONSE", "created_at": now_iso, "model": "gemini-3-flash", "input_tokens": 8000, "cache_read_tokens": 4000, "output_tokens": 500}),
+            ]
+            log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            m = server.scan_account_metrics(gdir)
+            self.assertEqual(m["turns_5h"], 1)
+            self.assertEqual(m["pool_turns_5h"]["gemini"], 1)
+            self.assertEqual(m["pool_turns_5h"]["claude"], 1)
+            self.assertEqual(m["pool_turns_5h"]["flash"], 1)
+            self.assertGreater(m["weighted_turns_5h"], 2.0)
+
+    def test_scan_quota_exhausted_signal_and_ema_self_calibration(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "daemon.log").write_text("2026-12-16 error: RESOURCE_EXHAUSTED quota exceeded for model\n", encoding="utf-8")
+            sig = server.scan_quota_exhausted_signal("1-acct01", window_minutes=30, base_dirs=[d])
+            self.assertTrue(sig["exhausted"])
+            self.assertIn("RESOURCE_EXHAUSTED", sig["snippet"])
+
+        state = {"quota_limit_5h": 200}
+        res = server.apply_exhausted_calibration(state, "1-acct01", weighted_5h=120.0, turns_5h=80, turns_7d=150, reset_5h_min=180, now_ts=1_000_000.0)
+        self.assertTrue(res["ok"])
+        self.assertEqual(state["calibrations"]["1-acct01"]["pct_5h"], 0)
+        # EMA: 200 * 0.6 + 120 * 0.4 = 168.0
+        self.assertEqual(res["calibrated_limit_5h"], 168)
+        self.assertEqual(state["calibrated_limits"]["1-acct01"], 168.0)
+        self.assertGreater(state["cooldowns"]["1-acct01"], 1_000_000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

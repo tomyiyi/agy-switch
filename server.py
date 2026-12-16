@@ -34,6 +34,7 @@ from typing import Optional, List, Dict, Any, Tuple, Iterable
 import browser_guard
 import clash_ledger
 import fleet_telemetry
+import powertools_bridge
 
 APP_VERSION = "8.9.7"
 DIRTY_EXIT_IPS = {
@@ -443,8 +444,29 @@ def classify_weekly_load(turns_7d: int) -> str:
     return "light"
 
 
+def _classify_model_pool(model_name: str) -> str:
+    """将本地 transcript 中的模型名归入独立配额池：gemini / claude / flash。"""
+    m = (model_name or "").strip().lower()
+    if any(k in m for k in ("claude", "sonnet", "opus", "haiku")):
+        return "claude"
+    if any(k in m for k in ("flash", "lite")):
+        return "flash"
+    return "gemini"
+
+
+def _planner_step_weight(model_pool: str, input_tok: int, cache_read_tok: int, output_tok: int) -> float:
+    """按模型池与真实 Token/未命中缓存消耗折算等效轮次权重（纯本地计算）。"""
+    uncached_in = max(0, int(input_tok or 0) - int(cache_read_tok or 0))
+    out_tok = max(0, int(output_tok or 0))
+    eff_tokens = uncached_in + out_tok * 3
+    if model_pool == "flash":
+        return round(min(0.8, 0.2 + eff_tokens / 120000.0), 3)
+    weight = 0.35 + (eff_tokens / 40000.0) * 0.45
+    return round(max(0.25, min(2.5, weight)), 3)
+
+
 def scan_account_metrics(gemini_dir: Path):
-    """统计该账号近 5 小时窗口、今日与近 7 天窗口的真实本地对话轮数、活跃时长、重置时间点与静置时长"""
+    """统计该账号近 5 小时窗口、今日与近 7 天窗口的真实本地对话轮数、Token 加权等效轮次、模型分池与重置时间点"""
     pattern = str(gemini_dir / "antigravity" / "brain" / "*" / ".system_generated" / "logs" / "transcript.jsonl")
     files = [f for f in glob.glob(pattern) if os.path.isfile(f) and os.path.getsize(f) > 0]
     now = time.time()
@@ -455,6 +477,13 @@ def scan_account_metrics(gemini_dir: Path):
     turns_5h = 0
     turns_today = 0
     turns_7d = 0
+    weighted_5h = 0.0
+    weighted_7d = 0.0
+    planner_steps_5h = 0
+    planner_steps_7d = 0
+    pool_turns_5h = {"gemini": 0, "claude": 0, "flash": 0}
+    pool_turns_7d = {"gemini": 0, "claude": 0, "flash": 0}
+    tokens_5h = 0
     bytes_7d = 0
     earliest_5h_ts = 0.0
     latest_mtime = 0.0
@@ -474,27 +503,47 @@ def scan_account_metrics(gemini_dir: Path):
             try:
                 with open(f, "r", encoding="utf-8", errors="replace") as fp:
                     for line in fp:
-                        if '"USER_INPUT"' not in line:
+                        is_user = '"USER_INPUT"' in line
+                        is_planner = '"PLANNER_RESPONSE"' in line
+                        if not is_user and not is_planner:
                             continue
                         try:
                             obj = json.loads(line)
                         except Exception:
                             continue
-                        if obj.get("type") != "USER_INPUT":
-                            continue
+                        ev_type = obj.get("type")
                         ts = _parse_iso_ts(obj.get("created_at", "")) or mtime
-                        if ts >= cutoff_7d:
-                            turns_7d += 1
-                        if ts >= today_start:
-                            turns_today += 1
-                            ts_today.append(ts)
-                        if ts >= cutoff_5h:
-                            turns_5h += 1
-                            ts_5h.append(ts)
-                            if earliest_5h_ts == 0.0 or ts < earliest_5h_ts:
-                                earliest_5h_ts = ts
+                        if ev_type == "USER_INPUT":
+                            if ts >= cutoff_7d:
+                                turns_7d += 1
+                            if ts >= today_start:
+                                turns_today += 1
+                                ts_today.append(ts)
+                            if ts >= cutoff_5h:
+                                turns_5h += 1
+                                ts_5h.append(ts)
+                                if earliest_5h_ts == 0.0 or ts < earliest_5h_ts:
+                                    earliest_5h_ts = ts
+                        elif ev_type == "PLANNER_RESPONSE":
+                            pool = _classify_model_pool(str(obj.get("model") or ""))
+                            in_tok = int(obj.get("input_tokens") or 0)
+                            cr_tok = int(obj.get("cache_read_tokens") or 0)
+                            out_tok = int(obj.get("output_tokens") or 0)
+                            w = _planner_step_weight(pool, in_tok, cr_tok, out_tok)
+                            if ts >= cutoff_7d:
+                                planner_steps_7d += 1
+                                weighted_7d += w
+                                pool_turns_7d[pool] = pool_turns_7d.get(pool, 0) + 1
+                            if ts >= cutoff_5h:
+                                planner_steps_5h += 1
+                                weighted_5h += w
+                                pool_turns_5h[pool] = pool_turns_5h.get(pool, 0) + 1
+                                tokens_5h += in_tok + out_tok
             except Exception:
                 pass
+
+    eff_weighted_5h = round(weighted_5h, 1) if planner_steps_5h > 0 else float(turns_5h)
+    eff_weighted_7d = round(weighted_7d, 1) if planner_steps_7d > 0 else float(turns_7d)
 
     reset_5h_min = int((earliest_5h_ts + 5 * 3600 - now) / 60) + 1 if earliest_5h_ts > 0 else 0
     window_5h_start = datetime.fromtimestamp(earliest_5h_ts).strftime("%H:%M") if earliest_5h_ts > 0 else ""
@@ -507,6 +556,11 @@ def scan_account_metrics(gemini_dir: Path):
         "turns_5h": turns_5h,
         "turns_today": turns_today,
         "turns_7d": turns_7d,
+        "weighted_turns_5h": eff_weighted_5h,
+        "weighted_turns_7d": eff_weighted_7d,
+        "pool_turns_5h": pool_turns_5h,
+        "pool_turns_7d": pool_turns_7d,
+        "tokens_5h": tokens_5h,
         "kb_7d": round(bytes_7d / 1024, 1),
         "reset_5h_min": max(0, reset_5h_min),
         "window_5h_start": window_5h_start,
@@ -2028,6 +2082,10 @@ def list_accounts(state: dict):
             )
 
         cal = calibrations.get(acc_id)
+        cal_limits = state.get("calibrated_limits") or {}
+        eff_limit_5h = max(40.0, float(cal_limits.get(acc_id) or limit_5h))
+        w_5h = float(metrics.get("weighted_turns_5h", metrics["turns_5h"]))
+        w_7d = float(metrics.get("weighted_turns_7d", metrics["turns_7d"]))
         is_calibrated = False
         if isinstance(cal, dict):
             cal_ts = float(cal.get("ts", 0) or 0)
@@ -2043,11 +2101,11 @@ def list_accounts(state: dict):
                 delta_7d = max(0, metrics["turns_7d"] - int(cal.get("base_7d", metrics["turns_7d"])))
                 remain_7d_pct = max(0, min(100, int(round(float(cal.get("pct_7d", 100)) - delta_7d * 0.2))))
             else:
-                remain_5h_pct = max(0, 100 - int(round(metrics["turns_5h"] / max(1, limit_5h) * 100)))
-                remain_7d_pct = max(0, 100 - int(round(metrics["turns_7d"] / max(1, limit_7d) * 100)))
+                remain_5h_pct = max(0, 100 - int(round(w_5h / max(1.0, eff_limit_5h) * 100)))
+                remain_7d_pct = max(0, 100 - int(round(w_7d / max(1.0, float(limit_7d)) * 100)))
         else:
-            remain_5h_pct = max(0, 100 - int(round(metrics["turns_5h"] / max(1, limit_5h) * 100)))
-            remain_7d_pct = max(0, 100 - int(round(metrics["turns_7d"] / max(1, limit_7d) * 100)))
+            remain_5h_pct = max(0, 100 - int(round(w_5h / max(1.0, eff_limit_5h) * 100)))
+            remain_7d_pct = max(0, 100 - int(round(w_7d / max(1.0, float(limit_7d)) * 100)))
 
         meta = parsed_notes[acc_id]
         grp = meta["family_group"]
@@ -2096,11 +2154,21 @@ def list_accounts(state: dict):
                 model_info["has_gemini4"] = False
                 model_info["model_tier_source"] = "cockpit"
 
+        exhausted_sig = False
+        if running_id == acc_id:
+            qsig = scan_quota_exhausted_signal(acc_id, window_minutes=20)
+            if qsig.get("exhausted"):
+                exhausted_sig = True
+                remain_5h_pct = min(remain_5h_pct, 5)
+                if health == "ready":
+                    health = "warning"
+
         accounts.append({
             "id": acc_id,
             "label": label,
             "email": real_email,
             "note": notes.get(acc_id, ""),
+            "quota_exhausted_signal": exhausted_sig,
             "family_group": grp,
             "is_manager": meta["is_manager"],
             "solo_group": is_solo,
@@ -2129,7 +2197,9 @@ def list_accounts(state: dict):
             "health": health,
             "turns_5h": metrics["turns_5h"],
             "turns_today": metrics["turns_today"],
-            "limit_5h": limit_5h,
+            "weighted_turns_5h": metrics.get("weighted_turns_5h", float(metrics["turns_5h"])),
+            "pool_turns_5h": metrics.get("pool_turns_5h", {"gemini": 0, "claude": 0, "flash": 0}),
+            "limit_5h": int(round(eff_limit_5h)),
             "reset_5h_min": metrics["reset_5h_min"],
             "window_5h_start": metrics["window_5h_start"],
             "reset_5h_at": metrics["reset_5h_at"],
@@ -5387,6 +5457,104 @@ RISK_LOG_PATTERNS = [
     ("UNAUTHENTICATED", re.compile(r"UNAUTHENTICATED")),
 ]
 
+QUOTA_EXHAUSTED_LOG_PATTERN = re.compile(
+    r"(?:RESOURCE_EXHAUSTED|quota[\s_-]+exceeded|usage[\s_-]+limit[\s_-]+reached|rate[\s_-]+limit[\s_-]+exceeded)",
+    re.I,
+)
+
+
+def scan_quota_exhausted_signal(
+    instance_id: str,
+    window_minutes: int = 30,
+    tail_bytes: int = 32768,
+    base_dirs: Optional[list[Path]] = None,
+) -> dict:
+    """纯本地只读扫描实例近期日志末尾，感知真实 429/RESOURCE_EXHAUSTED 撞限额信号（0 网络请求）。"""
+    if base_dirs is not None:
+        dirs = list(base_dirs)
+    elif instance_id == "main":
+        dirs = [HOME / "Library" / "Logs" / "Antigravity", HOME / ".gemini" / "antigravity" / "daemon"]
+    else:
+        inst_root = MULTI_DIR / instance_id
+        dirs = [inst_root / "Library" / "Logs" / "Antigravity", inst_root / ".gemini" / "antigravity" / "daemon"]
+
+    cutoff = time.time() - max(1, window_minutes) * 60
+    candidates = []
+    for d in dirs:
+        if not d.exists() or not d.is_dir():
+            continue
+        try:
+            for p in d.rglob("*"):
+                if p.is_file() and p.suffix.lower() in (".log", ".txt"):
+                    try:
+                        st = p.stat()
+                        if st.st_mtime >= cutoff:
+                            candidates.append((st.st_mtime, p))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    for mtime, p in candidates[:4]:
+        try:
+            with p.open("rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+                fh.seek(max(0, size - tail_bytes), os.SEEK_SET)
+                text = fh.read().decode("utf-8", errors="ignore")
+        except OSError:
+            continue
+        m = QUOTA_EXHAUSTED_LOG_PATTERN.search(text)
+        if m:
+            start = max(0, m.start() - 30)
+            end = min(len(text), m.end() + 70)
+            snippet = " ".join(text[start:end].splitlines()).strip()
+            return {"exhausted": True, "file": p.name, "snippet": snippet[:140], "mtime": int(mtime)}
+    return {"exhausted": False, "file": "", "snippet": "", "mtime": 0}
+
+
+def apply_exhausted_calibration(
+    state: dict,
+    acc_id: str,
+    weighted_5h: float,
+    turns_5h: int,
+    turns_7d: int = 0,
+    reset_5h_min: int = 0,
+    now_ts: Optional[float] = None,
+) -> dict:
+    """将撞限额账号标记为 0% 冷却，并用真实撞顶消耗量平滑自适应校准该账号的 limit_5h。"""
+    now = time.time() if now_ts is None else float(now_ts)
+    cals = state.setdefault("calibrations", {})
+    prev_cal = cals.get(acc_id) if isinstance(cals.get(acc_id), dict) else {}
+    prev_7d = int(prev_cal.get("pct_7d", 85))
+    cals[acc_id] = {
+        "pct_5h": 0,
+        "pct_7d": max(0, min(100, prev_7d)),
+        "base_5h": int(turns_5h),
+        "base_7d": int(turns_7d),
+        "ts": now,
+        "source": "exhausted_mark",
+    }
+    cd_sec = max(30 * 60, min(5 * 3600, int(reset_5h_min) * 60)) if reset_5h_min > 0 else 5 * 3600
+    state.setdefault("cooldowns", {})[acc_id] = now + cd_sec
+
+    limits = state.setdefault("calibrated_limits", {})
+    old_limit = float(limits.get(acc_id) or state.get("quota_limit_5h") or 200)
+    new_limit = old_limit
+    if float(weighted_5h) >= 15.0:
+        new_limit = max(40.0, min(400.0, round(old_limit * 0.6 + float(weighted_5h) * 0.4, 1)))
+        limits[acc_id] = new_limit
+
+    return {
+        "ok": True,
+        "acc_id": acc_id,
+        "cooldown_min": int(round(cd_sec / 60)),
+        "old_limit_5h": int(round(old_limit)),
+        "calibrated_limit_5h": int(round(new_limit)),
+        "weighted_5h": round(float(weighted_5h), 1),
+    }
+
+
 VPS_SHARED_IP_ACCOUNT_CAP = 2
 
 
@@ -6076,6 +6244,7 @@ def run_doctor(state: dict) -> dict:
     doctor_accounts = ["main"] + sorted(d.name for d in inst_dirs)
     checks.append(browser_guard.audit_browser_multi_account_risk(state, doctor_accounts))
     checks.append(clash_ledger.audit_clash_dual_channel_health())
+    checks.append(powertools_bridge.audit_powertools_doctor_check(HOME, MULTI_DIR))
 
     return {
         "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -6249,6 +6418,10 @@ def main():
     parser.add_argument("--cli-check-upstream", action="store_true", help="并发检查反重力生态上游仓库最新版本")
     parser.add_argument("--cli-cache-audit", action="store_true", help="扫描全池 Brain/Browser/Electron 缓存体积")
     parser.add_argument("--cli-cache-clean", action="store_true", help="安全清理非运行中账号的可再生 Electron 缓存")
+    parser.add_argument("--cli-powertools-status", action="store_true", help="只读检测 Agy Powertools 安装与协同冲突状态")
+    parser.add_argument("--cli-powertools-install", action="store_true", help="一键下载安装 Agy Powertools 并完成全池协同优化")
+    parser.add_argument("--cli-powertools-optimize", action="store_true", help="一键关闭 Powertools 与 AGY Switch 冲突的开关并优化性能")
+    parser.add_argument("--clean-cache", action="store_true", help="配合 --cli-powertools-optimize 清理非运行实例的 Powertools 大缓存")
     parser.add_argument("--cli-workspace-group", nargs=2, metavar=("WORKSPACE", "GROUP"), help="为指定工作区绑定首选家庭组")
     parser.add_argument("--cli-sync-agy-cli", choices=["on", "off"], help="开关切号时自动同步终端 agy CLI 凭证作用域")
     parser.add_argument("--cli-handoff", action="store_true", help="生成 HANDOFF_AUTO.md 并复制接力词")
@@ -6281,6 +6454,7 @@ def main():
     parser.add_argument("--cli-create-ego-profile", metavar="ACC_ID", help="为指定账号一键新建全新干净 1-to-1 Ego Profile 并自动绑定")
     parser.add_argument("--cli-egress-health", action="store_true", help="输出纯本地 VPS+ISP 出口健康、并发水位与 DIRECT 泄漏检查 JSON")
     parser.add_argument("--cli-egress-heal", action="store_true", help="执行规则守护与 DIRECT 泄漏自愈（严禁自动换节点）")
+    parser.add_argument("--cli-mark-exhausted", metavar="ACC_ID", help="标记账号已撞限额（置 0% 冷却并用当前加权消耗自适应校准 5h 上限）")
     parser.add_argument("--cli-open-ego-profile", metavar="ACC_ID", help="打开账号已绑定的专属 Ego Profile 窗口")
     parser.add_argument("--cli-set-watch-lock", nargs=2, metavar=("ACC_ID", "HOURS"), help="设置或解除账号高敏观察锁（小时数，0=解除）")
     parser.add_argument("--reason", default="", help="配合 --cli-set-watch-lock 填写观察锁原因")
@@ -6558,6 +6732,26 @@ def main():
             print(json.dumps(run_doctor(state), ensure_ascii=False))
             return
 
+        if args.cli_powertools_status:
+            print(json.dumps(powertools_bridge.inspect_powertools_status(HOME, MULTI_DIR), ensure_ascii=False))
+            return
+
+        if args.cli_powertools_install:
+            res = powertools_bridge.install_powertools(HOME, MULTI_DIR, sync_assets_fn=sync_shared_assets)
+            print(json.dumps(res, ensure_ascii=False))
+            return
+
+        if args.cli_powertools_optimize:
+            running_id, _ = detect_running_instance()
+            res = powertools_bridge.optimize_powertools(
+                HOME,
+                MULTI_DIR,
+                clean_cache=bool(args.clean_cache),
+                running_account_id=running_id or "",
+            )
+            print(json.dumps(res, ensure_ascii=False))
+            return
+
         if args.cli_fleet_snapshot:
             state = _read_state_snapshot()
             accounts, _, running_id, _ = list_accounts(state)
@@ -6636,6 +6830,27 @@ def main():
 
         if args.cli_egress_health:
             print(json.dumps(collect_egress_health(), ensure_ascii=False))
+            return
+
+        if args.cli_mark_exhausted:
+            target_id = args.cli_mark_exhausted.strip()
+            with state_lock():
+                state = load_state()
+                accounts, _, _ = list_accounts(state)
+                matched = next((a for a in accounts if a["id"] == target_id), None)
+                if not matched:
+                    print(json.dumps({"ok": False, "error": f"未找到账号 {target_id}"}, ensure_ascii=False))
+                    return
+                res = apply_exhausted_calibration(
+                    state,
+                    acc_id=target_id,
+                    weighted_5h=float(matched.get("weighted_turns_5h") or matched.get("turns_5h") or 0),
+                    turns_5h=int(matched.get("turns_5h") or 0),
+                    turns_7d=int(matched.get("turns_7d") or 0),
+                    reset_5h_min=int(matched.get("reset_5h_min") or 0),
+                )
+                save_state(state)
+            print(json.dumps(res, ensure_ascii=False))
             return
 
         if args.cli_egress_heal:

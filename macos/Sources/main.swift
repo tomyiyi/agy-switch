@@ -862,6 +862,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
             quickItem.target = self
             menu.addItem(quickItem)
+
+            if let curId = store.status?.running_id, !curId.isEmpty {
+                let exhaustItem = NSMenuItem(
+                    title: "🪫 标记 \(curId) 已限额并接力 → \(top.label)",
+                    action: #selector(menuMarkExhaustedAndRelay),
+                    keyEquivalent: ""
+                )
+                exhaustItem.target = self
+                menu.addItem(exhaustItem)
+            }
         } else {
             let emptyItem = NSMenuItem(title: "暂无可接力的已登录账号", action: nil, keyEquivalent: "")
             emptyItem.isEnabled = false
@@ -985,6 +995,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func menuQuickRelay() {
         store.switchTo("")
+    }
+
+    @objc private func menuMarkExhaustedAndRelay() {
+        if let curId = store.status?.running_id, !curId.isEmpty {
+            store.markExhaustedAndRelay(curId, autoSwitch: true)
+        }
     }
 
     @objc private func menuSelectBarMetric(_ sender: NSMenuItem) {

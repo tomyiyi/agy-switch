@@ -49,6 +49,9 @@ final class SwitchStore: ObservableObject {
     @Published var clashStatus: ClashStatusInfo?
     @Published var isProbingNetwork: Bool = false
     @Published var isSwitchingClash: Bool = false
+    @Published var powertoolsStatus: PowertoolsStatusPayload?
+    @Published var isInstallingPowertools: Bool = false
+    @Published var isOptimizingPowertools: Bool = false
     @Published var blockedSwitchAlert: BlockedSwitchAlert?
     @Published var lastDecodeError: String = ""
     @Published var inspectedAccountId: String? = nil
@@ -1310,6 +1313,21 @@ final class SwitchStore: ObservableObject {
         }
     }
 
+    func markExhaustedAndRelay(_ accId: String, autoSwitch: Bool = true) {
+        guard !accId.isEmpty else { return }
+        runMutation(["--cli-mark-exhausted", accId], successToast: "已将 \(accId) 标为 0% 冷却并记录自校准样本") { [weak self] obj in
+            guard let self = self else { return }
+            if let calLim = obj["calibrated_limit_5h"] as? Int {
+                self.showToast("\(accId) 已标冷却（5h 上限自校准为 \(calLim)）\(autoSwitch ? "，正在接力..." : "")", kind: .warning)
+            }
+            if autoSwitch {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    self.switchTo("")
+                }
+            }
+        }
+    }
+
     func refreshEgressHealth(showFeedback: Bool = false) {
         netQueue.async { [weak self] in
             guard let self = self else { return }
@@ -1533,6 +1551,109 @@ final class SwitchStore: ObservableObject {
                 if ok {
                     self.refreshTrafficLedger(showFeedback: false)
                 }
+            }
+        }
+    }
+
+    // MARK: - Agy Powertools 协同检测、一键安装与一键优化
+    func fetchPowertoolsStatus() {
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-powertools-status"], timeoutSec: 12.0)
+            guard res.exitCode == 0, let data = res.data else { return }
+            do {
+                let decoded = try JSONDecoder().decode(PowertoolsStatusPayload.self, from: data)
+                DispatchQueue.main.async {
+                    self.powertoolsStatus = decoded
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.lastDecodeError = "Powertools 状态解析失败：\(error.localizedDescription)"
+                    self.showToast(self.lastDecodeError, kind: .error)
+                }
+            }
+        }
+    }
+
+    func installPowertools() {
+        guard !isInstallingPowertools else { return }
+        isInstallingPowertools = true
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-powertools-install"], timeoutSec: 90.0)
+            DispatchQueue.main.async {
+                self.isInstallingPowertools = false
+            }
+            guard res.exitCode == 0,
+                  let data = res.data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async {
+                    self.showToast("安装 Agy Powertools 失败：后端无响应", kind: .error)
+                }
+                return
+            }
+            let ok = (obj["ok"] as? Bool) ?? false
+            let msg = (obj["message"] as? String) ?? (obj["error"] as? String) ?? (ok ? "已安装 Agy Powertools" : "安装失败")
+            if let stObj = obj["status"],
+               let stData = try? JSONSerialization.data(withJSONObject: stObj) {
+                do {
+                    let decoded = try JSONDecoder().decode(PowertoolsStatusPayload.self, from: stData)
+                    DispatchQueue.main.async {
+                        self.powertoolsStatus = decoded
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        self.lastDecodeError = "Powertools 状态解析失败：\(error.localizedDescription)"
+                        self.showToast(self.lastDecodeError, kind: .error)
+                    }
+                }
+            } else {
+                self.fetchPowertoolsStatus()
+            }
+            DispatchQueue.main.async {
+                self.showToast(msg, kind: ok ? .success : .error)
+            }
+        }
+    }
+
+    func optimizePowertools(cleanCache: Bool = false) {
+        guard !isOptimizingPowertools else { return }
+        isOptimizingPowertools = true
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let args = cleanCache ? ["--cli-powertools-optimize", "--clean-cache"] : ["--cli-powertools-optimize"]
+            let res = self.runCLISync(args, timeoutSec: 25.0)
+            DispatchQueue.main.async {
+                self.isOptimizingPowertools = false
+            }
+            guard res.exitCode == 0,
+                  let data = res.data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async {
+                    self.showToast("优化 Agy Powertools 失败：后端无响应", kind: .error)
+                }
+                return
+            }
+            let ok = (obj["ok"] as? Bool) ?? false
+            let msg = (obj["message"] as? String) ?? (obj["error"] as? String) ?? (ok ? "协同配置已优化" : "优化失败")
+            if let stObj = obj["status"],
+               let stData = try? JSONSerialization.data(withJSONObject: stObj) {
+                do {
+                    let decoded = try JSONDecoder().decode(PowertoolsStatusPayload.self, from: stData)
+                    DispatchQueue.main.async {
+                        self.powertoolsStatus = decoded
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        self.lastDecodeError = "Powertools 状态解析失败：\(error.localizedDescription)"
+                        self.showToast(self.lastDecodeError, kind: .error)
+                    }
+                }
+            } else {
+                self.fetchPowertoolsStatus()
+            }
+            DispatchQueue.main.async {
+                self.showToast(msg, kind: ok ? .success : .warning)
             }
         }
     }
