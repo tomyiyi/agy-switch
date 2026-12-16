@@ -1440,7 +1440,13 @@ final class SwitchStore: ObservableObject {
             }
             let displayName = (obj["display_name"] as? String) ?? accId
             DispatchQueue.main.async {
-                self.showToast("已启动 \(accId) 专属 Ego 窗口（\(displayName)）", kind: .success)
+                let email = self.status?.accounts.first(where: { $0.id == accId })?.displayEmail ?? ""
+                let targetDesc = email.isEmpty ? accId : email
+                self.showToast("已启动 \(accId) 专属 Ego（\(displayName)）· 请仅登录 \(targetDesc)", kind: .success)
+                self.sendSafeNotification(
+                    message: "已打开 \(displayName)，此窗口仅限登录 \(targetDesc)，严禁混登其他 Google 账号！",
+                    title: "AGY Switch · 1:1 防混登提醒"
+                )
             }
         }
     }
@@ -1513,7 +1519,19 @@ final class SwitchStore: ObservableObject {
             }
             let pLabel = profileDir.isEmpty ? "默认窗口" : profileDir
             DispatchQueue.main.async {
-                self.showToast("已打开 \(browser)（\(pLabel)）", kind: .success)
+                if browser == "ego" {
+                    let egoProfs = self.browserMatrix?.browsers.first(where: { $0.browser == "ego" })?.profiles ?? self.egoProfiles
+                    let boundAccId = egoProfs.first(where: { $0.dir_name == profileDir })?.boundAccountId ?? ""
+                    let email = self.status?.accounts.first(where: { $0.id == boundAccId })?.displayEmail ?? ""
+                    let targetDesc = !email.isEmpty ? email : (!boundAccId.isEmpty ? boundAccId : pLabel)
+                    self.showToast("已打开 Ego（\(pLabel)）· 请仅登录 \(targetDesc)", kind: .success)
+                    self.sendSafeNotification(
+                        message: "已打开专属 Ego（\(pLabel)），此窗口仅限登录 \(targetDesc)，严禁混登其他 Google 账号！",
+                        title: "AGY Switch · 1:1 防混登提醒"
+                    )
+                } else {
+                    self.showToast("已打开 \(browser)（\(pLabel)）", kind: .success)
+                }
             }
         }
     }

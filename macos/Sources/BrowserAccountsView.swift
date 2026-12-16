@@ -515,6 +515,13 @@ struct BrowserAccountsView: View {
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                    } else if prof.primaryEmail.isEmpty && !boundId.isEmpty {
+                        let boundEmail = store.status?.accounts.first(where: { $0.id == boundId })?.displayEmail ?? boundId
+                        Text("干净新窗口 · 首次打开请仅登录 \(boundEmail)（严禁混登）")
+                            .font(Theme.metaFont)
+                            .foregroundStyle(Theme.accent)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     } else {
                         Text(prof.primaryEmail.isEmpty ? "未检测到已登录 Google 账号" : prof.primaryEmail)
                             .font(Theme.monoMetaFont)
