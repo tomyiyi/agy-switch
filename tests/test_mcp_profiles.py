@@ -140,6 +140,62 @@ class TestMcpProfiles(unittest.TestCase):
         r_unk = mcp_profiles.apply_mcp_profile(self.home, self.instances, "nonexistent", target="master")
         self.assertEqual(r_unk["status"], "blocked(unknown_profile)")
 
+    def test_conflict_aware_rollback_restore_lock_and_symlink_disclosure(self) -> None:
+        import fcntl
+        # 1. 建立指向 master 的软链对照账号 -> 必须在预览和切换中披露
+        acc_sym = self.instances / "8-sym" / ".gemini" / "config" / "mcp_config.json"
+        acc_sym.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(self.master_cfg, acc_sym)
+        prev = mcp_profiles.preview_mcp_profiles(self.home, self.instances, target="master")
+        self.assertEqual(prev["affected_symlink_accounts"], ["8-sym"])
+
+        # 2. 写后并发修改 -> 中止回滚不覆盖外部写入
+        external_text = '{"mcpServers": {"external_keep": {"command": "ok"}}}\n'
+        def _mutate_after(p: Path) -> None:
+            p.write_text(external_text, encoding="utf-8")
+        r_abort = mcp_profiles.apply_mcp_profile(
+            self.home, self.instances, "light", target="master",
+            _test_hook_after_write_before_verify=_mutate_after,
+            _test_hook_force_post_verify_fail=True,
+        )
+        self.assertFalse(r_abort["ok"])
+        self.assertEqual(r_abort["status"], "rollback_aborted(concurrent_modification_after_write)")
+        self.assertEqual(self.master_cfg.read_text(encoding="utf-8"), external_text)
+
+        # 恢复正常样本后测试：写后校验失败（无并发）-> 干净回滚且回读验真
+        self.master_cfg.write_text(json.dumps(self.sample_data, indent=2) + "\n", encoding="utf-8")
+        orig_sha = _sha256(self.master_cfg)
+        r_rb = mcp_profiles.apply_mcp_profile(
+            self.home, self.instances, "light", target="master",
+            _test_hook_force_post_verify_fail=True,
+        )
+        self.assertFalse(r_rb["ok"])
+        self.assertEqual(r_rb["status"], "rolled_back(post_verify_failed)")
+        self.assertTrue(r_rb["rollback"]["restored_exact_before_sha256"])
+        self.assertEqual(_sha256(self.master_cfg), orig_sha)
+
+        # 3. 正常切换后若被手工改动，一键恢复必须拒绝覆盖
+        r_ok = mcp_profiles.apply_mcp_profile(self.home, self.instances, "light", target="master")
+        self.assertTrue(r_ok["ok"])
+        manual_edit = '{"mcpServers": {"manual_added": {"command": "echo"}}}\n'
+        self.master_cfg.write_text(manual_edit, encoding="utf-8")
+        r_block = mcp_profiles.restore_last_mcp_profile_backup(self.home, self.instances, target="master")
+        self.assertFalse(r_block["ok"])
+        self.assertEqual(r_block["status"], "blocked(concurrent_modification_since_apply)")
+        self.assertEqual(self.master_cfg.read_text(encoding="utf-8"), manual_edit)
+
+        # 4. 验证与 phase2_planner 共享同一锁文件 .agy-switch-mcp.lock
+        lock_file = self.master_cfg.parent / ".agy-switch-mcp.lock"
+        fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            r_busy = mcp_profiles.apply_mcp_profile(self.home, self.instances, "full", target="master")
+            self.assertFalse(r_busy["ok"])
+            self.assertEqual(r_busy["status"], "blocked(lock_busy)")
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
 
 class TestLongSessionBurnGuard(unittest.TestCase):
     def test_yellow_and_red_risk_levels(self) -> None:

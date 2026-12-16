@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-AGY Switch — 场景化 MCP Profile 切换引擎（纯本地、只改 disabled 标志、零凭据拷贝、可原子回滚）
+AGY Switch — 场景化 MCP Profile 切换引擎（纯本地、只改 disabled 标志、零凭据拷贝、冲突感知原子回滚）
 
 设计红线：
 1. 绝不新增/删除任何 MCP 条目，绝不读取或复制 env/headers/token，仅切换已有条目的 `disabled` 布尔开关。
 2. 绝不做无重启热切；切换后由用户按需重启目标客户端生效（返回 `requires_restart: true`）。
 3. 0 字节配置、软链接、硬链接（st_nlink > 1）、非法 JSON、运行中的隔离账号一律拒绝写入。
-4. 每次写入均走排他文件锁 + 同目录 `0o600` 快照备份 + 原子 `os.replace` + 写后逐字节 SHA-256 核验，并支持一键恢复最近快照。
+4. 与 phase2_planner.py 共享同一把排他文件锁（`.agy-switch-mcp.lock`），每次写入均走单字节流 + `0o600` 快照备份 + 伴随元数据 + 原子 `os.replace` + 写后逐字节 SHA-256 核验 + 冲突感知回滚（回滚后回读验真）。
+5. 操作主配置 `master` 时自动披露受影响的软链对照账号（如 `8-tomyi0701`）。
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
-# 常见 MCP 单服务 Prompt 注入 Token 经验估算（仅用于 UI 展示预计节省量，非计费接口）
+# 常见 MCP 单服务 Prompt 注入 Token 经验估算（仅作参考估算，非计费实测）
 SERVER_TOKEN_ESTIMATES: Dict[str, int] = {
     "chrome-devtools": 2200,
     "codebase-memory-mcp": 1800,
@@ -43,12 +44,11 @@ SERVER_TOKEN_ESTIMATES: Dict[str, int] = {
 DEFAULT_SERVER_TOKEN_ESTIMATE = 1000
 
 
-# 5 套内置场景 Profile（enable_servers=None 表示全开）
 BUILTIN_PROFILES: List[Dict[str, Any]] = [
     {
         "id": "light",
         "name": "轻装日常",
-        "subtitle": "仅留文档与派单，省 ~80% MCP 额度",
+        "subtitle": "仅留文档与派单，大幅削减常驻 MCP 注入",
         "enable_servers": ["context7", "agy-gemini-bridge"],
     },
     {
@@ -101,6 +101,8 @@ BUILTIN_PROFILES: List[Dict[str, Any]] = [
 _PROFILE_MAP: Dict[str, Dict[str, Any]] = {p["id"]: p for p in BUILTIN_PROFILES}
 _SAFE_ACCOUNT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 BACKUP_PREFIX = ".mcp_config.json.profile.bak."
+META_FILENAME = ".mcp_config.json.profile.meta.json"
+UNIFIED_LOCK_FILENAME = ".agy-switch-mcp.lock"
 
 
 def _now_iso() -> str:
@@ -120,7 +122,6 @@ def resolve_target_mcp_path(
     instances_dir: Path,
     target: str = "master",
 ) -> Tuple[Optional[Path], Optional[str]]:
-    """解析目标 mcp_config.json 路径，拒绝越界路径。"""
     t = str(target or "master").strip()
     if t == "master":
         return (home_dir / ".gemini" / "config" / "mcp_config.json", None)
@@ -129,11 +130,39 @@ def resolve_target_mcp_path(
     return (instances_dir / t / ".gemini" / "config" / "mcp_config.json", None)
 
 
+def _resolve_lock_path(home_dir: Path, instances_dir: Path, target: str) -> Path:
+    """与 phase2_planner.py 共享同一把排他锁（隔离账号锁在账号根，master 锁在 .gemini/config）。"""
+    if target == "master":
+        return home_dir / ".gemini" / "config" / UNIFIED_LOCK_FILENAME
+    return (instances_dir / target).resolve(strict=True) / UNIFIED_LOCK_FILENAME
+
+
+def _find_symlink_accounts_pointing_to(target_path: Path, instances_dir: Path) -> List[str]:
+    """检测哪些隔离账号的 mcp_config.json 是指向 target_path 的符号链接。"""
+    affected: List[str] = []
+    if not instances_dir.is_dir():
+        return affected
+    try:
+        resolved_target = target_path.resolve(strict=True)
+    except OSError:
+        return affected
+    for child in sorted(instances_dir.iterdir()):
+        if not child.is_dir():
+            continue
+        cfg = child / ".gemini" / "config" / "mcp_config.json"
+        if cfg.is_symlink():
+            try:
+                if cfg.resolve(strict=True) == resolved_target:
+                    affected.append(child.name)
+            except OSError:
+                continue
+    return affected
+
+
 def _check_target_safety(
     target_path: Path,
     allowed_root: Path,
 ) -> Tuple[bool, str, Optional[os.stat_result]]:
-    """校验目标路径无父目录逃逸、非软链、非硬链、非空文件。"""
     try:
         resolved_root = allowed_root.resolve()
         parent_resolved = target_path.parent.resolve()
@@ -141,7 +170,6 @@ def _check_target_safety(
     except Exception:
         return (False, "blocked(path_escape)", None)
 
-    # 检查从 allowed_root 到 target_path.parent 中间是否包含符号链接
     cur = target_path.parent
     while True:
         if cur.is_symlink():
@@ -181,6 +209,38 @@ def _find_latest_backup(target_path: Path) -> Optional[Path]:
         return None
     candidates.sort(key=lambda p: p.name, reverse=True)
     return candidates[0]
+
+
+def _read_profile_meta(target_path: Path) -> Optional[Dict[str, Any]]:
+    meta_path = target_path.parent / META_FILENAME
+    if not meta_path.is_file() or meta_path.is_symlink():
+        return None
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _write_profile_meta(target_path: Path, meta: Dict[str, Any]) -> None:
+    meta_path = target_path.parent / META_FILENAME
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix=".mcp_meta_tmp.", dir=str(target_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        raw = (json.dumps(meta, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        try:
+            os.write(tmp_fd, raw)
+            os.fsync(tmp_fd)
+        finally:
+            os.close(tmp_fd)
+        os.chmod(tmp_path, 0o600)
+        os.replace(str(tmp_path), str(meta_path))
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def _extract_server_states(data: Dict[str, Any]) -> Tuple[List[str], List[str], List[str]]:
@@ -244,7 +304,7 @@ def preview_mcp_profiles(
     instances_dir: Path,
     target: str = "master",
 ) -> Dict[str, Any]:
-    """只读预览目标账号/主配置下的 5 套场景 Profile 切换效果与预计省额。"""
+    """只读预览目标账号/主配置下的 5 套场景 Profile 切换效果、预计估算省额与受影响软链账号。"""
     target_path, err = resolve_target_mcp_path(home_dir, instances_dir, target)
     if err or target_path is None:
         return {"ok": False, "status": err or "blocked(invalid_target)", "target": target}
@@ -292,6 +352,11 @@ def preview_mcp_profiles(
             break
 
     latest_bak = _find_latest_backup(target_path)
+    affected_symlinks = (
+        _find_symlink_accounts_pointing_to(target_path, instances_dir)
+        if target == "master"
+        else []
+    )
     return {
         "ok": True,
         "status": "ok",
@@ -306,6 +371,7 @@ def preview_mcp_profiles(
         "active_profile_id": active_id,
         "has_backup": latest_bak is not None,
         "last_backup_name": latest_bak.name if latest_bak else "",
+        "affected_symlink_accounts": affected_symlinks,
         "profiles": profiles_out,
         "generated_at": _now_iso(),
     }
@@ -317,12 +383,14 @@ def _atomic_write_with_verify(
     orig_bytes: bytes,
     orig_mode: int,
     backup_path: Path,
-) -> Tuple[bool, str]:
-    """原子写盘 + 写后逐字节校验 + 异常自动回滚。"""
+    *,
+    _test_hook_after_write_before_verify: Optional[Callable[[Path], None]] = None,
+    _test_hook_force_post_verify_fail: bool = False,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """原子写盘 + 写后逐字节校验 + 冲突感知自动回滚（回滚后必须回读验真）。"""
     expected_sha = _sha256_bytes(new_bytes)
     orig_sha = _sha256_bytes(orig_bytes)
 
-    # 先写 0o600 备份快照
     bak_fd = os.open(str(backup_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.write(bak_fd, orig_bytes)
@@ -330,9 +398,8 @@ def _atomic_write_with_verify(
     finally:
         os.close(bak_fd)
 
-    # 写入前二次比对，防止并发修改
     if _sha256_bytes(target_path.read_bytes()) != orig_sha:
-        return (False, "blocked(concurrent_modification_before_write)")
+        return (False, "blocked(concurrent_modification_before_write)", {})
 
     tmp_fd, tmp_name = tempfile.mkstemp(prefix=".mcp_profile_tmp.", dir=str(target_path.parent))
     tmp_path = Path(tmp_name)
@@ -345,35 +412,70 @@ def _atomic_write_with_verify(
         os.chmod(tmp_path, orig_mode)
         os.replace(str(tmp_path), str(target_path))
     except Exception:
-        try:
-            if tmp_path.exists():
+        if tmp_path.exists():
+            try:
                 tmp_path.unlink()
-        except OSError:
-            pass
-        return (False, "error(atomic_replace_failed)")
+            except OSError:
+                pass
+        return (False, "error(atomic_replace_failed)", {})
+
+    if _test_hook_after_write_before_verify is not None:
+        _test_hook_after_write_before_verify(target_path)
 
     # 写后逐字节校验
+    verify_ok = False
+    actual_sha = ""
     try:
         actual_sha = _sha256_bytes(target_path.read_bytes())
-        if actual_sha != expected_sha:
-            raise ValueError("post_verify_mismatch")
+        verify_ok = (actual_sha == expected_sha) and (not _test_hook_force_post_verify_fail)
     except Exception:
-        # 自动回滚
-        rb_fd, rb_name = tempfile.mkstemp(prefix=".mcp_profile_rb.", dir=str(target_path.parent))
-        rb_path = Path(rb_name)
-        try:
-            try:
-                os.write(rb_fd, orig_bytes)
-                os.fsync(rb_fd)
-            finally:
-                os.close(rb_fd)
-            os.chmod(rb_path, orig_mode)
-            os.replace(str(rb_path), str(target_path))
-        except Exception:
-            pass
-        return (False, "rolled_back(post_verify_failed)")
+        verify_ok = False
 
-    return (True, "applied")
+    if verify_ok:
+        return (True, "applied", {"after_sha256": actual_sha})
+
+    # 冲突感知回滚：若写后已被其它进程并发改动，绝不覆盖！
+    try:
+        cur_sha = _sha256_bytes(target_path.read_bytes())
+    except Exception:
+        cur_sha = ""
+    if cur_sha and cur_sha != expected_sha and cur_sha != orig_sha:
+        return (
+            False,
+            "rollback_aborted(concurrent_modification_after_write)",
+            {"observed_sha256": cur_sha},
+        )
+
+    # 无并发改动：尝试原子回滚并以回滚后回读验真为准
+    rb_fd, rb_name = tempfile.mkstemp(prefix=".mcp_profile_rb.", dir=str(target_path.parent))
+    rb_path = Path(rb_name)
+    try:
+        try:
+            os.write(rb_fd, orig_bytes)
+            os.fsync(rb_fd)
+        finally:
+            os.close(rb_fd)
+        os.chmod(rb_path, orig_mode)
+        os.replace(str(rb_path), str(target_path))
+        restored_sha = _sha256_bytes(target_path.read_bytes())
+        restored_mode = stat.S_IMODE(os.lstat(target_path).st_mode)
+        if restored_sha == orig_sha and restored_mode == orig_mode:
+            return (
+                False,
+                "rolled_back(post_verify_failed)",
+                {"restored_exact_before_sha256": True, "restored_exact_before_mode": True},
+            )
+    except Exception:
+        if rb_path.exists():
+            try:
+                rb_path.unlink()
+            except OSError:
+                pass
+    return (
+        False,
+        "rollback_failed(post_verify_failed)",
+        {"restored_exact_before_sha256": False},
+    )
 
 
 def apply_mcp_profile(
@@ -383,6 +485,9 @@ def apply_mcp_profile(
     target: str = "master",
     dry_run: bool = False,
     is_instance_active_fn: Optional[Callable[[str], Tuple[bool, str]]] = None,
+    *,
+    _test_hook_after_write_before_verify: Optional[Callable[[Path], None]] = None,
+    _test_hook_force_post_verify_fail: bool = False,
 ) -> Dict[str, Any]:
     """将指定场景 Profile 原子落盘到目标 mcp_config.json（仅切换 disabled 字段）。"""
     pid = str(profile_id or "").strip()
@@ -406,7 +511,6 @@ def apply_mcp_profile(
             "target": target,
         }
 
-    # 隔离账号强制空闲校验
     if target != "master":
         if is_instance_active_fn is None:
             return {
@@ -448,7 +552,12 @@ def apply_mcp_profile(
             "target_path": str(target_path),
         }
 
-    lock_path = target_path.parent / ".agy_profile.lock"
+    affected_symlinks = (
+        _find_symlink_accounts_pointing_to(target_path, instances_dir)
+        if target == "master"
+        else []
+    )
+    lock_path = _resolve_lock_path(home_dir, instances_dir, target)
     lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         try:
@@ -498,6 +607,7 @@ def apply_mcp_profile(
                 "profile_id": pid,
                 "profile_name": profile["name"],
                 "target": target,
+                "affected_symlink_accounts": affected_symlinks,
                 "enabled_count": delta["enabled_count"],
                 "disabled_count": delta["disabled_count"],
                 "est_saved_tokens": 0,
@@ -516,6 +626,7 @@ def apply_mcp_profile(
                 "profile_id": pid,
                 "profile_name": profile["name"],
                 "target": target,
+                "affected_symlink_accounts": affected_symlinks,
                 "to_enable": delta["to_enable"],
                 "to_disable": delta["to_disable"],
                 "enabled_count": delta["enabled_count"],
@@ -539,12 +650,14 @@ def apply_mcp_profile(
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         backup_path = target_path.parent / f"{BACKUP_PREFIX}{ts}.{os.getpid()}"
 
-        ok, write_status = _atomic_write_with_verify(
+        ok, write_status, write_meta = _atomic_write_with_verify(
             target_path=target_path,
             new_bytes=new_bytes,
             orig_bytes=orig_bytes,
             orig_mode=orig_mode,
             backup_path=backup_path,
+            _test_hook_after_write_before_verify=_test_hook_after_write_before_verify,
+            _test_hook_force_post_verify_fail=_test_hook_force_post_verify_fail,
         )
         if not ok:
             return {
@@ -553,8 +666,19 @@ def apply_mcp_profile(
                 "writes_performed": 0,
                 "profile_id": pid,
                 "target": target,
+                "affected_symlink_accounts": affected_symlinks,
+                "rollback": write_meta,
                 "generated_at": _now_iso(),
             }
+
+        after_sha = _sha256_bytes(new_bytes)
+        _write_profile_meta(target_path, {
+            "backup_name": backup_path.name,
+            "before_sha256": before_sha,
+            "after_sha256": after_sha,
+            "profile_id": pid,
+            "applied_at": _now_iso(),
+        })
 
         return {
             "ok": True,
@@ -564,13 +688,14 @@ def apply_mcp_profile(
             "profile_id": pid,
             "profile_name": profile["name"],
             "target": target,
+            "affected_symlink_accounts": affected_symlinks,
             "to_enable": delta["to_enable"],
             "to_disable": delta["to_disable"],
             "enabled_count": delta["enabled_count"],
             "disabled_count": delta["disabled_count"],
             "est_saved_tokens": delta["est_saved_tokens"],
             "before_sha256": before_sha,
-            "after_sha256": _sha256_bytes(new_bytes),
+            "after_sha256": after_sha,
             "backup_path": str(backup_path),
             "generated_at": _now_iso(),
         }
@@ -587,8 +712,10 @@ def restore_last_mcp_profile_backup(
     instances_dir: Path,
     target: str = "master",
     is_instance_active_fn: Optional[Callable[[str], Tuple[bool, str]]] = None,
+    *,
+    force: bool = False,
 ) -> Dict[str, Any]:
-    """一键回滚到最近一次 Profile 切换前备份的完整字节。"""
+    """冲突感知一键回滚：核对当前文件是否仍为上次切换产物（防覆盖后续修改），并以回滚后回读验真为准。"""
     target_path, err = resolve_target_mcp_path(home_dir, instances_dir, target)
     if err or target_path is None:
         return {"ok": False, "status": err or "blocked(invalid_target)", "writes_performed": 0}
@@ -609,7 +736,12 @@ def restore_last_mcp_profile_backup(
     if latest_bak is None:
         return {"ok": False, "status": "blocked(no_backup_found)", "writes_performed": 0}
 
-    lock_path = target_path.parent / ".agy_profile.lock"
+    affected_symlinks = (
+        _find_symlink_accounts_pointing_to(target_path, instances_dir)
+        if target == "master"
+        else []
+    )
+    lock_path = _resolve_lock_path(home_dir, instances_dir, target)
     lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         try:
@@ -618,16 +750,37 @@ def restore_last_mcp_profile_backup(
             return {"ok": False, "status": "blocked(lock_busy)", "writes_performed": 0}
 
         bak_bytes = latest_bak.read_bytes()
+        bak_sha = _sha256_bytes(bak_bytes)
         orig_mode = stat.S_IMODE(st.st_mode)
         cur_bytes = target_path.read_bytes()
-        if _sha256_bytes(cur_bytes) == _sha256_bytes(bak_bytes):
+        cur_sha = _sha256_bytes(cur_bytes)
+
+        if cur_sha == bak_sha:
             return {
                 "ok": True,
                 "status": "noop",
                 "writes_performed": 0,
+                "affected_symlink_accounts": affected_symlinks,
                 "restored_from": latest_bak.name,
                 "generated_at": _now_iso(),
             }
+
+        # 冲突检测：核对伴随元数据，确认当前磁盘文件仍为上次 Profile 切换产物
+        if not force:
+            meta = _read_profile_meta(target_path)
+            expected_after = str((meta or {}).get("after_sha256") or "")
+            expected_bak = str((meta or {}).get("backup_name") or "")
+            if not expected_after or expected_bak != latest_bak.name or cur_sha != expected_after:
+                return {
+                    "ok": False,
+                    "status": "blocked(concurrent_modification_since_apply)",
+                    "writes_performed": 0,
+                    "affected_symlink_accounts": affected_symlinks,
+                    "reason": "检测到目标文件在最近一次 Profile 切换后已被手工或其它进程修改，拒绝盲目覆盖",
+                    "current_sha256": cur_sha,
+                    "expected_after_sha256": expected_after,
+                    "generated_at": _now_iso(),
+                }
 
         tmp_fd, tmp_name = tempfile.mkstemp(prefix=".mcp_restore_tmp.", dir=str(target_path.parent))
         tmp_path = Path(tmp_name)
@@ -647,13 +800,28 @@ def restore_last_mcp_profile_backup(
                     pass
             return {"ok": False, "status": "error(restore_failed)", "writes_performed": 0}
 
+        # 回滚后必须回读验真
+        verified_sha = _sha256_bytes(target_path.read_bytes())
+        verified_mode = stat.S_IMODE(os.lstat(target_path).st_mode)
+        if verified_sha != bak_sha or verified_mode != orig_mode:
+            return {
+                "ok": False,
+                "status": "error(restore_post_verify_failed)",
+                "writes_performed": 1,
+                "expected_sha256": bak_sha,
+                "actual_sha256": verified_sha,
+                "generated_at": _now_iso(),
+            }
+
         return {
             "ok": True,
             "status": "restored",
             "writes_performed": 1,
             "requires_restart": True,
+            "affected_symlink_accounts": affected_symlinks,
             "restored_from": latest_bak.name,
-            "after_sha256": _sha256_bytes(bak_bytes),
+            "after_sha256": verified_sha,
+            "restored_verified": True,
             "generated_at": _now_iso(),
         }
     finally:

@@ -24,6 +24,7 @@ struct GovernanceMcpProfilesInfo: Codable {
     let current_est_tokens: Int?
     let active_profile_id: String?
     let has_backup: Bool?
+    let affected_symlink_accounts: [String]?
     let profiles: [GovernanceMcpProfileItem]?
 }
 
@@ -555,9 +556,15 @@ struct GovernanceView: View {
         BentoCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 8) {
-                    Label("场景化 MCP Profile 切换（主配置 · 重启生效）", systemImage: "slider.horizontal.3")
+                    let symlinkNote: String = {
+                        let syms = info.affected_symlink_accounts ?? []
+                        return syms.isEmpty ? "主配置 · 重启生效" : "主配置 · 联动 \(syms.joined(separator: ",")) 软链 · 重启生效"
+                    }()
+                    Label("场景化 MCP Profile 切换（\(symlinkNote)）", systemImage: "slider.horizontal.3")
                         .font(Theme.cardTitleFont)
                         .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
 
                     Spacer(minLength: 8)
 

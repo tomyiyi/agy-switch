@@ -17,7 +17,7 @@ def _sha256_bytes(b: bytes) -> str:
 
 
 class TestSyncCliHackintosh(unittest.TestCase):
-    def _write_bundle(self, mdir: Path, status: str = "approved", snap_id: str = "snap-test-1", tamper: bool = False):
+    def _write_bundle(self, mdir: Path, status: str = "approved", snap_id: str = "snap-test-1", tamper: bool = False) -> str:
         inv = {"snapshot_id": snap_id, "items": []}
         man = {
             "snapshot_id": snap_id,
@@ -40,6 +40,7 @@ class TestSyncCliHackintosh(unittest.TestCase):
         }
         inv_b = json.dumps(inv).encode("utf-8")
         man_b = json.dumps(man).encode("utf-8")
+        man_sha = _sha256_bytes(man_b)
         (mdir / "cli-inventory.json").write_bytes(inv_b)
         (mdir / "cli-manifest.approved.json").write_bytes(man_b)
         marker = {
@@ -47,12 +48,13 @@ class TestSyncCliHackintosh(unittest.TestCase):
             "status": status,
             "files": {
                 "cli-inventory.json": {"sha256": _sha256_bytes(inv_b)},
-                "cli-manifest.approved.json": {"sha256": "deadbeef" if tamper else _sha256_bytes(man_b)},
+                "cli-manifest.approved.json": {"sha256": "deadbeef" if tamper else man_sha},
             },
         }
         (mdir / "latest-snapshot.json").write_text(json.dumps(marker), encoding="utf-8")
+        return man_sha
 
-    def test_validate_approved_bundle_rejects_draft_and_tamper(self) -> None:
+    def test_validate_approved_bundle_rejects_draft_tamper_and_untrusted_sha(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             mdir = Path(tmp)
             # 1. 草案拒绝
@@ -67,19 +69,27 @@ class TestSyncCliHackintosh(unittest.TestCase):
             self.assertFalse(r2["ok"])
             self.assertEqual(r2["status"], "rejected(sha256_mismatch)")
 
-            # 3. 合法验签通过
-            self._write_bundle(mdir, status="approved", tamper=False)
-            r3 = sync_cli.validate_approved_bundle(mdir)
+            # 3. 来源摘要不符拒绝
+            man_sha = self._write_bundle(mdir, status="approved", tamper=False)
+            r_untrusted = sync_cli.validate_approved_bundle(mdir, expected_manifest_sha256="0" * 64)
+            self.assertFalse(r_untrusted["ok"])
+            self.assertEqual(r_untrusted["status"], "rejected(untrusted_manifest_sha256)")
+
+            # 4. 合法来源绑定验签通过
+            r3 = sync_cli.validate_approved_bundle(mdir, expected_manifest_sha256=man_sha)
             self.assertTrue(r3["ok"])
             self.assertEqual(r3["status"], "verified")
+            self.assertTrue(r3["trust_pinned"])
 
-    def test_plan_filters_codex_and_computes_intel_delta(self) -> None:
+    def test_apply_requires_expected_manifest_sha_and_post_verifies_native_arch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             mdir = Path(tmp)
-            self._write_bundle(mdir, status="approved")
-            bundle = sync_cli.validate_approved_bundle(mdir)
-            self.assertTrue(bundle["ok"])
+            man_sha = self._write_bundle(mdir, status="approved")
+            # 缺 --expected-manifest-sha256 时 main(--apply) 必须拒绝
+            rc_missing = sync_cli.main(["--manifest-dir", str(mdir), "--apply", "--json"])
+            self.assertEqual(rc_missing, 2)
 
+            bundle = sync_cli.validate_approved_bundle(mdir, expected_manifest_sha256=man_sha)
             env = {
                 "arch": "x86_64",
                 "expected_brew_prefix": "/usr/local",
@@ -88,27 +98,26 @@ class TestSyncCliHackintosh(unittest.TestCase):
                 "uv_bin": "/usr/local/bin/uv",
                 "_skip_binary_fallback": True,
             }
-            installed = {
-                "brew": {"jq": "1.7.1"},
-                "npm": {"repomix": "1.18.0"},
-                "uv": {},
-            }
-            # 不含 upgrade：只装缺失的 ripgrep + agent-reach，跳过 jq & repomix，拦截 codex
-            plan = sync_cli.build_sync_plan(bundle["manifest"], env, installed, include_upgrade=False)
-            names = [a["name"] for a in plan["actions"]]
-            self.assertEqual(names, ["ripgrep", "agent-reach"])
-            self.assertIn("@openai/codex", plan["skipped_forbidden"])
-            self.assertIn("codex", plan["skipped_forbidden"])
+            installed = {"brew": {"jq": "1.7.1"}, "npm": {"repomix": "1.18.0"}, "uv": {}}
+            plan = sync_cli.build_sync_plan(bundle["manifest"], env, installed, include_upgrade=True)
 
-            # 开启 upgrade：repomix 进入 upgrade
-            plan_up = sync_cli.build_sync_plan(bundle["manifest"], env, installed, include_upgrade=True)
-            up_names = [(a["name"], a["action"]) for a in plan_up["actions"]]
-            self.assertIn(("repomix", "upgrade"), up_names)
+            # brew 标注最新原生未锁版本
+            brew_act = next(a for a in plan["actions"] if a["category"] == "brew")
+            self.assertEqual(brew_act["version_policy"], "brew_latest_native_unpinned")
 
-            # dry-run 零执行
-            ex = sync_cli.execute_sync_plan(plan_up, dry_run=True)
-            self.assertTrue(ex["dry_run"])
-            self.assertEqual(ex["executed_count"], 0)
+            # 安装返回 0 但 post-verify 发现架构不匹配 -> 必须判失败！
+            def _fake_run(cmd, timeout):
+                return (0, "ok", "")
+            def _fake_verify_mismatch(act, e):
+                if act["name"] == "ripgrep":
+                    return {"verified": False, "arch_state": "arch_mismatch_arm64_on_intel"}
+                return {"verified": True, "arch_state": "native_x86_64"}
+
+            ex = sync_cli.execute_sync_plan(
+                plan, env, dry_run=False, run_cmd_fn=_fake_run, verify_fn=_fake_verify_mismatch
+            )
+            self.assertEqual(ex["failed"], 1)
+            self.assertEqual(ex["succeeded"], 2)
 
 
 if __name__ == "__main__":
