@@ -17,6 +17,10 @@
   <img src="https://img.shields.io/badge/design-Liquid%20Glass-5C94FA?style=flat-square" alt="Liquid Glass" />
 </p>
 
+<p align="center">
+  <img src="docs/assets/cover-v8.9.9.png" width="820" alt="AGY Switch v8.9.9 Cover" />
+</p>
+
 ---
 
 ## 为什么开发 AGY Switch？（开源初心 & 零风控架构对照）
