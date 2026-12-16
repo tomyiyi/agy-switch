@@ -483,13 +483,40 @@ def create_and_bind_clean_ego_profile(
     prefs_data = {"profile": {"name": label}}
     prefs_path.write_text(json.dumps(prefs_data, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    metrics = profile_section.setdefault("metrics", {})
+    if not isinstance(metrics, dict):
+        metrics = {}
+        profile_section["metrics"] = metrics
+    next_bucket = int(metrics.get("next_bucket_index", len(info_cache) + 1) or 1)
+
     info_cache[dir_name] = {
+        "active_time": time.time(),
+        "avatar_icon": "chrome://theme/IDR_PROFILE_AVATAR_26",
+        "background_apps": False,
+        "force_signin_profile_locked": False,
+        "gaia_given_name": "",
+        "gaia_id": "",
+        "gaia_name": "",
+        "hosted_domain": "",
+        "is_consented_primary_account": False,
+        "is_ephemeral": False,
+        "is_managed": False,
+        "is_using_default_avatar": True,
+        "is_using_default_name": False,
+        "managed_user_id": "",
+        "metrics_bucket_index": next_bucket,
         "name": label,
         "shortcut_name": label,
-        "is_using_default_name": False,
+        "signin.with_credential_provider": False,
         "user_name": "",
-        "gaia_name": "",
     }
+    metrics["next_bucket_index"] = next_bucket + 1
+    profile_section["profiles_created"] = max(int(profile_section.get("profiles_created", 0) or 0), next_num)
+    if isinstance(profile_section.get("profiles_order"), list):
+        order = [k for k in profile_section["profiles_order"] if k in info_cache]
+        if dir_name not in order:
+            order.append(dir_name)
+        profile_section["profiles_order"] = order
     tmp_ls = root_dir / f".Local State.tmp.{os.getpid()}"
     tmp_ls.write_text(json.dumps(local_state, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp_ls, local_state_path)
