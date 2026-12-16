@@ -2201,6 +2201,83 @@ class TestAgySwitchEngine(unittest.TestCase):
         reason = relay_strategy.exclusion_reason(accs[1], "cur")
         self.assertIn("黑苹果专用", reason)
 
+    def test_classify_antigravity_cmdline_exe_path_iron_rule(self):
+        # 命令行参数含 Antigravity-xxx 的终端/脚本绝不可误判为 Antigravity 主进程
+        self.assertIsNone(server._classify_antigravity_cmdline("1234 /bin/zsh -c ls /Desktop/Antigravity-1-foo.app", self_pid=9999))
+        self.assertIsNone(server._classify_antigravity_cmdline("1235 /usr/bin/python3 server.py Antigravity-2-bar", self_pid=9999))
+        # 排除自身 PID 与渲染子进程
+        self.assertIsNone(server._classify_antigravity_cmdline("9999 /Applications/Antigravity.app/Contents/MacOS/Antigravity", self_pid=9999))
+        self.assertIsNone(server._classify_antigravity_cmdline("1236 /Applications/Antigravity.app/Contents/MacOS/Antigravity --type=renderer", self_pid=9999))
+        # 真实隔离启动器与主应用可精准识别
+        self.assertEqual(
+            server._classify_antigravity_cmdline("2001 /Users/tom/Desktop/Antigravity多开管理/Antigravity-6-tomyi0705.app/Contents/MacOS/launcher", self_pid=9999),
+            ("6-tomyi0705", 2001, False),
+        )
+        self.assertEqual(
+            server._classify_antigravity_cmdline("2002 /Applications/Antigravity.app/Contents/MacOS/Antigravity --remote-debugging-port=9229", self_pid=9999),
+            ("main", 2002, True),
+        )
+
+    def test_auto_backup_state_preserves_healthy_backups_against_corrupt_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            st_dir = Path(td)
+            st_file = st_dir / "state.json"
+            bdir = st_dir / "backups"
+            bdir.mkdir(parents=True)
+            st_file.write_text(json.dumps({"notes": {"main": "ok"}}), encoding="utf-8")
+            old_ts = time.time() - 30 * 86400
+            for idx, name in enumerate(["state_2025-01-01.json", "state_2025-01-02.json", "state_2025-01-03.json"]):
+                p = bdir / name
+                p.write_text(json.dumps({"notes": {"k": idx}}), encoding="utf-8")
+                os.utime(p, (old_ts + idx * 10, old_ts + idx * 10))
+            corrupt = bdir / "state_2025-01-04.json"
+            corrupt.write_text("{corrupt", encoding="utf-8")
+            os.utime(corrupt, (old_ts + 40, old_ts + 40))
+
+            with mock.patch.object(server, "STATE_DIR", st_dir), mock.patch.object(server, "STATE_FILE", st_file):
+                today = server.auto_backup_state(retention_days=15, min_healthy_keep=3)
+                self.assertIsNotNone(today)
+                self.assertTrue(today.is_file())
+                # 损坏的旧备份被清理，而保留了至少 3 份健康备份（today + 最近 2 份历史健康备份）
+                self.assertFalse(corrupt.exists())
+                healthy_left = [p for p in bdir.glob("state_*.json") if server._is_valid_json_dict_file(p)]
+                self.assertGreaterEqual(len(healthy_left), 3)
+
+    def test_parse_transcript_cached_nanosecond_stamp_invalidation(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "transcript.jsonl"
+            now_iso = server.datetime.now(server.timezone.utc).isoformat()
+            p.write_text(json.dumps({"type": "USER_INPUT", "created_at": now_iso}) + "\n", encoding="utf-8")
+            server._TRANSCRIPT_PARSE_CACHE.clear()
+            u1, _ = server._parse_transcript_cached(str(p), time.time())
+            self.assertEqual(len(u1), 1)
+            self.assertIn(str(p), server._TRANSCRIPT_PARSE_CACHE)
+            # 追加一行后文件尺寸与 mtime 变化，缓存自动失效并重读
+            with p.open("a", encoding="utf-8") as fp:
+                fp.write(json.dumps({"type": "USER_INPUT", "created_at": now_iso}) + "\n")
+            u2, _ = server._parse_transcript_cached(str(p), time.time())
+            self.assertEqual(len(u2), 2)
+
+    def test_stash_uncollected_login_writes_atomic_and_preserves_corrupt(self):
+        with tempfile.TemporaryDirectory() as td:
+            home_dir = Path(td) / "home"
+            st_dir = Path(td) / "state"
+            app_st = home_dir / "Library" / "Application Support" / "Antigravity" / "app_storage.json"
+            app_st.parent.mkdir(parents=True)
+            app_st.write_text(json.dumps({"agy.onboarding.lastLoginUsername": "uncollected@example.com"}), encoding="utf-8")
+            st_dir.mkdir(parents=True)
+            (st_dir / "uncollected_stash.json").write_text("{broken", encoding="utf-8")
+
+            with mock.patch.object(server, "HOME", home_dir), \
+                 mock.patch.object(server, "MULTI_DIR", Path(td) / "multi"), \
+                 mock.patch.object(server, "STATE_DIR", st_dir), \
+                 mock.patch.object(server, "_read_state_snapshot", return_value={"notes": {}}):
+                out = server.stash_uncollected_login_if_needed("main", target_id="1-foo")
+                self.assertIsNotNone(out)
+                saved = json.loads(out.read_text(encoding="utf-8"))
+                self.assertEqual(saved[0]["email"], "uncollected@example.com")
+                self.assertTrue(any(st_dir.glob("uncollected_stash.corrupt.*.json")))
+
 
 if __name__ == "__main__":
     unittest.main()

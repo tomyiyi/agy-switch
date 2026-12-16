@@ -633,6 +633,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.center()
         window.contentView = NSHostingView(rootView: rootView)
         window.isReleasedWhenClosed = false
+        ensureWindowOnVisibleScreen(window)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
@@ -1046,8 +1047,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         store.probeNetwork(showFeedback: false)
     }
 
+    /// 多屏拔线窗口边界自愈（源自 Antigravity-Manager lightweight.rs）：确保窗口至少有 80x80 位于可见屏幕内
+    private func ensureWindowOnVisibleScreen(_ targetWindow: NSWindow) {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+        let frame = targetWindow.frame
+        let isVisible = screens.contains { screen in
+            let inter = screen.visibleFrame.intersection(frame)
+            return !inter.isNull && inter.width >= 80 && inter.height >= 80
+        }
+        if !isVisible, let mainVisible = (NSScreen.main ?? screens.first)?.visibleFrame {
+            let w = min(frame.width, mainVisible.width)
+            let h = min(frame.height, mainVisible.height)
+            let x = mainVisible.midX - w / 2.0
+            let y = mainVisible.midY - h / 2.0
+            targetWindow.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true)
+        }
+    }
+
     @objc private func showMainWindow() {
         store.refresh()
+        ensureWindowOnVisibleScreen(window)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

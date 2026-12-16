@@ -20,6 +20,7 @@ import signal
 import shutil
 import socket
 import sqlite3
+import stat
 import subprocess
 import threading
 import time
@@ -277,22 +278,47 @@ def load_state() -> dict:
     return base
 
 
-def auto_backup_state(retention_days: int = 15) -> Optional[Path]:
-    """每日首次保存状态时自动备份至 STATE_DIR/backups/state_YYYY-MM-DD.json，并清理超期旧备份。"""
+def _is_valid_json_dict_file(path: Path) -> bool:
+    """校验备份 JSON 文件非空且为合法 dict，防止坏备份挤掉健康还原点（源自 cockpit-tools）。"""
     try:
-        if not STATE_FILE.is_file():
+        if not path.is_file() or path.stat().st_size < 2:
+            return False
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        return isinstance(parsed, dict)
+    except Exception:
+        return False
+
+
+def auto_backup_state(retention_days: int = 15, min_healthy_keep: int = 1) -> Optional[Path]:
+    """每日首次保存状态时自动备份至 STATE_DIR/backups/state_YYYY-MM-DD.json，并带完整性自检清理超期旧备份。"""
+    try:
+        if not _is_valid_json_dict_file(STATE_FILE):
             return None
         bdir = STATE_DIR / "backups"
         bdir.mkdir(parents=True, exist_ok=True)
         today_file = bdir / f"state_{datetime.now().strftime('%Y-%m-%d')}.json"
-        if not today_file.exists():
+        if not _is_valid_json_dict_file(today_file):
             tmp = bdir / f".state_{os.getpid()}.tmp"
             tmp.write_text(STATE_FILE.read_text(encoding="utf-8"), encoding="utf-8")
             os.replace(tmp, today_file)
         cutoff = time.time() - max(1, retention_days) * 86400
-        for old in bdir.glob("state_*.json"):
+        all_backups = sorted(
+            (p for p in bdir.glob("state_*.json") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        healthy_kept = 0
+        for old in all_backups:
+            is_healthy = _is_valid_json_dict_file(old)
+            if is_healthy:
+                healthy_kept += 1
+            if old == today_file:
+                continue
             try:
-                if old != today_file and old.is_file() and old.stat().st_mtime < cutoff:
+                # 绝不让坏备份挤掉最后 min_healthy_keep 份健康还原点
+                if is_healthy and healthy_kept <= max(1, min_healthy_keep):
+                    continue
+                if old.stat().st_mtime < cutoff:
                     old.unlink()
             except Exception:
                 pass
@@ -366,6 +392,36 @@ _RUNNING_CACHE = {"ts": 0.0, "val": ("", 0)}
 _RUNNING_CACHE_TTL = 10.0
 
 
+def _classify_antigravity_cmdline(line: str, self_pid: int = 0) -> Optional[tuple]:
+    """
+    内核可执行路径铁律进程分类器（源自 Antigravity-Manager/process.rs）：
+    1. 排除自身 PID 与 Electron 渲染/插件子进程（--type=）；
+    2. 仅依据首段可执行路径（exe token）判断是否为真实 Antigravity 应用/隔离启动器，
+       绝不因命令行参数中出现 Antigravity-xxx 而误判终端/编辑器/脚本进程。
+    """
+    stripped = (line or "").strip()
+    if not stripped or "--type=" in stripped:
+        return None
+    parts = stripped.split(None, 1)
+    if len(parts) < 2 or not parts[0].isdigit():
+        return None
+    pid = int(parts[0])
+    if self_pid and pid == self_pid:
+        return None
+    cmdline = parts[1].strip()
+    # 识别真实可执行路径：macOS .app 可执行路径可能含空格，定位 .app/Contents/MacOS/ 前缀
+    m_main_exe = re.match(r"^(?:/[^\0\n]*?/Applications/Antigravity\.app|/Applications/Antigravity\.app)/Contents/MacOS/[^\s]+", cmdline)
+    m_iso_exe = re.match(r"^(?:/[^\0\n]*?/Antigravity-([^/\s]+)\.app)/Contents/MacOS/[^\s]+", cmdline)
+    if not m_main_exe and not m_iso_exe:
+        return None
+    m_dir = re.search(r"\.antigravity_multi_instances/([^/\s\"']+)", cmdline)
+    if m_dir:
+        return (m_dir.group(1), pid, False)
+    if m_iso_exe:
+        return (m_iso_exe.group(1), pid, False)
+    return ("main", pid, True)
+
+
 def detect_running_instance(force: bool = False):
     """检测当前正在运行的 Antigravity 属于哪个实例，返回 (instance_id, pid)"""
     now = time.time()
@@ -386,32 +442,32 @@ def detect_running_instance(force: bool = False):
         _RUNNING_CACHE["ts"] = now
         _RUNNING_CACHE["val"] = cached
         return cached
+    self_pid = os.getpid()
     found_main = None
+    result = None
     for line in out.splitlines():
-        if "--type=" in line:
+        classified = _classify_antigravity_cmdline(line, self_pid=self_pid)
+        if not classified:
             continue
-        if "Antigravity.app/Contents/MacOS" in line or "Antigravity-" in line:
-            parts = line.strip().split(None, 1)
-            pid = int(parts[0]) if parts and parts[0].isdigit() else 0
-            m_dir = re.search(r"\.antigravity_multi_instances/([^/\s\"']+)", line)
-            if m_dir:
-                return m_dir.group(1), pid
-            m_app = re.search(r"Antigravity-([^/\s]+)\.app", line)
-            if m_app:
-                return m_app.group(1), pid
-            if "/Applications/Antigravity.app" in line and found_main is None:
-                if pid > 0:
-                    try:
-                        env_out = subprocess.check_output(
-                            ["ps", "eww", "-p", str(pid)], text=True, stderr=subprocess.DEVNULL
-                        )
-                        m_env = re.search(r"HOME=[^\s]*\.antigravity_multi_instances/([^/\s\"']+)", env_out)
-                        if m_env:
-                            return m_env.group(1), pid
-                    except Exception:
-                        pass
-                found_main = ("main", pid)
-    result = found_main if found_main else ("", 0)
+        acc_id, pid, is_main_app = classified
+        if not is_main_app:
+            result = (acc_id, pid)
+            break
+        if found_main is None:
+            if pid > 0:
+                try:
+                    env_out = subprocess.check_output(
+                        ["ps", "eww", "-p", str(pid)], text=True, stderr=subprocess.DEVNULL
+                    )
+                    m_env = re.search(r"HOME=[^\s]*\.antigravity_multi_instances/([^/\s\"']+)", env_out)
+                    if m_env:
+                        result = (m_env.group(1), pid)
+                        break
+                except Exception:
+                    pass
+            found_main = ("main", pid)
+    if result is None:
+        result = found_main if found_main else ("", 0)
     _RUNNING_CACHE["ts"] = time.time()
     _RUNNING_CACHE["val"] = result
     return result
@@ -477,6 +533,59 @@ def _planner_step_weight(model_pool: str, input_tok: int, cache_read_tok: int, o
     return round(max(0.25, min(2.5, weight)), 3)
 
 
+# 纳秒级本地日志指纹缓存（源自 QuotaView LocalLogFileStamp: dev+ino+size+mtime_ns+ctime_ns）
+_TRANSCRIPT_PARSE_CACHE: Dict[str, tuple] = {}
+_TRANSCRIPT_PARSE_CACHE_MAX = 512
+
+
+def _parse_transcript_cached(path_str: str, fallback_mtime: float) -> tuple:
+    """按五元组文件指纹缓存单个 transcript.jsonl 的轻量解析结果，文件未变零磁盘读取。"""
+    try:
+        st = os.lstat(path_str)
+        # 防软链穿透（不跟随 symlink）
+        if not stat.S_ISREG(st.st_mode):
+            return ([], [])
+        stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    except OSError:
+        return ([], [])
+    cached = _TRANSCRIPT_PARSE_CACHE.get(path_str)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+
+    user_ts_list: List[float] = []
+    planner_list: List[tuple] = []
+    try:
+        with open(path_str, "r", encoding="utf-8", errors="replace") as fp:
+            for line in fp:
+                is_user = '"USER_INPUT"' in line
+                is_planner = '"PLANNER_RESPONSE"' in line
+                if not is_user and not is_planner:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                ev_type = obj.get("type")
+                ts = _parse_iso_ts(obj.get("created_at", "")) or fallback_mtime
+                if ev_type == "USER_INPUT":
+                    user_ts_list.append(ts)
+                elif ev_type == "PLANNER_RESPONSE":
+                    pool = _classify_model_pool(str(obj.get("model") or ""))
+                    in_tok = int(obj.get("input_tokens") or 0)
+                    cr_tok = int(obj.get("cache_read_tokens") or 0)
+                    out_tok = int(obj.get("output_tokens") or 0)
+                    w = _planner_step_weight(pool, in_tok, cr_tok, out_tok)
+                    planner_list.append((ts, pool, w, in_tok + out_tok))
+    except Exception:
+        pass
+
+    if len(_TRANSCRIPT_PARSE_CACHE) >= _TRANSCRIPT_PARSE_CACHE_MAX:
+        _TRANSCRIPT_PARSE_CACHE.clear()
+    parsed = (user_ts_list, planner_list)
+    _TRANSCRIPT_PARSE_CACHE[path_str] = (stamp, parsed)
+    return parsed
+
+
 def scan_account_metrics(gemini_dir: Path):
     """统计该账号近 5 小时窗口、今日与近 7 天窗口的真实本地对话轮数、Token 加权等效轮次、模型分池与重置时间点"""
     pattern = str(gemini_dir / "antigravity" / "brain" / "*" / ".system_generated" / "logs" / "transcript.jsonl")
@@ -512,47 +621,28 @@ def scan_account_metrics(gemini_dir: Path):
 
         if mtime >= cutoff_7d:
             bytes_7d += os.path.getsize(f)
-            try:
-                with open(f, "r", encoding="utf-8", errors="replace") as fp:
-                    for line in fp:
-                        is_user = '"USER_INPUT"' in line
-                        is_planner = '"PLANNER_RESPONSE"' in line
-                        if not is_user and not is_planner:
-                            continue
-                        try:
-                            obj = json.loads(line)
-                        except Exception:
-                            continue
-                        ev_type = obj.get("type")
-                        ts = _parse_iso_ts(obj.get("created_at", "")) or mtime
-                        if ev_type == "USER_INPUT":
-                            if ts >= cutoff_7d:
-                                turns_7d += 1
-                            if ts >= today_start:
-                                turns_today += 1
-                                ts_today.append(ts)
-                            if ts >= cutoff_5h:
-                                turns_5h += 1
-                                ts_5h.append(ts)
-                                if earliest_5h_ts == 0.0 or ts < earliest_5h_ts:
-                                    earliest_5h_ts = ts
-                        elif ev_type == "PLANNER_RESPONSE":
-                            pool = _classify_model_pool(str(obj.get("model") or ""))
-                            in_tok = int(obj.get("input_tokens") or 0)
-                            cr_tok = int(obj.get("cache_read_tokens") or 0)
-                            out_tok = int(obj.get("output_tokens") or 0)
-                            w = _planner_step_weight(pool, in_tok, cr_tok, out_tok)
-                            if ts >= cutoff_7d:
-                                planner_steps_7d += 1
-                                weighted_7d += w
-                                pool_turns_7d[pool] = pool_turns_7d.get(pool, 0) + 1
-                            if ts >= cutoff_5h:
-                                planner_steps_5h += 1
-                                weighted_5h += w
-                                pool_turns_5h[pool] = pool_turns_5h.get(pool, 0) + 1
-                                tokens_5h += in_tok + out_tok
-            except Exception:
-                pass
+            user_ts_list, planner_list = _parse_transcript_cached(f, mtime)
+            for ts in user_ts_list:
+                if ts >= cutoff_7d:
+                    turns_7d += 1
+                if ts >= today_start:
+                    turns_today += 1
+                    ts_today.append(ts)
+                if ts >= cutoff_5h:
+                    turns_5h += 1
+                    ts_5h.append(ts)
+                    if earliest_5h_ts == 0.0 or ts < earliest_5h_ts:
+                        earliest_5h_ts = ts
+            for ts, pool, w, tot_tok in planner_list:
+                if ts >= cutoff_7d:
+                    planner_steps_7d += 1
+                    weighted_7d += w
+                    pool_turns_7d[pool] = pool_turns_7d.get(pool, 0) + 1
+                if ts >= cutoff_5h:
+                    planner_steps_5h += 1
+                    weighted_5h += w
+                    pool_turns_5h[pool] = pool_turns_5h.get(pool, 0) + 1
+                    tokens_5h += tot_tok
 
     eff_weighted_5h = round(weighted_5h, 1) if planner_steps_5h > 0 else float(turns_5h)
     eff_weighted_7d = round(weighted_7d, 1) if planner_steps_7d > 0 else float(turns_7d)
@@ -4155,6 +4245,74 @@ def sync_dock_antigravity_icon() -> dict:
         return {"ok": False, "changed": False, "error": str(e)}
 
 
+def stash_uncollected_login_if_needed(source_id: str, target_id: str = "") -> Optional[Path]:
+    """
+    未收录登录防丢暂存（源自 cc-switch agy_account/stash.rs）：
+    切号前若发现当前源实例（特别是主槽）存在已登录邮箱但未在 state.json 建档，
+    则将关键身份元信息原子暂存到 STATE_DIR/uncollected_stash.json，防止误切覆盖丢失。
+    """
+    try:
+        sid = (source_id or "main").strip()
+        if not sid or sid == target_id:
+            return None
+        home_base = HOME if sid == "main" else (MULTI_DIR / sid)
+        app_storage = home_base / "Library" / "Application Support" / "Antigravity" / "app_storage.json"
+        if not app_storage.is_file():
+            return None
+        raw = json.loads(app_storage.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        email = str(raw.get("agy.onboarding.lastLoginUsername") or "").strip().lower()
+        if not email or "@" not in email:
+            return None
+        # 检查是否已被 state.json 或多开目录建档
+        known_ids = {"main"}
+        if MULTI_DIR.is_dir():
+            known_ids.update(p.name for p in MULTI_DIR.iterdir() if p.is_dir())
+        if sid in known_ids and sid != "main":
+            return None
+        state_snap = _read_state_snapshot() if "_read_state_snapshot" in globals() else {}
+        known_emails = set()
+        for v in (state_snap.get("notes") or {}).values():
+            m = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", str(v or ""))
+            if m:
+                known_emails.add(m.group(0).lower())
+        if email in known_emails:
+            return None
+        stash_file = STATE_DIR / "uncollected_stash.json"
+        existing: list = []
+        if stash_file.is_file():
+            try:
+                loaded = json.loads(stash_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    existing = loaded
+                else:
+                    raise ValueError("stash is not list")
+            except Exception:
+                # 损坏时保留 .corrupt 备份，绝不静默覆盖
+                corrupt_bak = STATE_DIR / f"uncollected_stash.corrupt.{int(time.time())}.json"
+                try:
+                    stash_file.rename(corrupt_bak)
+                except OSError:
+                    pass
+                existing = []
+        if any(isinstance(x, dict) and x.get("email") == email and x.get("source_id") == sid for x in existing):
+            return stash_file
+        existing.append({
+            "source_id": sid,
+            "email": email,
+            "captured_at": datetime.now().isoformat(timespec="seconds"),
+            "app_storage_path": str(app_storage),
+        })
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_DIR / f".uncollected_stash.{os.getpid()}.tmp"
+        tmp.write_text(json.dumps(existing[-50:], ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, stash_file)
+        return stash_file
+    except Exception:
+        return None
+
+
 def perform_switch(
     target_app: str,
     target_label: str,
@@ -4167,11 +4325,13 @@ def perform_switch(
 ) -> None:
     """
     安全切号编排（在 state_lock 之外运行，不阻塞状态查询）：
+    0. 若当前源实例存在未收录登录态，先原子暂存防丢；
     1. 发送优雅退出 -> 轮询最多 6 秒；
     2. 若仍未退出，向该主进程发送 SIGTERM 再等 2 秒；
     3. 若依然未退出，抛出异常中止拉起新号，彻底杜绝双实例并发串号；
     4. 非登录场景自动透传原工作目录 workspace，确保切号后直接回到原项目目录。
     """
+    stash_uncollected_login_if_needed(source_id or "main", target_id=target_id)
     rid, pid = detect_running_instance()
     if rid:
         try:
