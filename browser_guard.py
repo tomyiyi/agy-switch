@@ -440,7 +440,7 @@ def create_and_bind_clean_ego_profile(
     if not acc_clean:
         raise ValueError("账号 ID 不能为空")
 
-    root_dir = ego_root if ego_root is not None else BROWSER_ROOTS["ego"][1]
+    root_dir = ego_root if ego_root is not None else DEFAULT_BROWSER_ROOTS["ego"][1]
     root_dir.mkdir(parents=True, exist_ok=True)
 
     used_nums = []
