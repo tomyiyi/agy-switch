@@ -954,6 +954,9 @@ struct AccountListRow: View {
             }
             .frame(width: 88, alignment: .trailing)
 
+                    if acc.isAssignedExternal {
+                        StatusDot(color: Theme.statusWarn, label: acc.assignedLabel, size: 5.5)
+                    }
                     if isLocked, let lock = activeLock {
                         StatusDot(color: Theme.statusWarn, label: "观察锁 \(lock.shortRemainingText)", size: 5.5)
                     }

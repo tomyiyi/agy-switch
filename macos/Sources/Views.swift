@@ -582,7 +582,8 @@ struct AccountsView: View {
             if ra != rb { return ra < rb }
             return a.label.localizedStandardCompare(b.label) == .orderedAscending
         }
-        let activePool = normalItems.filter { !isWatchLocked($0) || $0.running }
+        let assigned = normalItems.filter { $0.isAssignedExternal && !$0.running }
+        let activePool = normalItems.filter { (!isWatchLocked($0) && !$0.isAssignedExternal) || $0.running }
         let fresh = activePool.filter { !isUsedToday($0) }.sorted { a, b in
             if let top = topRecId {
                 if a.id == top && b.id != top { return true }
@@ -600,8 +601,8 @@ struct AccountsView: View {
             if a.estimatedResetMin != b.estimatedResetMin { return a.estimatedResetMin < b.estimatedResetMin }
             return a.label.localizedStandardCompare(b.label) == .orderedAscending
         }
-        if sinkUsedToday && (!fresh.isEmpty || !usedToday.isEmpty || !watched.isEmpty || !anomalous.isEmpty) && (
-            (!fresh.isEmpty && !usedToday.isEmpty) || !watched.isEmpty || !anomalous.isEmpty
+        if sinkUsedToday && (!fresh.isEmpty || !usedToday.isEmpty || !assigned.isEmpty || !watched.isEmpty || !anomalous.isEmpty) && (
+            (!fresh.isEmpty && !usedToday.isEmpty) || !assigned.isEmpty || !watched.isEmpty || !anomalous.isEmpty
         ) {
             VStack(alignment: .leading, spacing: 14) {
                 if !fresh.isEmpty {
@@ -618,6 +619,14 @@ struct AccountsView: View {
                             .font(DS.fontSub)
                             .foregroundColor(.secondary)
                         renderAccounts(usedToday, activeGroupKey: activeGroupKey, topRecId: topRecId)
+                    }
+                }
+                if !assigned.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("外部专属 · 不参与本机接力 (\(assigned.count))")
+                            .font(DS.fontSub)
+                            .foregroundColor(Theme.statusWarn)
+                        renderAccounts(assigned, activeGroupKey: activeGroupKey, topRecId: topRecId)
                     }
                 }
                 if !watched.isEmpty {
@@ -741,8 +750,9 @@ struct AccountsView: View {
         let topRecId = store.topRecommendedAccount?.id
         let filtered = sortAccountsForDisplay(all.filter { acc in
             let matchFilter = (filter == "all")
-                || (filter == "fresh" && !isUsedToday(acc) && !isWatchLocked(acc) && !acc.isAnomalous)
-                || (filter == "used" && isUsedToday(acc) && !isWatchLocked(acc) && !acc.isAnomalous)
+                || (filter == "fresh" && !isUsedToday(acc) && !isWatchLocked(acc) && !acc.isAssignedExternal && !acc.isAnomalous)
+                || (filter == "used" && isUsedToday(acc) && !isWatchLocked(acc) && !acc.isAssignedExternal && !acc.isAnomalous)
+                || (filter == "assigned" && acc.isAssignedExternal)
                 || (filter == "watch" && isWatchLocked(acc))
                 || (filter == "pending" && (acc.isAnomalous || acc.health == "cooldown"))
             let matchG4 = !onlyGemini4 || acc.hasGemini4
@@ -796,12 +806,16 @@ struct AccountsView: View {
 
                 // 第 2 行：自适应状态筛选 + G4 专属过滤 + 分组/布局视图控制（窄窗自动换行绝不重叠）
                 let g4Count = all.filter { $0.hasGemini4 && !$0.isDuplicate }.count
+                let assignedCount = all.filter { $0.isAssignedExternal }.count
                 let watchCount = all.filter { isWatchLocked($0) }.count
                 let pendingCount = all.filter { $0.isAnomalous || $0.health == "cooldown" }.count
                 let statusPicker = Picker("", selection: $filter) {
                     Text("全部 (\(all.count))").tag("all")
-                    Text("满血可切 (\(all.filter { !isUsedToday($0) && !isWatchLocked($0) && !$0.isAnomalous }.count))").tag("fresh")
-                    Text("已用 (\(all.filter { isUsedToday($0) && !isWatchLocked($0) && !$0.isAnomalous }.count))").tag("used")
+                    Text("满血可切 (\(all.filter { !isUsedToday($0) && !isWatchLocked($0) && !$0.isAssignedExternal && !$0.isAnomalous }.count))").tag("fresh")
+                    Text("已用 (\(all.filter { isUsedToday($0) && !isWatchLocked($0) && !$0.isAssignedExternal && !$0.isAnomalous }.count))").tag("used")
+                    if assignedCount > 0 {
+                        Text("专属 (\(assignedCount))").tag("assigned")
+                    }
                     if watchCount > 0 {
                         Text("观察 (\(watchCount))").tag("watch")
                     }
@@ -1520,6 +1534,29 @@ struct SettingsView: View {
                     Button("立即生效") { store.applyZhUINow() }
                         .buttonStyle(SubtlePillButtonStyle())
                 }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Agy Powertools 窗口内增强")
+                        Text(store.powertoolsStatus?.summary ?? "与 AGY Switch 外层隔离互补，支持一键安装与协同优化")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    if store.powertoolsStatus?.installed == true {
+                        Button(store.isOptimizingPowertools ? "优化中..." : "一键优化") {
+                            store.optimizePowertools(cleanCache: false)
+                        }
+                        .buttonStyle(SubtlePillButtonStyle())
+                        .disabled(store.isOptimizingPowertools)
+                    } else {
+                        Button(store.isInstallingPowertools ? "安装中..." : "一键安装") {
+                            store.installPowertools()
+                        }
+                        .buttonStyle(SubtlePillButtonStyle())
+                        .disabled(store.isInstallingPowertools)
+                    }
+                }
             }
 
             Section("家庭组专属 Clash 代理节点（切号自动切换防关联）") {
@@ -1572,6 +1609,7 @@ struct SettingsView: View {
         .background(DS.canvasBg)
         .onAppear {
             store.fetchAutoStart()
+            store.fetchPowertoolsStatus()
             if let s = store.status {
                 workspace = s.workspace
                 limit5h = s.warn_5h_limit
