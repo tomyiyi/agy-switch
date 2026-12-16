@@ -2109,11 +2109,18 @@ def list_accounts(state: dict):
                 is_calibrated = True
                 if age_sec >= 5 * 3600 or (metrics["turns_5h"] == 0 and int(cal.get("base_5h", 0)) > 0):
                     remain_5h_pct = 100
+                elif cal.get("base_w5") is not None:
+                    delta_w5 = max(0.0, w_5h - float(cal.get("base_w5", w_5h)))
+                    remain_5h_pct = max(0, min(100, int(round(float(cal.get("pct_5h", 100)) - delta_w5 / max(1.0, eff_limit_5h) * 100.0))))
                 else:
                     delta_5h = max(0, metrics["turns_5h"] - int(cal.get("base_5h", metrics["turns_5h"])))
                     remain_5h_pct = max(0, min(100, int(round(float(cal.get("pct_5h", 100)) - delta_5h * 0.5))))
-                delta_7d = max(0, metrics["turns_7d"] - int(cal.get("base_7d", metrics["turns_7d"])))
-                remain_7d_pct = max(0, min(100, int(round(float(cal.get("pct_7d", 100)) - delta_7d * 0.2))))
+                if cal.get("base_w7") is not None:
+                    delta_w7 = max(0.0, w_7d - float(cal.get("base_w7", w_7d)))
+                    remain_7d_pct = max(0, min(100, int(round(float(cal.get("pct_7d", 100)) - delta_w7 / max(1.0, float(limit_7d)) * 100.0))))
+                else:
+                    delta_7d = max(0, metrics["turns_7d"] - int(cal.get("base_7d", metrics["turns_7d"])))
+                    remain_7d_pct = max(0, min(100, int(round(float(cal.get("pct_7d", 100)) - delta_7d * 0.2))))
             else:
                 remain_5h_pct = max(0, 100 - int(round(w_5h / max(1.0, eff_limit_5h) * 100)))
                 remain_7d_pct = max(0, 100 - int(round(w_7d / max(1.0, float(limit_7d)) * 100)))
@@ -2176,6 +2183,26 @@ def list_accounts(state: dict):
                 remain_5h_pct = min(remain_5h_pct, 5)
                 if health == "ready":
                     health = "warning"
+                # 若本地真实撞顶且本次窗口有足够样本，自动平滑更新 calibrated_limits（4h 去重，纯本地零联网）
+                if w_5h >= 15.0:
+                    last_auto_cal = float((cal or {}).get("auto_exhausted_ts") or 0) if isinstance(cal, dict) else 0.0
+                    if now - last_auto_cal >= 4 * 3600:
+                        try:
+                            with state_lock(shared=False):
+                                fresh = load_state()
+                                apply_exhausted_calibration(
+                                    fresh,
+                                    acc_id=acc_id,
+                                    weighted_5h=w_5h,
+                                    turns_5h=metrics["turns_5h"],
+                                    turns_7d=metrics["turns_7d"],
+                                    reset_5h_min=metrics["reset_5h_min"],
+                                    now_ts=now,
+                                )
+                                fresh.setdefault("calibrations", {}).setdefault(acc_id, {})["auto_exhausted_ts"] = now
+                                save_state(fresh)
+                        except Exception:
+                            pass
 
         accounts.append({
             "id": acc_id,
@@ -6853,7 +6880,7 @@ def main():
             target_id = args.cli_mark_exhausted.strip()
             with state_lock():
                 state = load_state()
-                accounts, _, _ = list_accounts(state)
+                accounts, _, _, _ = list_accounts(state)
                 matched = next((a for a in accounts if a["id"] == target_id), None)
                 if not matched:
                     print(json.dumps({"ok": False, "error": f"未找到账号 {target_id}"}, ensure_ascii=False))
@@ -7344,11 +7371,15 @@ def main():
                 matched = [a for a in accounts if a["id"] == acc_id]
                 base_5h = matched[0]["turns_5h"] if matched else 0
                 base_7d = matched[0]["turns_7d"] if matched else 0
+                base_w5 = float(matched[0].get("weighted_turns_5h", base_5h)) if matched else 0.0
+                base_w7 = float(matched[0].get("weighted_turns_7d", base_7d)) if matched else 0.0
                 state.setdefault("calibrations", {})[acc_id] = {
                     "pct_5h": max(0, min(100, int(float(p5)))),
                     "pct_7d": max(0, min(100, int(float(p7)))),
                     "base_5h": base_5h,
                     "base_7d": base_7d,
+                    "base_w5": base_w5,
+                    "base_w7": base_w7,
                     "ts": time.time(),
                     "updated_at": datetime.now().strftime("%m-%d %H:%M"),
                 }
