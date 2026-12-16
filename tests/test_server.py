@@ -2174,7 +2174,11 @@ class TestAgySwitchEngine(unittest.TestCase):
             (d / "daemon.log").write_text("2026-12-16 error: RESOURCE_EXHAUSTED quota exceeded for model\n", encoding="utf-8")
             sig = server.scan_quota_exhausted_signal("1-acct01", window_minutes=30, base_dirs=[d])
             self.assertTrue(sig["exhausted"])
+            self.assertFalse(sig["tos_suspended"])
             self.assertIn("RESOURCE_EXHAUSTED", sig["snippet"])
+            (d / "tos.log").write_text("2026-12-16 error: TOS_VIOLATION account_suspended\n", encoding="utf-8")
+            sig2 = server.scan_quota_exhausted_signal("1-acct01", window_minutes=30, base_dirs=[d])
+            self.assertTrue(sig2["tos_suspended"])
 
         state = {"quota_limit_5h": 200}
         res = server.apply_exhausted_calibration(state, "1-acct01", weighted_5h=120.0, turns_5h=80, turns_7d=150, reset_5h_min=180, now_ts=1_000_000.0)

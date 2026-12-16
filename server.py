@@ -2177,8 +2177,12 @@ def list_accounts(state: dict):
                 model_info["model_tier_source"] = "cockpit"
 
         exhausted_sig = False
+        tos_risk_sig = ""
         if running_id == acc_id:
             qsig = scan_quota_exhausted_signal(acc_id, window_minutes=20)
+            if qsig.get("tos_suspended"):
+                tos_risk_sig = str(qsig.get("snippet") or "TOS_VIOLATION / 账号停用")
+                health = "warning"
             if qsig.get("exhausted"):
                 exhausted_sig = True
                 remain_5h_pct = min(remain_5h_pct, 5)
@@ -2211,11 +2215,12 @@ def list_accounts(state: dict):
             "email": real_email,
             "note": notes.get(acc_id, ""),
             "quota_exhausted_signal": exhausted_sig,
+            "tos_risk_signal": tos_risk_sig,
             "family_group": grp,
             "is_manager": meta["is_manager"],
             "solo_group": is_solo,
             "explicit_solo": meta["explicit_solo"],
-            "flagged": meta["flagged"],
+            "flagged": bool(meta["flagged"] or tos_risk_sig),
             "email_mismatch": email_mismatch,
             "mismatch_hint": mismatch_hint,
             "clean_note": meta["clean_note"],
@@ -5506,6 +5511,11 @@ QUOTA_EXHAUSTED_LOG_PATTERN = re.compile(
     re.I,
 )
 
+TOS_SUSPEND_LOG_PATTERN = re.compile(
+    r"(?:TOS_VIOLATION|account[\s_-]+suspended|account[\s_-]+disabled)",
+    re.I,
+)
+
 
 def scan_quota_exhausted_signal(
     instance_id: str,
@@ -5549,12 +5559,20 @@ def scan_quota_exhausted_signal(
         except OSError:
             continue
         m = QUOTA_EXHAUSTED_LOG_PATTERN.search(text)
-        if m:
-            start = max(0, m.start() - 30)
-            end = min(len(text), m.end() + 70)
+        tm = TOS_SUSPEND_LOG_PATTERN.search(text)
+        if m or tm:
+            hit = tm or m
+            start = max(0, hit.start() - 30)
+            end = min(len(text), hit.end() + 70)
             snippet = " ".join(text[start:end].splitlines()).strip()
-            return {"exhausted": True, "file": p.name, "snippet": snippet[:140], "mtime": int(mtime)}
-    return {"exhausted": False, "file": "", "snippet": "", "mtime": 0}
+            return {
+                "exhausted": bool(m),
+                "tos_suspended": bool(tm),
+                "file": p.name,
+                "snippet": snippet[:140],
+                "mtime": int(mtime),
+            }
+    return {"exhausted": False, "tos_suspended": False, "file": "", "snippet": "", "mtime": 0}
 
 
 def apply_exhausted_calibration(

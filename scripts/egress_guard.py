@@ -1070,6 +1070,103 @@ def watch_official(write: bool = True) -> Dict[str, Any]:
             "AGY Switch 官方条款/发版更新",
             "检测到变化：" + "、".join(changed) + "，请查看 official_watch.log",
         )
+    watch_upstream_releases(write=write)
+    return result
+
+
+WATCHED_GITHUB_REPOS = [
+    "farion1231/cc-switch",
+    "jlcodes99/cockpit-tools",
+    "lbjlaq/Antigravity-Manager",
+    "pingdotgg/t3code",
+    "Duoasa/QuotaView",
+    "Duoasa/Liquid-Glass-Design-Spec",
+]
+UPSTREAM_RELEASES_SNAPSHOT = Path.home() / ".agy-switch" / "upstream_releases_snapshot.json"
+
+
+def _fetch_github_latest(repo: str) -> Optional[dict]:
+    """优先拉取 GitHub latest release，无 release 时退化拉取 main 最新 commit。"""
+    for kind, url in (
+        ("release", f"https://api.github.com/repos/{repo}/releases/latest"),
+        ("commit", f"https://api.github.com/repos/{repo}/commits/main"),
+    ):
+        raw = _fetch_text(url, timeout=12.0)
+        if not raw:
+            continue
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            continue
+        if kind == "release" and isinstance(obj, dict) and obj.get("tag_name"):
+            return {
+                "kind": "release",
+                "version": str(obj.get("tag_name") or ""),
+                "published_at": str(obj.get("published_at") or "")[:10],
+                "title": str(obj.get("name") or obj.get("tag_name") or "")[:80],
+                "url": str(obj.get("html_url") or f"https://github.com/{repo}/releases"),
+            }
+        if kind == "commit" and isinstance(obj, dict) and obj.get("sha"):
+            msg = str(((obj.get("commit") or {}).get("message") or "")).splitlines()[0][:80]
+            dt = str((((obj.get("commit") or {}).get("committer") or {}).get("date") or ""))[:10]
+            return {
+                "kind": "commit",
+                "version": str(obj.get("sha"))[:7],
+                "published_at": dt,
+                "title": msg,
+                "url": str(obj.get("html_url") or f"https://github.com/{repo}"),
+            }
+    return None
+
+
+def watch_upstream_releases(write: bool = True) -> dict:
+    """定时巡检关注的竞品/标杆 GitHub 仓库新版本，发现更新立刻弹 macOS 系统通知。"""
+    UPSTREAM_RELEASES_SNAPSHOT.parent.mkdir(parents=True, exist_ok=True)
+    prev_repos: dict = {}
+    if UPSTREAM_RELEASES_SNAPSHOT.exists():
+        try:
+            prev_raw = json.loads(UPSTREAM_RELEASES_SNAPSHOT.read_text(encoding="utf-8"))
+            if isinstance(prev_raw, dict) and isinstance(prev_raw.get("repos"), dict):
+                prev_repos = prev_raw["repos"]
+        except Exception:
+            prev_repos = {}
+
+    now_repos: dict = {}
+    updated: List[str] = []
+    failed: List[str] = []
+
+    for repo in WATCHED_GITHUB_REPOS:
+        info = _fetch_github_latest(repo)
+        if not info:
+            failed.append(repo)
+            if repo in prev_repos:
+                now_repos[repo] = prev_repos[repo]
+            continue
+        now_repos[repo] = info
+        old = prev_repos.get(repo) or {}
+        if old.get("version") and old["version"] != info["version"]:
+            updated.append(f"{repo.split('/')[-1]} {old['version']}→{info['version']}")
+
+    result = {
+        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "updated": updated,
+        "failed": failed,
+        "repos": now_repos,
+        "baseline_created": not prev_repos,
+    }
+    if write:
+        UPSTREAM_RELEASES_SNAPSHOT.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print(f"\n竞品/上游 GitHub 版本雷达  {result['checked_at']}")
+    if result["baseline_created"]:
+        print("  已建立竞品版本基线（每日 09:20 自动比对并在有新版本时弹系统通知）")
+    for repo, item in now_repos.items():
+        short = repo.split("/")[-1]
+        print(f"  · {short:<26} {item['version']:<16} ({item['published_at']}) {item['title']}")
+    if updated:
+        summary = "、".join(updated)
+        print(f"\n  🔔 检测到竞品/上游新版本：{summary}")
+        _notify_macos("AGY Switch · 竞品/上游新版本提醒", f"有新更新：{summary}")
     return result
 
 
@@ -1083,7 +1180,8 @@ def main() -> int:
     g.add_argument("--heal", action="store_true", help="修规则 + 查泄漏（默认不换节点）")
     g.add_argument("--allow-switch", action="store_true", help="配合 --heal：允许在同族内更换节点（人工显式启用）")
     g.add_argument("--leak", action="store_true", help="只检查是否有 AI 流量走 DIRECT（国内出口）")
-    g.add_argument("--watch-official", action="store_true", help="巡检官方文档变化")
+    g.add_argument("--watch-official", action="store_true", help="巡检官方文档变化与竞品 GitHub 版本更新")
+    g.add_argument("--watch-upstream", action="store_true", help="仅巡检关注的竞品/上游 GitHub 仓库新版本")
     g.add_argument("--probe", action="store_true", help="实测整池住宅节点的 Google 可达性并选出最优")
     args = ap.parse_args()
 
@@ -1105,6 +1203,9 @@ def main() -> int:
     if args.heal:
         r = heal(allow_switch=bool(args.allow_switch))
         return 0 if r["after_ok"] else 1
+    if args.watch_upstream:
+        watch_upstream_releases()
+        return 0
     watch_official()
     return 0
 

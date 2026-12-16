@@ -143,16 +143,25 @@ final class SwitchStore: ObservableObject {
         pollTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             self.pollTickCount += 1
-            // 60s 周期只做轻量刷新：--cli-status（约 2.5s）+ Gemini 槽位。
-            self.refresh(showFeedback: false)
-            self.refreshGemini(showFeedback: false)
-            // 每 5 分钟在独立 netQueue 做一次纯本地 mihomo 出口健康预检，发现 DIRECT 泄漏或出口分裂第一时间弹系统通知
+            let mainVisible = NSApp.windows.contains { !($0 is HUDWindow) && $0.isVisible && !$0.isMiniaturized }
+
+            // 每 5 分钟在独立 netQueue 做一次纯本地 mihomo 出口健康预检（即使窗口隐藏也不漏防风控预警）
             if self.pollTickCount % 5 == 0 {
                 self.refreshEgressHealth(showFeedback: false)
             }
-            // 重活（analytics / 防风控体检 / 浏览器矩阵）单次 15–30s，
-            // 放进 60s 周期会把串行 cliQueue 堵满、彼此抢 IO，导致 status 排队超时。
-            // 改为 10 分钟一轮，且三者再错开 6s 起跑。
+
+            // 窗口隐藏/最小化时自动降频至 5 分钟一刷，且跳过重型分析/矩阵扫描（省电防 IO 拥堵）
+            if !mainVisible {
+                if self.pollTickCount % 5 == 0 {
+                    self.refresh(showFeedback: false)
+                }
+                return
+            }
+
+            // 前台可见：60s 周期做轻量刷新（--cli-status + Gemini 槽位）
+            self.refresh(showFeedback: false)
+            self.refreshGemini(showFeedback: false)
+            // 重活（analytics / 防风控体检 / 浏览器矩阵）改为 10 分钟一轮，错开 6s 起跑
             if self.pollTickCount % 10 == 0 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                     self?.refreshAnalytics(showFeedback: false)
