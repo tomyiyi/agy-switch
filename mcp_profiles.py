@@ -830,3 +830,344 @@ def restore_last_mcp_profile_backup(
         except OSError:
             pass
         os.close(lock_fd)
+
+
+# MARK: - 三层资产分类 + 非互斥多选叠加 + 三处 MCP 幽灵缓存治理
+
+_BASE_SERVER_HINTS: Dict[str, str] = {
+    "context7": "框架文档查询底座",
+    "memorygraph": "跨会话记忆底座",
+    "codebase-memory-mcp": "代码图谱检索底座",
+    "codegraph": "代码依赖图谱",
+    "qmd": "本地文档检索（可与代码图谱二选一）",
+}
+
+_OVERLAY_PACK_HINTS: Dict[str, str] = {
+    "chrome-devtools": "浏览器前端调试（建议下沉项目 .agents）",
+    "cua-driver": "桌面原生 GUI 操控（建议下沉自动化仓库）",
+    "desktop-commander": "终端与文件系统操控",
+}
+
+_CLI_SKILL_CANDIDATE_HINTS: Dict[str, str] = {
+    "gflow": "已有原生 CLI，建议降级为 CLI+Skill",
+    "notebooklm-mcp": "低频资料库，建议按需 Skill/CLI 触发",
+    "agy-gemini-bridge": "已有本地脚本，建议按需调用",
+    "jianying-official": "与 jianying-svip 重叠，建议合并降级为 CLI+Skill",
+    "jianying-svip": "与 jianying-official 重叠，建议合并降级为 CLI+Skill",
+}
+
+_GHOST_CACHE_REL_DIRS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("antigravity", (".gemini", "antigravity", "mcp")),
+    ("antigravity-ide", (".gemini", "antigravity-ide", "mcp")),
+    ("antigravity-cli", (".gemini", "antigravity-cli", "mcp")),
+)
+
+
+def classify_mcp_layers(
+    home_dir: Path,
+    instances_dir: Path,
+    target: str = "master",
+) -> Dict[str, Any]:
+    """将目标 mcp_config.json 拆分为：常驻底座 / 按需多选叠加包 / 可降级 CLI+Skill 候选。"""
+    target_path, err = resolve_target_mcp_path(home_dir, instances_dir, target)
+    if err or target_path is None:
+        return {"ok": False, "status": err or "blocked(invalid_target)", "base_servers": [], "overlay_packs": [], "cli_skill_candidates": []}
+
+    allowed_root = home_dir if target == "master" else instances_dir
+    safe, status, _ = _check_target_safety(target_path, allowed_root)
+    if not safe:
+        return {"ok": False, "status": status, "base_servers": [], "overlay_packs": [], "cli_skill_candidates": []}
+
+    try:
+        data = json.loads(target_path.read_bytes().decode("utf-8"))
+    except Exception:
+        return {"ok": False, "status": "blocked(invalid_json)", "base_servers": [], "overlay_packs": [], "cli_skill_candidates": []}
+
+    srvs = data.get("mcpServers") if isinstance(data, dict) else None
+    if not isinstance(srvs, dict):
+        return {"ok": False, "status": "blocked(invalid_schema)", "base_servers": [], "overlay_packs": [], "cli_skill_candidates": []}
+
+    base_servers: List[Dict[str, Any]] = []
+    overlay_packs: List[Dict[str, Any]] = []
+    cli_skill_candidates: List[Dict[str, Any]] = []
+    eager_count = 0
+
+    for name in sorted(srvs.keys()):
+        cfg = srvs[name]
+        if not isinstance(cfg, dict):
+            continue
+        enabled = not bool(cfg.get("disabled", False))
+        has_eager = bool(cfg.get("eager", False))
+        if has_eager:
+            eager_count += 1
+        item = {
+            "name": name,
+            "enabled": enabled,
+            "est_tokens": _estimate_server_tokens(name),
+            "has_eager": has_eager,
+        }
+        if name in _BASE_SERVER_HINTS:
+            item["hint"] = _BASE_SERVER_HINTS[name]
+            item["layer"] = "base"
+            base_servers.append(item)
+        elif name in _CLI_SKILL_CANDIDATE_HINTS:
+            item["hint"] = _CLI_SKILL_CANDIDATE_HINTS[name]
+            item["layer"] = "cli_skill_candidate"
+            cli_skill_candidates.append(item)
+        else:
+            item["hint"] = _OVERLAY_PACK_HINTS.get(name, "按需能力叠加包")
+            item["layer"] = "overlay"
+            overlay_packs.append(item)
+
+    affected_symlinks = _find_symlink_accounts_pointing_to(target_path, instances_dir) if target == "master" else []
+    return {
+        "ok": True,
+        "status": "ok",
+        "target": target,
+        "eager_count": eager_count,
+        "affected_symlink_accounts": affected_symlinks,
+        "base_servers": base_servers,
+        "overlay_packs": overlay_packs,
+        "cli_skill_candidates": cli_skill_candidates,
+        "generated_at": _now_iso(),
+    }
+
+
+def toggle_mcp_servers(
+    home_dir: Path,
+    instances_dir: Path,
+    *,
+    enable: Optional[List[str]] = None,
+    disable: Optional[List[str]] = None,
+    target: str = "master",
+    is_instance_active_fn: Optional[Callable[[str], Tuple[bool, str]]] = None,
+) -> Dict[str, Any]:
+    """非互斥多选叠加开关：仅切换指定 server 的 disabled 字段，复用统一锁 + 冲突感知回滚。"""
+    en_set = {str(s).strip() for s in (enable or []) if str(s).strip()}
+    dis_set = {str(s).strip() for s in (disable or []) if str(s).strip()}
+    if not en_set and not dis_set:
+        return {"ok": False, "status": "blocked(empty_toggle_request)", "writes_performed": 0}
+    if en_set & dis_set:
+        return {"ok": False, "status": "blocked(conflicting_toggle_names)", "writes_performed": 0}
+
+    target_path, err = resolve_target_mcp_path(home_dir, instances_dir, target)
+    if err or target_path is None:
+        return {"ok": False, "status": err or "blocked(invalid_target)", "writes_performed": 0}
+
+    if target != "master":
+        if is_instance_active_fn is None:
+            return {"ok": False, "status": "blocked(idle_state_unproven)", "writes_performed": 0}
+        active, reason = is_instance_active_fn(target)
+        if active:
+            return {"ok": False, "status": "blocked(instance_active)", "reason": reason, "writes_performed": 0}
+
+    allowed_root = home_dir if target == "master" else instances_dir
+    safe, status, st = _check_target_safety(target_path, allowed_root)
+    if not safe or st is None:
+        return {"ok": False, "status": status, "writes_performed": 0}
+
+    affected_symlinks = _find_symlink_accounts_pointing_to(target_path, instances_dir) if target == "master" else []
+    lock_path = _resolve_lock_path(home_dir, instances_dir, target)
+    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"ok": False, "status": "blocked(lock_busy)", "writes_performed": 0}
+
+        orig_bytes = target_path.read_bytes()
+        orig_mode = stat.S_IMODE(st.st_mode)
+        before_sha = _sha256_bytes(orig_bytes)
+        try:
+            data = json.loads(orig_bytes.decode("utf-8"))
+        except Exception:
+            return {"ok": False, "status": "blocked(invalid_json)", "writes_performed": 0}
+        srvs = data.get("mcpServers") if isinstance(data, dict) else None
+        if not isinstance(srvs, dict):
+            return {"ok": False, "status": "blocked(invalid_schema)", "writes_performed": 0}
+
+        new_data = copy.deepcopy(data)
+        changed_en: List[str] = []
+        changed_dis: List[str] = []
+        for name in sorted(en_set):
+            entry = new_data["mcpServers"].get(name)
+            if isinstance(entry, dict) and bool(entry.get("disabled", False)):
+                entry.pop("disabled", None)
+                changed_en.append(name)
+        for name in sorted(dis_set):
+            entry = new_data["mcpServers"].get(name)
+            if isinstance(entry, dict) and not bool(entry.get("disabled", False)):
+                entry["disabled"] = True
+                changed_dis.append(name)
+
+        if not changed_en and not changed_dis:
+            return {
+                "ok": True,
+                "status": "noop",
+                "writes_performed": 0,
+                "requires_restart": False,
+                "affected_symlink_accounts": affected_symlinks,
+                "generated_at": _now_iso(),
+            }
+
+        new_bytes = (json.dumps(new_data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        backup_path = target_path.parent / f"{BACKUP_PREFIX}{ts}.{os.getpid()}"
+
+        ok, write_status, write_meta = _atomic_write_with_verify(
+            target_path=target_path,
+            new_bytes=new_bytes,
+            orig_bytes=orig_bytes,
+            orig_mode=orig_mode,
+            backup_path=backup_path,
+        )
+        if not ok:
+            return {
+                "ok": False,
+                "status": write_status,
+                "writes_performed": 0,
+                "rollback": write_meta,
+                "generated_at": _now_iso(),
+            }
+
+        after_sha = _sha256_bytes(new_bytes)
+        _write_profile_meta(target_path, {
+            "backup_name": backup_path.name,
+            "before_sha256": before_sha,
+            "after_sha256": after_sha,
+            "profile_id": "custom_toggle",
+            "applied_at": _now_iso(),
+        })
+        return {
+            "ok": True,
+            "status": "applied",
+            "writes_performed": 1,
+            "requires_restart": True,
+            "enabled": changed_en,
+            "disabled": changed_dis,
+            "affected_symlink_accounts": affected_symlinks,
+            "after_sha256": after_sha,
+            "backup_path": str(backup_path),
+            "generated_at": _now_iso(),
+        }
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(lock_fd)
+
+
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    if path.is_file() and not path.is_symlink():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    if not path.is_dir() or path.is_symlink():
+        return 0
+    for root, _, files in os.walk(path):
+        for fn in files:
+            fp = Path(root) / fn
+            if not fp.is_symlink():
+                try:
+                    total += fp.stat().st_size
+                except OSError:
+                    pass
+    return total
+
+
+def _collect_all_enabled_mcp_names(home_dir: Path, instances_dir: Path) -> set:
+    active_names = set()
+    candidates = [home_dir / ".gemini" / "config" / "mcp_config.json"]
+    if instances_dir.is_dir():
+        for child in instances_dir.iterdir():
+            if child.is_dir():
+                candidates.append(child / ".gemini" / "config" / "mcp_config.json")
+    for cfg_path in candidates:
+        if not cfg_path.is_file():
+            continue
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        srvs = data.get("mcpServers") if isinstance(data, dict) else None
+        if isinstance(srvs, dict):
+            for k, v in srvs.items():
+                if isinstance(v, dict) and not bool(v.get("disabled", False)):
+                    active_names.add(str(k))
+                    # Antigravity 缓存目录有时会把 plugin 前缀拼接成 <plugin>_<server>
+                    active_names.add(str(k).replace("-", "_"))
+    return active_names
+
+
+def audit_mcp_ghost_caches(home_dir: Path, instances_dir: Path) -> Dict[str, Any]:
+    """扫描 antigravity / antigravity-ide / antigravity-cli 三处 MCP 缓存中的孤立幽灵条目。"""
+    active_names = _collect_all_enabled_mcp_names(home_dir, instances_dir)
+    entries: List[Dict[str, Any]] = []
+    total_bytes = 0
+
+    for scope_name, rel_parts in _GHOST_CACHE_REL_DIRS:
+        base_dir = home_dir.joinpath(*rel_parts)
+        if not base_dir.is_dir() or base_dir.is_symlink():
+            continue
+        for child in sorted(base_dir.iterdir()):
+            if child.is_symlink() or child.name.startswith("."):
+                continue
+            cname = child.name
+            # 插件内置的 MCP 缓存通常包含前缀（如 agy-fast_fast、context-mode_ctx、claude-quota-saver_*），仅匹配非插件残余或已禁用精确同名
+            is_active = (cname in active_names) or any(
+                cname.endswith("_" + an) or cname.endswith("-" + an) for an in active_names
+            )
+            if not is_active and "_" not in cname:
+                sz = _dir_size_bytes(child)
+                total_bytes += sz
+                entries.append({
+                    "scope": scope_name,
+                    "name": cname,
+                    "path": str(child),
+                    "bytes": sz,
+                })
+
+    return {
+        "ok": True,
+        "ghost_count": len(entries),
+        "total_bytes": total_bytes,
+        "entries": entries,
+    }
+
+
+def clean_mcp_ghost_caches(home_dir: Path, instances_dir: Path) -> Dict[str, Any]:
+    """安全清理三处 MCP 缓存目录中的孤立幽灵条目（严格限定在 ~/.gemini/antigravity*/mcp 下）。"""
+    import shutil
+    audit = audit_mcp_ghost_caches(home_dir, instances_dir)
+    cleaned: List[str] = []
+    freed = 0
+    allowed_roots = [home_dir.joinpath(*rel).resolve() for _, rel in _GHOST_CACHE_REL_DIRS if home_dir.joinpath(*rel).is_dir()]
+
+    for entry in audit.get("entries") or []:
+        p = Path(entry["path"])
+        if p.is_symlink() or not p.exists():
+            continue
+        try:
+            rp = p.resolve()
+            if not any(rp.parent == ar for ar in allowed_roots):
+                continue
+            sz = int(entry.get("bytes") or 0)
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+            cleaned.append(entry["name"])
+            freed += sz
+        except OSError:
+            continue
+
+    return {
+        "ok": True,
+        "cleaned_count": len(cleaned),
+        "freed_bytes": freed,
+        "cleaned_names": cleaned,
+        "generated_at": _now_iso(),
+    }

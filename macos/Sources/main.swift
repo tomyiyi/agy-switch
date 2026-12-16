@@ -210,9 +210,15 @@ struct MainRootView: View {
                                 .foregroundStyle(isActive ? Theme.accent : Theme.textSecondary)
                                 .frame(width: 20, alignment: .center)
                                 .overlay(alignment: .topTrailing) {
-                                    if item == .about && store.hasNewAppRelease {
+                                    if item == .settings && store.hasNewAppRelease {
                                         Circle()
                                             .fill(Theme.statusOk)
+                                            .frame(width: 6, height: 6)
+                                            .overlay(Circle().stroke(Theme.canvasBg, lineWidth: 1))
+                                            .offset(x: 2, y: -2)
+                                    } else if item == .governance && (store.governanceSnapshot?.burn.active_red_count ?? 0) > 0 {
+                                        Circle()
+                                            .fill(Theme.statusErr)
                                             .frame(width: 6, height: 6)
                                             .overlay(Circle().stroke(Theme.canvasBg, lineWidth: 1))
                                             .offset(x: 2, y: -2)
@@ -399,21 +405,23 @@ struct MainRootView: View {
                     DashboardView(store: store)
                 case .accounts:
                     AccountsHubView(store: store)
-                case .browserAccounts:
-                    BrowserAccountsView(store: store)
-                case .assets:
-                    AssetsHubView(store: store)
+                case .governance:
+                    GovernanceHubView(store: store)
                 case .search:
                     SearchView(store: store)
                 case .health:
                     HealthHubView(store: store)
                 case .settings:
                     SettingsHubView(store: store)
-                case .about:
-                    AgyAboutView(store: store)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: store.requestedNavTab) { _, targetTab in
+                if let t = targetTab {
+                    tab = t
+                    store.requestedNavTab = nil
+                }
+            }
 
             if !store.toast.isEmpty {
                 let toastDotColor: Color = {
@@ -857,6 +865,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let burnItem = NSMenuItem(title: burnLine, action: nil, keyEquivalent: "")
             burnItem.isEnabled = false
             menu.addItem(burnItem)
+
+            if g.effectiveRiskLevel == "red" || g.effectiveRiskLevel == "yellow" {
+                let triageHandoff = NSMenuItem(
+                    title: "🛟 [止血] 为当前 \(k)K 会话生成交接卡",
+                    action: #selector(menuTriageHandoff),
+                    keyEquivalent: ""
+                )
+                triageHandoff.target = self
+                menu.addItem(triageHandoff)
+
+                let openGov = NSMenuItem(
+                    title: "🔥 打开防爆与资产驾驶舱",
+                    action: #selector(menuOpenGovernance),
+                    keyEquivalent: ""
+                )
+                openGov.target = self
+                menu.addItem(openGov)
+            }
         }
 
         let geminiActiveAcc = store.geminiStatus?.accounts.first(where: { $0.running })
@@ -1052,6 +1078,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         store.saveHandoff(transcript: "", note: "")
     }
 
+    @objc private func menuTriageHandoff() {
+        store.saveHandoff(transcript: "", note: "上下文高烧止血交接")
+    }
+
+    @objc private func menuOpenGovernance() {
+        showMainWindow()
+        store.navigate(to: .governance)
+    }
+
     @objc private func menuProbeNetwork() {
         store.probeNetwork(showFeedback: true)
     }
@@ -1092,6 +1127,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showMainWindow() {
         store.refresh()
+        if store.governanceSnapshot == nil && !store.isLoadingGovernance {
+            store.fetchGovernanceSnapshot()
+        }
         ensureWindowOnVisibleScreen(window)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

@@ -196,6 +196,55 @@ class TestMcpProfiles(unittest.TestCase):
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
+    def test_layers_multi_toggle_and_ghost_cache_cleanup(self) -> None:
+        # 1. 三层分类
+        layers = mcp_profiles.classify_mcp_layers(self.home, self.instances, target="master")
+        self.assertTrue(layers["ok"])
+        base_names = [x["name"] for x in layers["base_servers"]]
+        overlay_names = [x["name"] for x in layers["overlay_packs"]]
+        cand_names = [x["name"] for x in layers["cli_skill_candidates"]]
+        self.assertIn("context7", base_names)
+        self.assertIn("chrome-devtools", overlay_names)
+        self.assertIn("jianying-official", cand_names)
+
+        # 2. 非互斥多选叠加：只关闭 jianying-official 与 notebooklm-mcp，其余全保留启用
+        t1 = mcp_profiles.toggle_mcp_servers(
+            self.home, self.instances, disable=["jianying-official", "notebooklm-mcp"], target="master"
+        )
+        self.assertTrue(t1["ok"])
+        self.assertEqual(t1["status"], "applied")
+        self.assertEqual(t1["disabled"], ["jianying-official", "notebooklm-mcp"])
+        after = json.loads(self.master_cfg.read_text(encoding="utf-8"))
+        self.assertTrue(after["mcpServers"]["jianying-official"]["disabled"])
+        self.assertNotIn("disabled", after["mcpServers"]["chrome-devtools"])
+
+        # 再单独开启 notebooklm-mcp（不影响 jianying-official 保持关闭）
+        t2 = mcp_profiles.toggle_mcp_servers(
+            self.home, self.instances, enable=["notebooklm-mcp"], target="master"
+        )
+        self.assertTrue(t2["ok"])
+        self.assertEqual(t2["enabled"], ["notebooklm-mcp"])
+        after2 = json.loads(self.master_cfg.read_text(encoding="utf-8"))
+        self.assertNotIn("disabled", after2["mcpServers"]["notebooklm-mcp"])
+        self.assertTrue(after2["mcpServers"]["jianying-official"]["disabled"])
+
+        # 3. 三处幽灵缓存扫描与清理（保留活跃 context7，清除已不存在的 old-ghost）
+        cache_dir = self.home / ".gemini" / "antigravity" / "mcp"
+        (cache_dir / "context7").mkdir(parents=True, exist_ok=True)
+        (cache_dir / "context7" / "tools.json").write_text("{}", encoding="utf-8")
+        (cache_dir / "old-ghost").mkdir(parents=True, exist_ok=True)
+        (cache_dir / "old-ghost" / "tools.json").write_text("{\"stale\":true}", encoding="utf-8")
+
+        aud = mcp_profiles.audit_mcp_ghost_caches(self.home, self.instances)
+        self.assertEqual(aud["ghost_count"], 1)
+        self.assertEqual(aud["entries"][0]["name"], "old-ghost")
+
+        cln = mcp_profiles.clean_mcp_ghost_caches(self.home, self.instances)
+        self.assertTrue(cln["ok"])
+        self.assertEqual(cln["cleaned_count"], 1)
+        self.assertFalse((cache_dir / "old-ghost").exists())
+        self.assertTrue((cache_dir / "context7").exists())
+
 
 class TestLongSessionBurnGuard(unittest.TestCase):
     def test_yellow_and_red_risk_levels(self) -> None:

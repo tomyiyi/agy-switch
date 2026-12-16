@@ -6668,6 +6668,10 @@ def main():
     parser.add_argument("--cli-mcp-profiles", action="store_true", help="只读预览目标配置下的场景化 MCP Profile 切换效果与预计省额")
     parser.add_argument("--cli-mcp-profile-apply", metavar="PROFILE_ID", help="按场景 Profile 原子切换目标 mcp_config.json 的 disabled 开关（绝不增删条目或动凭据）")
     parser.add_argument("--cli-mcp-profile-restore", action="store_true", help="一键原子回滚目标 mcp_config.json 到最近一次 Profile 切换前备份")
+    parser.add_argument("--cli-mcp-toggle", action="store_true", help="按非互斥多选叠加方式开关指定 MCP server（配合 --enable / --disable）")
+    parser.add_argument("--enable", action="append", default=[], help="配合 --cli-mcp-toggle 启用指定 MCP server（可多次传入）")
+    parser.add_argument("--disable", action="append", default=[], help="配合 --cli-mcp-toggle 禁用指定 MCP server（可多次传入）")
+    parser.add_argument("--cli-clean-ghost-caches", action="store_true", help="安全清理 antigravity*/mcp 三处孤立幽灵缓存")
     parser.add_argument("--profile-target", default="master", help="配合 --cli-mcp-profile* 指定目标（master 或隔离账号目录名，默认 master）")
     parser.add_argument("--dry-run", action="store_true", help="配合 --cli-mcp-profile-apply 仅预览不写盘")
     parser.add_argument("--expected-entry-sha256", default="", help="配合 --cli-phase2-m5-pilot-apply 强制绑定已批准的 context7 条目 SHA-256")
@@ -7137,6 +7141,24 @@ def main():
                 target=args.profile_target or "master",
                 is_instance_active_fn=strict_idle_probe,
             )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_mcp_toggle:
+            strict_idle_probe = phase2_planner.make_strict_instance_idle_probe(MULTI_DIR)
+            res = mcp_profiles.toggle_mcp_servers(
+                HOME,
+                MULTI_DIR,
+                enable=args.enable,
+                disable=args.disable,
+                target=args.profile_target or "master",
+                is_instance_active_fn=strict_idle_probe,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_clean_ghost_caches:
+            res = mcp_profiles.clean_mcp_ghost_caches(HOME, MULTI_DIR)
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return
 

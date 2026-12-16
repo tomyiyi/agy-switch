@@ -1384,18 +1384,44 @@ def build_governance_snapshot(
                 "image_mentions": im,
             })
 
+    import mcp_profiles as _mp
+
+    # 三栏耗额归因启发式权重（缓存击穿 vs 上下文/插图膨胀 vs 静态 20K 池）
+    active_red = int(burn.get("active_red_count") or 0)
+    active_yellow = int(burn.get("active_yellow_count") or 0)
+    w_cache = max(1, active_red * 12 + active_yellow * 5 + total_switches * 3)
+    w_bloat = max(1, total_img_mentions * 2 + (max_ctx // 25000))
+    w_static = max(1, max_pool_used // 1500)
+    w_total = w_cache + w_bloat + w_static
+    cache_pct = round(w_cache * 100.0 / w_total, 1)
+    bloat_pct = round(w_bloat * 100.0 / w_total, 1)
+    static_pct = round(max(0.0, 100.0 - cache_pct - bloat_pct), 1)
+
+    # 20K 定制池 4 段拆解（Skills / MCP / Rules / Plugins 启发式拆分）
+    skills_tok = max_skills_cnt * 45
+    mcp_tok = max(0, max_mcp_tools * 16)
+    plugins_dir = home_dir / ".gemini" / "config" / "plugins"
+    plugins_cnt = sum(1 for p in plugins_dir.iterdir() if p.is_dir() and not p.name.startswith(".")) if plugins_dir.is_dir() else 0
+    plugins_tok = plugins_cnt * 280
+    rules_tok = max(0, max_pool_used - skills_tok - mcp_tok - plugins_tok)
+
     return {
         "ok": True,
         "generated_at": _now_iso(),
         "audit_days": days,
         "burn": {
             "overall_light": str(burn.get("overall_light") or "green"),
-            "active_red_count": int(burn.get("active_red_count") or 0),
-            "active_yellow_count": int(burn.get("active_yellow_count") or 0),
+            "active_red_count": active_red,
+            "active_yellow_count": active_yellow,
             "peak_red_count": int(burn.get("historical_peak_red_count") or 0),
             "max_context_tokens": max_ctx,
             "total_model_switches": total_switches,
             "total_image_mentions": total_img_mentions,
+            "attribution": {
+                "cache_thrash_pct": cache_pct,
+                "context_image_bloat_pct": bloat_pct,
+                "static_pool_pct": static_pct,
+            },
             "top_sessions": top_sessions,
         },
         "pool": {
@@ -1407,6 +1433,13 @@ def build_governance_snapshot(
             "skills_count": max_skills_cnt,
             "mcp_servers_count": len(acc_audit.get("master_mcp_servers") or []),
             "mcp_tools_count": max_mcp_tools,
+            "plugins_count": plugins_cnt,
+            "breakdown": {
+                "mcp_tokens": mcp_tok,
+                "skills_tokens": skills_tok,
+                "plugins_tokens": plugins_tok,
+                "rules_tokens": rules_tok,
+            },
         },
         "mcp_drift": {
             "total_accounts": len(accounts_list),
@@ -1418,7 +1451,9 @@ def build_governance_snapshot(
             "accounts": accounts_list,
         },
         "cli_manifest": cli_manifest_state,
-        "mcp_profiles": __import__("mcp_profiles").preview_mcp_profiles(home_dir, instances_root, target="master"),
+        "mcp_profiles": _mp.preview_mcp_profiles(home_dir, instances_root, target="master"),
+        "mcp_layers": _mp.classify_mcp_layers(home_dir, instances_root, target="master"),
+        "ghost_caches": _mp.audit_mcp_ghost_caches(home_dir, instances_root),
     }
 
 

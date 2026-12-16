@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-// MARK: - v8.5 极简双色首页顶部模块（4 KPI 卡片 + 活动账户/防风控健康双栏）
+// MARK: - 防爆驾驶舱首页顶部模块（4 新版 KPI + 高危会话即时止血条 + 活动账户/防风控双栏）
 struct DashboardHeroBento: View {
     @ObservedObject var store: SwitchStore
     @Binding var selectedRecId: String?
@@ -42,6 +42,10 @@ struct DashboardHeroBento: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.sectionGap) {
             kpiRow
+            if let snap = store.governanceSnapshot,
+               (snap.burn.active_red_count > 0 || snap.burn.active_yellow_count > 0) {
+                burnAlertBanner(snap)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: Theme.gridGap) {
                     activeAccountsCard
@@ -53,94 +57,231 @@ struct DashboardHeroBento: View {
                 }
             }
         }
+        .onAppear {
+            if store.governanceSnapshot == nil && !store.isLoadingGovernance {
+                store.fetchGovernanceSnapshot()
+            }
+        }
     }
 
-    // MARK: - 顶行：4 张极简双色大数字 KPI 卡片
+    private func fmtTokensShort(_ n: Int) -> String {
+        if n >= 1000 {
+            return String(format: "%.1fK", Double(n) / 1000.0)
+        }
+        return "\(n)"
+    }
+
+    // MARK: - 顶行：4 张新版防爆与驾驶舱 KPI 卡片（严格对齐 DESIGN.md，无装饰色条）
     private var kpiRow: some View {
-        let totalTurns7d = store.analytics?.summary.turns ?? accounts.reduce(0) { $0 + $1.turns_7d }
-        let totalSessions = store.analytics?.summary.sessions ?? accounts.filter { $0.turns_7d > 0 }.count
-        let skillsCount = store.analytics?.active_context?.skillsCnt ?? 15
+        let gov = store.governanceSnapshot
         let okChecks = doctorChecks.filter { $0.status == "ok" }.count
         let errChecks = doctorChecks.filter { $0.status == "error" }.count
         let netClean = store.networkStatus?.clean_for_antigravity ?? false
 
-        let healthHeadline: String = {
-            if !doctorChecks.isEmpty {
-                return "\(okChecks)/\(doctorChecks.count)"
-            }
-            if store.networkStatus == nil {
-                return "待检测"
-            }
-            return netClean ? "正常" : "异常"
+        let burnValue: String = {
+            guard let b = gov?.burn else { return store.isLoadingGovernance ? "扫描中…" : "待体检" }
+            if b.active_red_count == 0 && b.active_yellow_count == 0 { return "全绿健康" }
+            return "\(b.active_red_count) 红 · \(b.active_yellow_count) 黄"
         }()
-
-        let healthAccent: Color = {
-            if errChecks > 0 || (store.networkStatus != nil && !netClean) {
-                return Theme.statusErr
-            }
-            if !doctorChecks.isEmpty && okChecks < doctorChecks.count {
-                return Theme.statusWarn
-            }
+        let burnColor: Color = {
+            guard let b = gov?.burn else { return Theme.textSecondary }
+            if b.active_red_count > 0 { return Theme.statusErr }
+            if b.active_yellow_count > 0 { return Theme.statusWarn }
             return Theme.statusOk
         }()
+        let burnSub: String = {
+            guard let b = gov?.burn else { return "点击进入防爆与资产页" }
+            return "峰值 \(fmtTokensShort(b.max_context_tokens)) · 切模 \(b.total_model_switches) 次"
+        }()
 
+        let activeValue: String = {
+            if let acc = activeAcc {
+                return "\(acc.turns_5h) / \(max(1, acc.limit_5h))"
+            }
+            return "\(relayReadyCount) 可接力"
+        }()
+        let activeSub: String = {
+            let gTag = geminiSlotsCount > 0 ? " · Gemini \(geminiSlotsCount) 槽" : ""
+            return "\(g4ReadyCount) G4 · \(relayReadyCount) 可接力\(gTag)"
+        }()
+
+        let poolValue: String = {
+            guard let p = gov?.pool else { return "— / 20K" }
+            return "\(fmtTokensShort(p.estimated_tokens)) / \(fmtTokensShort(p.budget_tokens))"
+        }()
+        let poolColor: Color = {
+            guard let p = gov?.pool else { return Theme.textSecondary }
+            if p.over_budget { return Theme.statusErr }
+            if p.usage_pct >= 80 { return Theme.statusWarn }
+            return Theme.statusOk
+        }()
+        let poolSub: String = {
+            guard let p = gov?.pool else { return "正在估算定制池水位…" }
+            return String(format: "%.1f%% · %d Skills · %d 工具", p.usage_pct, p.skills_count, p.mcp_tools_count)
+        }()
+
+        let healthHeadline: String = {
+            if !doctorChecks.isEmpty { return "\(okChecks)/\(doctorChecks.count)" }
+            if store.networkStatus == nil { return "待检测" }
+            return netClean ? "正常" : "异常"
+        }()
+        let healthColor: Color = {
+            if errChecks > 0 || (store.networkStatus != nil && !netClean) { return Theme.statusErr }
+            if !doctorChecks.isEmpty && okChecks < doctorChecks.count { return Theme.statusWarn }
+            return Theme.statusOk
+        }()
         let healthSub: String = {
+            let cliTag = (gov?.cli_manifest.approved_verified == true) ? " · CLI 已批准" : ""
             if let net = store.networkStatus {
                 let cc = net.country.isEmpty ? "未知" : net.country
-                return net.clean_for_antigravity ? "\(cc) · \(net.latency_ms)ms" : "代理或出口受限"
+                return net.clean_for_antigravity ? "\(cc) \(net.latency_ms)ms\(cliTag)" : "代理或出口受限"
             }
-            return "纯本地零云端轮询"
+            return "纯本地零云端轮询\(cliTag)"
         }()
 
         let columns = Array(repeating: GridItem(.flexible(), spacing: Theme.gridGap), count: 4)
 
         return LazyVGrid(columns: columns, spacing: Theme.gridGap) {
             kpiCard(
-                title: "账号池",
-                value: "\(accounts.count)",
-                subtitle: "\(g4ReadyCount) G4 · \(relayReadyCount) 可接力\(cooldownCount > 0 ? " · \(cooldownCount) 冷却" : "")",
-                accent: Theme.accent
-            )
+                icon: "flame.fill",
+                iconColor: burnColor,
+                title: "实时爆额红绿灯",
+                value: burnValue,
+                subtitle: burnSub
+            ) {
+                store.navigate(to: .governance)
+            }
             kpiCard(
-                title: "本机活跃轮次",
-                value: "\(totalTurns7d)",
-                subtitle: "\(totalSessions) 个本地会话",
-                accent: nil
-            )
+                icon: "bolt.circle.fill",
+                iconColor: Theme.accent,
+                title: activeAcc == nil ? "账号池接力态" : "当前 5h 轮次",
+                value: activeValue,
+                subtitle: activeSub
+            ) {
+                store.navigate(to: .accounts)
+            }
             kpiCard(
-                title: "Gemini 与技能",
-                value: "\(geminiSlotsCount) 槽",
-                subtitle: "\(skillsCount) 精选 Skills 已同步",
-                accent: nil
-            )
+                icon: "gauge.with.dots.needle.67percent",
+                iconColor: poolColor,
+                title: "20K 定制池水位",
+                value: poolValue,
+                subtitle: poolSub
+            ) {
+                store.navigate(to: .governance)
+            }
             kpiCard(
-                title: "防风控健康",
+                icon: "checkmark.shield.fill",
+                iconColor: healthColor,
+                title: "防风控与跨端",
                 value: healthHeadline,
-                subtitle: healthSub,
-                accent: healthAccent
-            )
+                subtitle: healthSub
+            ) {
+                store.navigate(to: .health)
+            }
         }
     }
 
-    private func kpiCard(title: String, value: String, subtitle: String, accent: Color?) -> some View {
-        BentoCard(topAccent: accent, compact: true) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title)
-                    .font(Theme.metaFont)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                Text(value)
-                    .font(Theme.kpiNumberFont)
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
-                    .agyNumericTransition()
-                    .agyStatusAnimation(value)
-                Text(subtitle)
-                    .font(Theme.metaFont)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .agyA11yDecorative()
+    private func kpiCard(
+        icon: String,
+        iconColor: Color,
+        title: String,
+        value: String,
+        subtitle: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            BentoCard(compact: true, fillHeight: true) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: icon)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(iconColor)
+                        Text(title)
+                            .font(Theme.metaFont)
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Text(value)
+                        .font(.system(size: 20, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .agyNumericTransition()
+                        .agyStatusAnimation(value)
+                    Text(subtitle)
+                        .font(Theme.monoMetaFont)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .truncationMode(.tail)
+                        .agyA11yDecorative()
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 首屏高危会话即时止血条
+    private func burnAlertBanner(_ snap: GovernanceSnapshotPayload) -> some View {
+        let isRed = snap.burn.active_red_count > 0
+        let top2 = Array(snap.burn.top_sessions.prefix(2))
+        return BentoCard(compact: true) {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: isRed ? "exclamationmark.triangle.fill" : "flame")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(isRed ? Theme.statusErr : Theme.statusWarn)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(isRed ? "检测到高烧超限会话（>150K 红线，缓存易击穿）" : "检测到高上下文预警会话（>120K 黄线）")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                        if let attr = snap.burn.attribution {
+                            Text(String(format: "缓存击穿约 %.0f%% · 插图/膨胀 %.0f%%", attr.cache_thrash_pct, attr.context_image_bloat_pct))
+                                .font(Theme.monoMetaFont)
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    if !top2.isEmpty {
+                        HStack(spacing: 10) {
+                            ForEach(top2) { s in
+                                Text("\(s.account_id) · \(fmtTokensShort(s.latest_context_tokens))\(s.model_switch_count > 0 ? " · 切模\(s.model_switch_count)" : "")")
+                                    .font(Theme.monoMetaFont)
+                                    .monospacedDigit()
+                                    .foregroundStyle(s.active_risk == "red" ? Theme.statusErr : Theme.statusWarn)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    store.saveHandoff(transcript: "", note: "首屏高烧会话一键止血交接")
+                } label: {
+                    Label("生成交接卡", systemImage: "doc.on.clipboard")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: isRed ? Theme.statusErr : Theme.statusWarn))
+                .disabled(store.isBusy)
+
+                Button {
+                    store.navigate(to: .governance)
+                } label: {
+                    Label("防爆详情", systemImage: "arrow.right.circle")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(SubtlePillButtonStyle())
             }
         }
     }
@@ -421,9 +562,13 @@ struct DashboardHeroBento: View {
                         statusText: cockpitCheck?.status == "error" ? "检测到异常轮询" : "全 -1 · 零常驻"
                     )
                     healthRow(
-                        title: "实例隔离与 3TB 冷备",
-                        dotColor: tb3Online ? Theme.statusOk : Theme.statusWarn,
-                        statusText: "\(accounts.count) 实例独立 · \(tb3Online ? "3TB 在线" : "3TB 未挂载")"
+                        title: "实例隔离与幽灵缓存",
+                        dotColor: (store.governanceSnapshot?.ghost_caches?.ghost_count ?? 0) > 0 ? Theme.statusWarn : (tb3Online ? Theme.statusOk : Theme.statusWarn),
+                        statusText: {
+                            let gc = store.governanceSnapshot?.ghost_caches?.ghost_count ?? 0
+                            let ghostTag = gc > 0 ? " · \(gc) 处幽灵缓存" : " · 缓存干净"
+                            return "\(accounts.count) 实例\(ghostTag)"
+                        }()
                     )
                 }
 
@@ -436,10 +581,9 @@ struct DashboardHeroBento: View {
                 let doctorCount = store.doctor?.checks.count ?? 18
                 HStack(spacing: 8) {
                     Button {
-                        let path = (NSHomeDirectory() as NSString).appendingPathComponent(".agy-switch")
-                        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                        store.navigate(to: .governance)
                     } label: {
-                        Label("打开配置目录", systemImage: "folder")
+                        Label("防爆与资产治理", systemImage: "flame")
                             .lineLimit(1)
                     }
                     .buttonStyle(SubtlePillButtonStyle())

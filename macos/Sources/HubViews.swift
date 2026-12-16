@@ -1,16 +1,14 @@
 import Cocoa
 import SwiftUI
 
-// MARK: - v8.5 极简 6 栏一级导航枚举
+// MARK: - 极简 6 栏一级导航枚举（驾驶舱 / 账号与通道 / 防爆与资产 / 会话检索 / 系统维护 / 设置）
 enum PrimaryNavTab: String, CaseIterable, Identifiable {
-    case dashboard = "仪表盘"
+    case dashboard = "驾驶舱"
     case accounts = "账号与通道"
-    case browserAccounts = "浏览器账号"
-    case assets = "资产与规则"
+    case governance = "防爆与资产"
     case search = "会话检索"
-    case health = "健康与维护"
-    case settings = "系统设置"
-    case about = "关于"
+    case health = "系统维护"
+    case settings = "设置"
 
     var id: String { rawValue }
 
@@ -18,12 +16,10 @@ enum PrimaryNavTab: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard: return "square.grid.2x2"
         case .accounts: return "person.2"
-        case .browserAccounts: return "globe"
-        case .assets: return "shippingbox"
+        case .governance: return "flame"
         case .search: return "magnifyingglass"
         case .health: return "wrench.and.screwdriver"
         case .settings: return "gearshape"
-        case .about: return "info.circle"
         }
     }
 }
@@ -85,7 +81,7 @@ private struct HubSegmentBar<Tab: Hashable & Identifiable>: View {
     }
 }
 
-// MARK: - ② 账号与通道（Antigravity 池 / Gemini 原生槽位 / 专题 Lane 监控）
+// MARK: - ② 账号与通道（Antigravity 池 / Gemini 原生槽位 / 浏览器防混登 / 专题 Lane 监控）
 struct AccountsHubView: View {
     @ObservedObject var store: SwitchStore
     @State private var subTab: SubTab = .antigravity
@@ -93,6 +89,7 @@ struct AccountsHubView: View {
     enum SubTab: String, Identifiable {
         case antigravity
         case gemini
+        case browser
         case lanes
         var id: String { rawValue }
     }
@@ -104,6 +101,7 @@ struct AccountsHubView: View {
                 items: [
                     (.antigravity, "Antigravity 池"),
                     (.gemini, "Gemini 原生槽位"),
+                    (.browser, "浏览器防混登"),
                     (.lanes, "专题 Lane 监控"),
                 ],
                 selection: $subTab
@@ -115,6 +113,8 @@ struct AccountsHubView: View {
                     AccountsView(store: store)
                 case .gemini:
                     GeminiAppView(store: store)
+                case .browser:
+                    BrowserAccountsView(store: store)
                 case .lanes:
                     LanesBoardCard()
                 }
@@ -195,7 +195,7 @@ struct LanesBoardCard: View {
                     let cols = Array(repeating: GridItem(.flexible(), spacing: Theme.gridGap), count: 2)
                     LazyVGrid(columns: cols, spacing: Theme.gridGap) {
                         ForEach(lanes) { lane in
-                            BentoCard(topAccent: lane.isBound ? Theme.statusOk : nil, compact: true) {
+                            BentoCard(compact: true) {
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack(alignment: .center) {
                                         Text(lane.name.isEmpty ? lane.slug : lane.name)
@@ -287,207 +287,24 @@ struct LanesBoardCard: View {
     }
 }
 
-// MARK: - ③ 资产与规则（交接与接力 / MCP 与 Skills）
-struct AssetsHubView: View {
-    @ObservedObject var store: SwitchStore
-    @State private var subTab: SubTab = .handoff
-
-    enum SubTab: String, Identifiable {
-        case handoff
-        case mcpSkills
-        var id: String { rawValue }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HubSegmentBar(
-                title: "资产与规则",
-                items: [
-                    (.handoff, "交接与接力"),
-                    (.mcpSkills, "MCP 与 Skills"),
-                ],
-                selection: $subTab
-            )
-
-            Group {
-                switch subTab {
-                case .handoff:
-                    HandoffView(store: store)
-                case .mcpSkills:
-                    LocalAssetsOverviewView(store: store)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .background(Theme.canvasBg)
-    }
-}
-
-// MARK: - 本地 MCP 与 Skills 只读总览卡片
-private struct LocalAssetsOverviewView: View {
-    @ObservedObject var store: SwitchStore
-    @State private var mcpServers: [String] = []
-    @State private var activeSkillsCount: Int = 0
-    @State private var curatedSkillsCount: Int = 0
-
-    private var geminiDir: URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".gemini")
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.sectionGap) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("本机 MCP 与精选 Skills")
-                            .font(Theme.heroTitleFont)
-                            .foregroundStyle(Theme.textPrimary)
-                        Text("纯本地只读扫描 ~/.gemini 配置目录 · 支持一键同步至全账号池")
-                            .font(Theme.metaFont)
-                            .foregroundStyle(Theme.textSecondary)
-                    }
-                    Spacer()
-                    Button("对齐反重力资产") {
-                        store.syncSharedAssets()
-                    }
-                    .buttonStyle(SubtlePillButtonStyle())
-                    .disabled(store.isBusy)
-
-                    Button("同步 Gemini 资产") {
-                        store.syncGeminiAssets()
-                    }
-                    .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: Theme.accent))
-                    .disabled(store.isBusy)
-                }
-
-                let cols = Array(repeating: GridItem(.flexible(), spacing: Theme.gridGap), count: 3)
-                LazyVGrid(columns: cols, spacing: Theme.gridGap) {
-                    BentoCard(topAccent: Theme.accent, compact: true) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("已配置 MCP 服务")
-                                .font(Theme.metaFont)
-                                .foregroundStyle(Theme.textSecondary)
-                            Text("\(mcpServers.count)")
-                                .font(Theme.kpiNumberFont)
-                                .foregroundStyle(Theme.textPrimary)
-                            Text("~/.gemini/settings.json")
-                                .font(Theme.monoMetaFont)
-                                .foregroundStyle(Theme.textSecondary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    BentoCard(compact: true) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("已启用 Skills")
-                                .font(Theme.metaFont)
-                                .foregroundStyle(Theme.textSecondary)
-                            Text("\(activeSkillsCount)")
-                                .font(Theme.kpiNumberFont)
-                                .foregroundStyle(Theme.textPrimary)
-                            Text("~/.gemini/skills")
-                                .font(Theme.monoMetaFont)
-                                .foregroundStyle(Theme.textSecondary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    BentoCard(compact: true) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("精选共享技能库")
-                                .font(Theme.metaFont)
-                                .foregroundStyle(Theme.textSecondary)
-                            Text("\(curatedSkillsCount)")
-                                .font(Theme.kpiNumberFont)
-                                .foregroundStyle(Theme.textPrimary)
-                            Text("~/.gemini/gemini_app_skills")
-                                .font(Theme.monoMetaFont)
-                                .foregroundStyle(Theme.textSecondary)
-                                .lineLimit(1)
-                        }
-                    }
-                }
-
-                BentoCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("本地 MCP 服务清单")
-                                .font(Theme.cardTitleFont)
-                                .foregroundStyle(Theme.textPrimary)
-                            Spacer()
-                            Button("打开 ~/.gemini") {
-                                NSWorkspace.shared.open(geminiDir)
-                            }
-                            .buttonStyle(SubtlePillButtonStyle())
-                        }
-
-                        if mcpServers.isEmpty {
-                            Text("暂未在 ~/.gemini/settings.json 检测到 mcpServers 配置。")
-                                .font(Theme.metaFont)
-                                .foregroundStyle(Theme.textSecondary)
-                        } else {
-                            VStack(spacing: 8) {
-                                ForEach(mcpServers, id: \.self) { name in
-                                    HStack {
-                                        Text(name)
-                                            .font(Theme.monoMetaFont)
-                                            .foregroundStyle(Theme.textPrimary)
-                                        Spacer()
-                                        StatusDot(color: Theme.statusOk, label: "已配置")
-                                    }
-                                    .padding(.vertical, 4)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(Theme.cardPadding)
-        }
-        .background(Theme.canvasBg)
-        .onAppear { scanLocalAssets() }
-    }
-
-    private func scanLocalAssets() {
-        let fm = FileManager.default
-        let settingsURL = geminiDir.appendingPathComponent("settings.json")
-        if let data = try? Data(contentsOf: settingsURL),
-           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let servers = root["mcpServers"] as? [String: Any] {
-            mcpServers = servers.keys.sorted()
-        } else {
-            mcpServers = []
-        }
-
-        let skillsDir = geminiDir.appendingPathComponent("skills")
-        let curatedDir = geminiDir.appendingPathComponent("gemini_app_skills")
-        activeSkillsCount = ((try? fm.contentsOfDirectory(atPath: skillsDir.path)) ?? [])
-            .filter { !$0.hasPrefix(".") }.count
-        curatedSkillsCount = ((try? fm.contentsOfDirectory(atPath: curatedDir.path)) ?? [])
-            .filter { !$0.hasPrefix(".") }.count
-    }
-}
-
-// MARK: - ⑤ 健康与维护（18 项体检 / 用量看板 / 爆额与资产治理）
-struct HealthHubView: View {
+// MARK: - ③ 防爆与资产（独立一级入口：爆额归因与三层治理 / 交接与接力）
+struct GovernanceHubView: View {
     @ObservedObject var store: SwitchStore
     @State private var subTab: SubTab = .governance
 
     enum SubTab: String, Identifiable {
         case governance
-        case doctor
-        case analytics
+        case handoff
         var id: String { rawValue }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HubSegmentBar(
-                title: "健康与维护",
+                title: "防爆与资产",
                 items: [
-                    (.governance, "爆额与资产治理"),
-                    (.doctor, "18 项防风控体检"),
-                    (.analytics, "本机用量看板"),
+                    (.governance, "爆额归因与三层治理"),
+                    (.handoff, "交接与接力"),
                 ],
                 selection: $subTab
             )
@@ -496,6 +313,40 @@ struct HealthHubView: View {
                 switch subTab {
                 case .governance:
                     GovernanceView(store: store)
+                case .handoff:
+                    HandoffView(store: store)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Theme.canvasBg)
+    }
+}
+
+// MARK: - ⑤ 系统维护（18 项防风控体检 / 本机用量看板）
+struct HealthHubView: View {
+    @ObservedObject var store: SwitchStore
+    @State private var subTab: SubTab = .doctor
+
+    enum SubTab: String, Identifiable {
+        case doctor
+        case analytics
+        var id: String { rawValue }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HubSegmentBar(
+                title: "系统维护",
+                items: [
+                    (.doctor, "18 项防风控体检"),
+                    (.analytics, "本机用量看板"),
+                ],
+                selection: $subTab
+            )
+
+            Group {
+                switch subTab {
                 case .doctor:
                     DoctorView(store: store)
                 case .analytics:
@@ -508,35 +359,37 @@ struct HealthHubView: View {
     }
 }
 
-// MARK: - ⑥ 系统设置（吸收原独立「关于」信息）
+// MARK: - ⑥ 设置（系统设置 / 关于与更新）
 struct SettingsHubView: View {
     @ObservedObject var store: SwitchStore
+    @State private var subTab: SubTab = .settings
 
-    private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? APP_VERSION
+    enum SubTab: String, Identifiable {
+        case settings
+        case about
+        var id: String { rawValue }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            SettingsView(store: store)
-            HStack(spacing: 10) {
-                Text("AGY Switch v\(appVersion)")
-                    .font(Theme.monoMetaFont)
-                    .foregroundStyle(Theme.textPrimary)
-                Text("· 纯本地零风控多号协调器 · 严禁云端 OAuth 轮询与反代")
-                    .font(Theme.metaFont)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                Spacer()
+            HubSegmentBar(
+                title: "设置",
+                items: [
+                    (.settings, "系统设置"),
+                    (.about, "关于与更新"),
+                ],
+                selection: $subTab
+            )
+
+            Group {
+                switch subTab {
+                case .settings:
+                    SettingsView(store: store)
+                case .about:
+                    AgyAboutView(store: store)
+                }
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 10)
-            .background(Theme.cardBg)
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(Theme.border)
-                    .frame(height: 1)
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Theme.canvasBg)
     }

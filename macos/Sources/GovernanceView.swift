@@ -12,6 +12,48 @@ struct GovernanceSnapshotPayload: Codable {
     let mcp_drift: GovernanceMcpDriftInfo
     let cli_manifest: GovernanceCliManifestInfo
     let mcp_profiles: GovernanceMcpProfilesInfo?
+    let mcp_layers: GovernanceMcpLayersInfo?
+    let ghost_caches: GovernanceGhostCachesInfo?
+}
+
+struct GovernanceBurnAttribution: Codable {
+    let cache_thrash_pct: Double
+    let context_image_bloat_pct: Double
+    let static_pool_pct: Double
+}
+
+struct GovernancePoolBreakdown: Codable {
+    let mcp_tokens: Int
+    let skills_tokens: Int
+    let plugins_tokens: Int
+    let rules_tokens: Int
+}
+
+struct GovernanceMcpLayerItem: Codable, Identifiable {
+    let name: String
+    let enabled: Bool
+    let est_tokens: Int
+    let has_eager: Bool
+    let hint: String
+    let layer: String
+    var id: String { name }
+}
+
+struct GovernanceMcpLayersInfo: Codable {
+    let ok: Bool
+    let status: String
+    let target: String?
+    let eager_count: Int?
+    let affected_symlink_accounts: [String]?
+    let base_servers: [GovernanceMcpLayerItem]?
+    let overlay_packs: [GovernanceMcpLayerItem]?
+    let cli_skill_candidates: [GovernanceMcpLayerItem]?
+}
+
+struct GovernanceGhostCachesInfo: Codable {
+    let ok: Bool
+    let ghost_count: Int
+    let total_bytes: Int
 }
 
 struct GovernanceMcpProfilesInfo: Codable {
@@ -47,6 +89,7 @@ struct GovernanceBurnInfo: Codable {
     let max_context_tokens: Int
     let total_model_switches: Int
     let total_image_mentions: Int
+    let attribution: GovernanceBurnAttribution?
     let top_sessions: [GovernanceSessionItem]
 }
 
@@ -72,6 +115,8 @@ struct GovernancePoolInfo: Codable {
     let skills_count: Int
     let mcp_servers_count: Int
     let mcp_tools_count: Int
+    let plugins_count: Int?
+    let breakdown: GovernancePoolBreakdown?
 }
 
 struct GovernanceMcpDriftInfo: Codable {
@@ -117,6 +162,7 @@ struct GovernanceCliManifestInfo: Codable {
 
 struct GovernanceView: View {
     @ObservedObject var store: SwitchStore
+    @State private var showLegacyPresets: Bool = false
 
     private func fmtTokens(_ n: Int) -> String {
         if n >= 1000 {
@@ -165,7 +211,10 @@ struct GovernanceView: View {
                     loadingCard
                 } else if let snap = store.governanceSnapshot {
                     kpiRow(snap)
-                    if let prof = snap.mcp_profiles, prof.ok, let items = prof.profiles, !items.isEmpty {
+                    attributionAndPoolRow(snap)
+                    if let layers = snap.mcp_layers, layers.ok {
+                        mcpLayeredControlCard(layers, legacyProfiles: snap.mcp_profiles)
+                    } else if let prof = snap.mcp_profiles, prof.ok, let items = prof.profiles, !items.isEmpty {
                         mcpProfilesCard(prof, items: items)
                     }
                     sessionsCard(snap)
@@ -188,10 +237,10 @@ struct GovernanceView: View {
     private var headerBar: some View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("爆额红绿灯与跨端资产治理")
+                Text("防爆闸门与跨端资产治理")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
-                Text("纯本地只读 · 120K/150K 爆额、20K 定制池、MCP 漂移与 CLI 清单")
+                Text("运行时防爆归因 · MCP 三层多选叠加 · 20K 池拆解、幽灵缓存清理与黑苹果同步")
                     .font(Theme.metaFont)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
@@ -548,6 +597,264 @@ struct GovernanceView: View {
                 .monospacedDigit()
                 .foregroundStyle(Theme.textPrimary)
                 .lineLimit(1)
+        }
+    }
+
+    // MARK: - 三栏耗额归因 + 20K 池 4 段拆解 & 幽灵缓存清理
+    private func attributionAndPoolRow(_ snap: GovernanceSnapshotPayload) -> some View {
+        HStack(alignment: .top, spacing: Theme.gridGap) {
+            BentoCard(compact: true, fillHeight: true) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label("耗额归因三栏估算", systemImage: "chart.bar.xaxis")
+                            .font(Theme.cardTitleFont)
+                            .foregroundStyle(Theme.textPrimary)
+                        Spacer()
+                        Button {
+                            store.saveHandoff(transcript: "", note: "防爆看板一键止血交接")
+                        } label: {
+                            Label("生成交接卡", systemImage: "doc.on.clipboard")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(SubtlePillButtonStyle())
+                    }
+
+                    if let attr = snap.burn.attribution {
+                        GeometryReader { geo in
+                            let w = max(1, geo.size.width)
+                            HStack(spacing: 2) {
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(Theme.statusErr)
+                                    .frame(width: max(4, w * CGFloat(attr.cache_thrash_pct / 100.0)))
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(Theme.statusWarn)
+                                    .frame(width: max(4, w * CGFloat(attr.context_image_bloat_pct / 100.0)))
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(Theme.accent)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .frame(height: 8)
+
+                        HStack(spacing: 12) {
+                            legendDot(Theme.statusErr, String(format: "缓存击穿 %.0f%%", attr.cache_thrash_pct))
+                            legendDot(Theme.statusWarn, String(format: "插图/膨胀 %.0f%%", attr.context_image_bloat_pct))
+                            legendDot(Theme.accent, String(format: "静态池 %.0f%%", attr.static_pool_pct))
+                        }
+                    }
+
+                    Text("优先止血：>80K 禁止原地切模型或直接贴图，超限先导出交接卡开新会话。")
+                        .font(Theme.metaFont)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+            }
+            .frame(maxWidth: .infinity)
+
+            BentoCard(compact: true, fillHeight: true) {
+                VStack(alignment: .leading, spacing: 10) {
+                    let gc = snap.ghost_caches?.ghost_count ?? 0
+                    HStack {
+                        Label("20K 定制池拆解与幽灵缓存", systemImage: "square.stack.3d.up")
+                            .font(Theme.cardTitleFont)
+                            .foregroundStyle(Theme.textPrimary)
+                        Spacer()
+                        Button {
+                            store.cleanMcpGhostCaches()
+                        } label: {
+                            Label(gc > 0 ? "清理 \(gc) 处幽灵缓存" : "缓存已干净", systemImage: "sparkles")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(SubtlePillButtonStyle())
+                        .disabled(gc == 0 || store.isCleaningGhostCaches)
+                    }
+
+                    if let bd = snap.pool.breakdown {
+                        HStack(spacing: 10) {
+                            poolChip("MCP", fmtTokens(bd.mcp_tokens), Theme.accent)
+                            poolChip("Skills", fmtTokens(bd.skills_tokens), Theme.statusOk)
+                            poolChip("Plugins", fmtTokens(bd.plugins_tokens), Theme.statusWarn)
+                            poolChip("Rules", fmtTokens(bd.rules_tokens), Theme.textSecondary)
+                        }
+                    }
+
+                    Text("扫描 antigravity / ide / cli 三处 MCP 缓存目录，清除已停用孤立残余。")
+                        .font(Theme.metaFont)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func legendDot(_ color: Color, _ text: String) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(text)
+                .font(Theme.monoMetaFont)
+                .monospacedDigit()
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+        }
+    }
+
+    private func poolChip(_ label: String, _ val: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Circle().fill(color).frame(width: 6, height: 6)
+                Text(label)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+            }
+            Text(val)
+                .font(Theme.monoMetaFont)
+                .monospacedDigit()
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.subtleBg))
+    }
+
+    // MARK: - MCP 三层与跨界多选叠加控制卡（替代 5 选 1 互斥大卡片）
+    private func mcpLayeredControlCard(
+        _ layers: GovernanceMcpLayersInfo,
+        legacyProfiles: GovernanceMcpProfilesInfo?
+    ) -> some View {
+        let syms = layers.affected_symlink_accounts ?? []
+        let symNote = syms.isEmpty ? "主配置 · 重启生效" : "主配置 · 联动 \(syms.joined(separator: ",")) 软链 · 重启生效"
+        let baseItems = layers.base_servers ?? []
+        let overlayItems = layers.overlay_packs ?? []
+        let candItems = layers.cli_skill_candidates ?? []
+
+        return BentoCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 8) {
+                    Label("MCP 三层与跨界多选叠加（\(symNote)）", systemImage: "slider.horizontal.3")
+                        .font(Theme.cardTitleFont)
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
+
+                    Spacer(minLength: 8)
+
+                    if let lp = legacyProfiles {
+                        Text("已启 \(lp.enabled_count ?? 0)/\(lp.total_servers ?? 0) · 约 \(fmtTokens(lp.current_est_tokens ?? 0))/轮")
+                            .font(Theme.monoMetaFont)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    if legacyProfiles?.has_backup == true {
+                        Button {
+                            store.restoreLastMcpProfile()
+                        } label: {
+                            Label("恢复快照", systemImage: "arrow.uturn.backward")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(SubtlePillButtonStyle())
+                        .disabled(store.isApplyingMcpProfile)
+                    }
+                }
+
+                if !baseItems.isEmpty {
+                    mcpLayerRow(title: "① 常驻轻底座", subtitle: "高频跨界保留", items: baseItems, accent: Theme.statusOk)
+                }
+                if !overlayItems.isEmpty {
+                    mcpLayerRow(title: "② 按需多选叠加", subtitle: "跨界可同时勾选，不再互斥", items: overlayItems, accent: Theme.accent)
+                }
+                if !candItems.isEmpty {
+                    mcpLayerRow(title: "③ 建议降级 CLI/Skill", subtitle: "低频/重叠项点击即停用", items: candItems, accent: Theme.statusWarn)
+                }
+
+                if let lp = legacyProfiles, let presets = lp.profiles, !presets.isEmpty {
+                    DisclosureGroup(isExpanded: $showLegacyPresets) {
+                        HStack(spacing: 8) {
+                            ForEach(presets) { p in
+                                Button {
+                                    store.applyMcpProfile(p.id)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if p.is_active {
+                                            Circle().fill(Theme.statusOk).frame(width: 6, height: 6)
+                                        }
+                                        Text("\(p.name) (\(p.enabled_count)启)")
+                                            .font(Theme.monoMetaFont)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .buttonStyle(SubtlePillButtonStyle())
+                                .disabled(store.isApplyingMcpProfile)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.top, 6)
+                    } label: {
+                        Text("高级：5 套一键场景预设（兼容模式）")
+                            .font(Theme.metaFont)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private func mcpLayerRow(title: String, subtitle: String, items: [GovernanceMcpLayerItem], accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Text("· \(subtitle)")
+                    .font(Theme.metaFont)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 8)], alignment: .leading, spacing: 8) {
+                ForEach(items) { item in
+                    Button {
+                        store.toggleMcpServer(item.name, enable: !item.enabled)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(item.enabled ? accent : Theme.textSecondary.opacity(0.35))
+                                .frame(width: 7, height: 7)
+                            Text(item.name)
+                                .font(Theme.monoMetaFont)
+                                .foregroundStyle(item.enabled ? Theme.textPrimary : Theme.textSecondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
+                            Text(item.enabled ? "已启" : "已关")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(item.enabled ? accent : Theme.textSecondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(item.enabled ? accent.opacity(0.08) : Theme.subtleBg)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(item.enabled ? accent.opacity(0.45) : Theme.border.opacity(0.6), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isApplyingMcpProfile)
+                    .help(item.hint)
+                }
+            }
         }
     }
 

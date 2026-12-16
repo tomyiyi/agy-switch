@@ -68,6 +68,8 @@ final class SwitchStore: ObservableObject {
     @Published var governanceError: String? = nil
     @Published var isExportingCliManifest: Bool = false
     @Published var isApplyingMcpProfile: Bool = false
+    @Published var isCleaningGhostCaches: Bool = false
+    @Published var requestedNavTab: PrimaryNavTab? = nil
 
     var currentAppVersion: String {
         status?.version ?? "8.9.9"
@@ -1822,6 +1824,75 @@ final class SwitchStore: ObservableObject {
                     self.showToast("当前配置已与最近快照一致", kind: .info)
                 } else {
                     self.showToast("回滚未执行：\(status)", kind: .warning)
+                }
+            }
+            self.fetchGovernanceSnapshot()
+        }
+    }
+
+    func navigate(to tab: PrimaryNavTab) {
+        DispatchQueue.main.async {
+            self.requestedNavTab = tab
+        }
+    }
+
+    func toggleMcpServer(_ serverName: String, enable: Bool, target: String = "master") {
+        guard !isApplyingMcpProfile else { return }
+        isApplyingMcpProfile = true
+        let flag = enable ? "--enable" : "--disable"
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(
+                ["--cli-mcp-toggle", flag, serverName, "--profile-target", target],
+                timeoutSec: 20.0
+            )
+            DispatchQueue.main.async {
+                self.isApplyingMcpProfile = false
+            }
+            guard res.exitCode == 0, let data = res.data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async {
+                    self.showToast("切换 MCP「\(serverName)」失败（exit=\(res.exitCode)）", kind: .error)
+                }
+                return
+            }
+            let ok = (obj["ok"] as? Bool) ?? false
+            let status = (obj["status"] as? String) ?? ""
+            DispatchQueue.main.async {
+                if ok && status == "applied" {
+                    self.showToast("已\(enable ? "启用" : "停用")「\(serverName)」，请重启客户端生效", kind: .success)
+                } else if ok && status == "noop" {
+                    self.showToast("「\(serverName)」状态未变化", kind: .info)
+                } else {
+                    self.showToast("操作被拦截：\(status)", kind: .warning)
+                }
+            }
+            self.fetchGovernanceSnapshot()
+        }
+    }
+
+    func cleanMcpGhostCaches() {
+        guard !isCleaningGhostCaches else { return }
+        isCleaningGhostCaches = true
+        netQueue.async { [weak self] in
+            guard let self = self else { return }
+            let res = self.runCLISync(["--cli-clean-ghost-caches"], timeoutSec: 20.0)
+            DispatchQueue.main.async {
+                self.isCleaningGhostCaches = false
+            }
+            guard res.exitCode == 0, let data = res.data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async {
+                    self.showToast("清理 MCP 幽灵缓存失败（exit=\(res.exitCode)）", kind: .error)
+                }
+                return
+            }
+            let cnt = (obj["cleaned_count"] as? Int) ?? 0
+            DispatchQueue.main.async {
+                if cnt > 0 {
+                    self.showToast("已清理 \(cnt) 处孤立 MCP 幽灵缓存", kind: .success)
+                } else {
+                    self.showToast("未发现孤立 MCP 幽灵缓存", kind: .info)
                 }
             }
             self.fetchGovernanceSnapshot()
