@@ -55,7 +55,7 @@ final class SwitchStore: ObservableObject {
     @Published var blockedSwitchAlert: BlockedSwitchAlert?
     @Published var lastDecodeError: String = ""
     @Published var inspectedAccountId: String? = nil
-    @Published var lowQuotaThreshold: Int = UserDefaults.standard.object(forKey: "agy_low_threshold") == nil ? 15 : UserDefaults.standard.integer(forKey: "agy_low_threshold")
+    @Published var lowQuotaThreshold: Int = UserDefaults.standard.object(forKey: "agy_low_threshold") == nil ? 20 : UserDefaults.standard.integer(forKey: "agy_low_threshold")
     @Published var autoCheckAppUpdate: Bool = UserDefaults.standard.object(forKey: "agy_auto_check_update") == nil ? true : UserDefaults.standard.bool(forKey: "agy_auto_check_update")
     @Published var latestReleaseVersion: String? = nil
     @Published var latestReleaseURL: String? = nil
@@ -308,15 +308,11 @@ final class SwitchStore: ObservableObject {
     private func checkLowQuotaNotification(_ decoded: StatusPayload) {
         guard let active = decoded.accounts.first(where: { $0.running }) else { return }
         let threshold = lowQuotaThreshold
-        let cqPct = active.cockpit_quota?.g4_neon_pct ?? active.cockpit_quota?.g4_carbon_pct
-        let pct: Int
-        if let realPct = cqPct {
-            pct = realPct
-        } else if active.calibrated {
-            pct = min(active.remain_5h_pct, active.remain_7d_pct)
-        } else {
-            return
-        }
+        let cqFresh = (active.cockpit_quota?.updated_age_min ?? 999999) <= 240
+        let cqPct = cqFresh ? (active.cockpit_quota?.g4_neon_pct ?? active.cockpit_quota?.g4_carbon_pct) : nil
+        let p5 = active.remain_5h_pct
+        let p7 = active.remain_7d_pct
+        let pct = cqPct ?? min(p5, p7)
         guard pct <= threshold else { return }
         let now = Date()
         if lastAlertedAccount == active.id && now.timeIntervalSince(lastAlertTime) < 1800 {
@@ -326,12 +322,15 @@ final class SwitchStore: ObservableObject {
         lastAlertTime = now
         let nextId = decoded.recommended_ids?.first ?? ""
         let nextLabel = decoded.accounts.first(where: { $0.id == nextId })?.label ?? nextId
+        let reasonPart = (p5 <= threshold && p7 <= threshold)
+            ? "5小时(\(p5)%)与周限额(\(p7)%)"
+            : (p5 <= threshold ? "5小时限额仅剩 \(p5)%" : (p7 <= threshold ? "周限额仅剩 \(p7)%" : "G4 余量仅剩 \(pct)%"))
         let msg = nextLabel.isEmpty
-            ? "当前账号 \(active.label) 的 G4 余量仅剩 \(pct)%（≤\(threshold)%），建议尽快切号接力！"
-            : "当前账号 \(active.label) 的 G4 余量仅剩 \(pct)%（≤\(threshold)%），推荐一键切到 \(nextLabel) 接力！"
+            ? "当前账号 \(active.label) \(reasonPart)（≤\(threshold)%），建议立即切换账号！"
+            : "当前账号 \(active.label) \(reasonPart)（≤\(threshold)%），推荐一键切到 \(nextLabel) 接力！"
         sendSafeNotification(
             message: msg,
-            title: "AGY Switch · 低余量预警"
+            title: "AGY Switch · 额度 ≤\(threshold)% 切号提醒"
         )
     }
 
@@ -977,7 +976,7 @@ final class SwitchStore: ObservableObject {
                     self.isBusy = false
                     self.showToast("切换未执行：\(err)", kind: .warning)
                     self.sendSafeNotification(message: err, title: "AGY Switch · 启动已拦截")
-                    if code == "NETWORK_BLOCKED" || code == "ACTIVE_TURN_BLOCKED" || code == "SWITCH_VELOCITY_BLOCKED" || code == "VPS_SHARED_IP_CAP_BLOCKED" || code == "EGRESS_LEAK_BLOCKED" || code == "EGRESS_SPLIT_BLOCKED" || code == "COUNTRY_MISMATCH_BLOCKED" {
+                    if code == "NETWORK_BLOCKED" || code == "ACTIVE_TURN_BLOCKED" || code == "SWITCH_VELOCITY_BLOCKED" || code == "VPS_SHARED_IP_CAP_BLOCKED" || code == "EGRESS_LEAK_BLOCKED" || code == "EGRESS_SPLIT_BLOCKED" || code == "COUNTRY_MISMATCH_BLOCKED" || code == "ASSIGNED_EXTERNAL_BLOCKED" {
                         if code == "NETWORK_BLOCKED" {
                             self.probeNetwork(showFeedback: false)
                         }
@@ -992,6 +991,9 @@ final class SwitchStore: ObservableObject {
                         } else if code == "VPS_SHARED_IP_CAP_BLOCKED" {
                             alertTitle = "独享 VPS 单出口账号数提醒"
                             cancelTitle = "取消（仅轮换已用号）"
+                        } else if code == "ASSIGNED_EXTERNAL_BLOCKED" {
+                            alertTitle = "该账号已专用于外部设备/Bot，已拦截启动"
+                            cancelTitle = "取消（防双机撞车）"
                         } else if code == "EGRESS_LEAK_BLOCKED" || code == "EGRESS_SPLIT_BLOCKED" {
                             alertTitle = "检测到出口泄漏或分裂，已拦截切号"
                             cancelTitle = "取消（先一键自愈）"
@@ -1311,6 +1313,12 @@ final class SwitchStore: ObservableObject {
             self?.refreshBrowserGuard(showFeedback: false)
             self?.refreshBrowserMatrix(showFeedback: false)
         }
+    }
+
+    func setAccountAssignment(_ accId: String, label: String) {
+        let clean = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let msg = clean.isEmpty ? "已恢复 \(accId) 参与本机自动接力" : "已将 \(accId) 设为「\(clean)」（移出本机接力池）"
+        runMutation(["--cli-set-assignment", accId, clean], successToast: msg)
     }
 
     func markExhaustedAndRelay(_ accId: String, autoSwitch: Bool = true) {

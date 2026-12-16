@@ -185,6 +185,8 @@ def load_state() -> dict:
         "model_tiers": {},
         "account_ego_profiles": {},
         "account_watch_locks": {},
+        "account_assignments": {},
+        "calibrated_limits": {},
         "tabbit_account": "",
         "last_gemini_active_slot": "",
         "workspace_groups": {},
@@ -231,6 +233,16 @@ def load_state() -> dict:
                     base["account_watch_locks"] = {
                         k: v for k, v in loaded["account_watch_locks"].items()
                         if isinstance(k, str) and isinstance(v, dict)
+                    }
+                if isinstance(loaded.get("account_assignments"), dict):
+                    base["account_assignments"] = {
+                        k: str(v).strip() for k, v in loaded["account_assignments"].items()
+                        if isinstance(k, str) and v is not None and str(v).strip()
+                    }
+                if isinstance(loaded.get("calibrated_limits"), dict):
+                    base["calibrated_limits"] = {
+                        k: float(v) for k, v in loaded["calibrated_limits"].items()
+                        if isinstance(k, str) and isinstance(v, (int, float)) and float(v) > 0
                     }
                 if isinstance(loaded.get("tabbit_account"), str):
                     base["tabbit_account"] = loaded["tabbit_account"].strip().lower()
@@ -1781,6 +1793,7 @@ def pick_best_candidates(accounts: list, running_id: str, preferred_group: str =
         and not a["running"]
         and not a["flagged"]
         and not a.get("watch_locked", False)
+        and not a.get("excluded_from_relay", False)
         and not a.get("email_mismatch", False)
         and not a.get("duplicate_of")
         and not (active_email and (a.get("email") or "").strip().lower() == active_email)
@@ -2050,6 +2063,7 @@ def list_accounts(state: dict):
 
     cockpit_map = _load_cockpit_quota_cache(known_emails=[c[4] for c in candidates if c[4]])
     manual_tiers = state.get("model_tiers") or {}
+    account_assignments = state.get("account_assignments") or {}
     active_watch_locks = browser_guard.get_active_watch_locks(state) if browser_guard else {}
 
     for acc_id, label, app_path, metrics, real_email in candidates:
@@ -2226,6 +2240,8 @@ def list_accounts(state: dict):
             ),
             "cooldown_remaining_min": remaining_min,
             "watch_locked": bool(acc_id in active_watch_locks),
+            "assigned_to": str(account_assignments.get(acc_id) or "").strip(),
+            "excluded_from_relay": bool(str(account_assignments.get(acc_id) or "").strip()),
             "duplicate_of": "",
         })
 
@@ -6455,6 +6471,7 @@ def main():
     parser.add_argument("--cli-egress-health", action="store_true", help="输出纯本地 VPS+ISP 出口健康、并发水位与 DIRECT 泄漏检查 JSON")
     parser.add_argument("--cli-egress-heal", action="store_true", help="执行规则守护与 DIRECT 泄漏自愈（严禁自动换节点）")
     parser.add_argument("--cli-mark-exhausted", metavar="ACC_ID", help="标记账号已撞限额（置 0% 冷却并用当前加权消耗自适应校准 5h 上限）")
+    parser.add_argument("--cli-set-assignment", nargs=2, metavar=("ACC_ID", "LABEL"), help="为账号标记专属用途/外部设备占用（空串表示取消并恢复自动接力）")
     parser.add_argument("--cli-open-ego-profile", metavar="ACC_ID", help="打开账号已绑定的专属 Ego Profile 窗口")
     parser.add_argument("--cli-set-watch-lock", nargs=2, metavar=("ACC_ID", "HOURS"), help="设置或解除账号高敏观察锁（小时数，0=解除）")
     parser.add_argument("--reason", default="", help="配合 --cli-set-watch-lock 填写观察锁原因")
@@ -6853,6 +6870,19 @@ def main():
             print(json.dumps(res, ensure_ascii=False))
             return
 
+        if args.cli_set_assignment:
+            acc_id, label = args.cli_set_assignment[0].strip(), args.cli_set_assignment[1].strip()
+            with state_lock():
+                state = load_state()
+                assigns = state.setdefault("account_assignments", {})
+                if label:
+                    assigns[acc_id] = label
+                else:
+                    assigns.pop(acc_id, None)
+                save_state(state)
+            print(json.dumps({"ok": True, "acc_id": acc_id, "assigned_to": label, "excluded_from_relay": bool(label)}, ensure_ascii=False))
+            return
+
         if args.cli_egress_heal:
             script_path = Path(__file__).resolve().parent / "scripts" / "egress_guard.py"
             if not script_path.is_file():
@@ -7160,6 +7190,15 @@ def main():
 
             # 启动前出口预检与节点健康门禁：严禁自动换节点（防跨 IP 跳变），支持 --force 强制旁路
             if not args.force and not is_login:
+                assigned_owner = str((snap.get("account_assignments") or {}).get(target["id"]) or "").strip()
+                if assigned_owner:
+                    print(json.dumps({
+                        "error": f"账号 {target['id']} 已标记为「{assigned_owner}」专用，为防跨机/Bot 并发撞车风控已拦截启动；如确需在本机接管请点「仍要强制启动」",
+                        "code": "ASSIGNED_EXTERNAL_BLOCKED",
+                        "target_id": target["id"],
+                        "assigned_to": assigned_owner,
+                    }, ensure_ascii=False))
+                    return
                 egress_guard = check_egress_preflight_guard()
                 if egress_guard.get("blocked"):
                     print(json.dumps({

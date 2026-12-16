@@ -321,6 +321,9 @@ def exclusion_reason(acc: dict, running_id: str, active_email: str = "") -> str:
         return "带风控标记"
     if acc.get("watch_locked"):
         return "48h 观察锁"
+    if acc.get("excluded_from_relay") or (acc.get("assigned_to") or "").strip():
+        owner = str(acc.get("assigned_to") or "外部设备").strip()
+        return f"已专用于 {owner}"
     if acc.get("email_mismatch"):
         return "需重登（串号）"
     if acc.get("duplicate_of"):

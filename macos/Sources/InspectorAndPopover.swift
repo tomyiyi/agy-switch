@@ -305,6 +305,45 @@ struct AccountInspectorView: View {
                 if acc.logged_in {
                     Divider()
 
+                    // 专属用途 / 外部设备托管（移出本机接力池，防双机/Bot 撞车风控）
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("本机接力池归属")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            if acc.isAssignedExternal {
+                                Text("🔒 \(acc.assignedLabel)")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(DS.brandOrange)
+                            } else {
+                                Text("参与本机自动接力")
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(DS.brandGreen)
+                            }
+                        }
+                        HStack(spacing: 6) {
+                            ForEach([("", "参与接力"), ("黑苹果专用", "黑苹果"), ("Orca Bot 专用", "Orca Bot"), ("副机专用", "副机")], id: \.0) { val, title in
+                                let isSel = acc.assignedLabel == val
+                                Button(title) {
+                                    store.setAccountAssignment(acc.id, label: val)
+                                }
+                                .font(.system(size: 10.5, weight: isSel ? .semibold : .medium))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule()
+                                        .fill(isSel ? (val.isEmpty ? DS.brandGreen.opacity(0.18) : DS.brandOrange.opacity(0.18)) : Color.primary.opacity(0.06))
+                                )
+                                .foregroundColor(isSel ? (val.isEmpty ? DS.brandGreen : DS.brandOrange) : .secondary)
+                                .buttonStyle(.plain)
+                                .disabled(store.isBusy)
+                            }
+                        }
+                    }
+
+                    Divider()
+
                     // 5h / 7d 余量校准滑块
                     VStack(alignment: .leading, spacing: 8) {
                         Text("余量校准（触发低余量通知）")

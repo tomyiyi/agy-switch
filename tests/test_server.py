@@ -2185,6 +2185,18 @@ class TestAgySwitchEngine(unittest.TestCase):
         self.assertEqual(state["calibrated_limits"]["1-acct01"], 168.0)
         self.assertGreater(state["cooldowns"]["1-acct01"], 1_000_000.0)
 
+    def test_assigned_external_accounts_excluded_from_relay_candidates(self):
+        import relay_strategy
+        accs = [
+            {"id": "cur", "label": "cur", "logged_in": True, "health": "ready", "app_exists": True, "running": True, "flagged": False, "family_group": "A", "solo_group": False, "turns_5h": 5, "turns_7d": 10, "remain_5h_pct": 80, "remain_7d_pct": 80, "latest_mtime": 0, "email": "cur@x.com"},
+            {"id": "8-tomyi0701", "label": "8-tomyi0701", "logged_in": True, "health": "ready", "app_exists": True, "running": False, "flagged": False, "family_group": "B", "solo_group": True, "turns_5h": 0, "turns_7d": 0, "remain_5h_pct": 100, "remain_7d_pct": 100, "latest_mtime": 0, "email": "0701@x.com", "assigned_to": "黑苹果专用", "excluded_from_relay": True},
+            {"id": "9-busmusbrw", "label": "9-busmusbrw", "logged_in": True, "health": "ready", "app_exists": True, "running": False, "flagged": False, "family_group": "C", "solo_group": True, "turns_5h": 0, "turns_7d": 0, "remain_5h_pct": 100, "remain_7d_pct": 100, "latest_mtime": 0, "email": "09@x.com", "assigned_to": "", "excluded_from_relay": False},
+        ]
+        picked = server.pick_best_candidates(accs, "cur")
+        self.assertEqual([a["id"] for a in picked], ["9-busmusbrw"])
+        reason = relay_strategy.exclusion_reason(accs[1], "cur")
+        self.assertIn("黑苹果专用", reason)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -57,6 +57,8 @@ struct AccountInfo: Decodable, Identifiable {
     let weighted_turns_5h: Double?
     let pool_turns_5h: [String: Int]?
     let quota_exhausted_signal: Bool?
+    let assigned_to: String?
+    let excluded_from_relay: Bool?
     let limit_5h: Int
     let reset_5h_min: Int
     let window_5h_start: String?
@@ -98,8 +100,10 @@ struct AccountInfo: Decodable, Identifiable {
     var displayEmail: String { (email ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var duplicateTarget: String { (duplicate_of ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var isDuplicate: Bool { !duplicateTarget.isEmpty }
+    var assignedLabel: String { (assigned_to ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    var isAssignedExternal: Bool { (excluded_from_relay ?? false) || !assignedLabel.isEmpty }
     var isAnomalous: Bool { !logged_in || isFlagged || isEmailMismatch || isDuplicate }
-    var isRelayReady: Bool { logged_in && !running && health != "cooldown" && !isAnomalous }
+    var isRelayReady: Bool { logged_in && !running && health != "cooldown" && !isAnomalous && !isAssignedExternal }
     var hasGemini4: Bool { has_gemini4 ?? false }
     var modelTierCode: String { model_tier ?? "unknown" }
     var displayModelBadge: String { model_badge ?? "未探测" }
