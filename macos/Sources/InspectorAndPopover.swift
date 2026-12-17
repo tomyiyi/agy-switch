@@ -85,11 +85,12 @@ struct AccountInspectorView: View {
 
                 // 主操作行
                 HStack(spacing: 8) {
-                    Button(acc.running ? "当前使用中" : (!acc.logged_in ? "启动并登录" : "立即切换")) {
+                    Button(acc.running ? "当前使用中" : (acc.isAssignedExternal ? "本机已禁用" : (!acc.logged_in ? "启动并登录" : "立即切换"))) {
                         store.switchTo(acc.id)
                     }
-                    .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: acc.running ? .secondary : DS.brandBlue))
-                    .disabled(acc.running || !acc.app_exists || store.isBusy)
+                    .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: (acc.running || acc.isAssignedExternal) ? .secondary : DS.brandBlue))
+                    .disabled(acc.running || acc.isAssignedExternal || !acc.app_exists || store.isBusy)
+                    .help(acc.isAssignedExternal ? "该账号已设为「\(acc.assignedLabel)」，下方可恢复参与本机接力" : "")
 
                     if acc.logged_in {
                         Button(acc.health == "cooldown" ? "解除冷却" : "冷却 5h") {
@@ -323,7 +324,7 @@ struct AccountInspectorView: View {
                             }
                         }
                         HStack(spacing: 6) {
-                            ForEach([("", "参与接力"), ("黑苹果专用", "黑苹果"), ("Orca Bot 专用", "Orca Bot"), ("副机专用", "副机")], id: \.0) { val, title in
+                            ForEach([("", "参与接力"), ("本机禁用", "本机禁用"), ("黑苹果专用", "黑苹果"), ("Orca Bot 专用", "Orca Bot")], id: \.0) { val, title in
                                 let isSel = acc.assignedLabel == val
                                 Button(title) {
                                     store.setAccountAssignment(acc.id, label: val)

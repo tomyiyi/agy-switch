@@ -643,12 +643,13 @@ struct CockpitStyleAccountCard: View {
 
                 Spacer()
 
-                Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : (acc.isEmailMismatch ? "去重登" : (acc.health == "cooldown" ? "冷却中" : "切换")))) {
+                Button(acc.running ? "使用中" : (acc.isAssignedExternal ? "已禁用" : (!acc.logged_in ? "去登录" : (acc.isEmailMismatch ? "去重登" : (acc.health == "cooldown" ? "冷却中" : "切换"))))) {
                     onSwitch()
                 }
-                .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: acc.isEmailMismatch ? DS.brandOrange : (isTopRecommended ? DS.brandGreen : (isReady ? DS.brandBlue : .gray))))
+                .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: acc.isAssignedExternal ? .gray : (acc.isEmailMismatch ? DS.brandOrange : (isTopRecommended ? DS.brandGreen : (isReady ? DS.brandBlue : .gray)))))
                 .fixedSize(horizontal: true, vertical: false)
-                .disabled(acc.running || !acc.app_exists || isBusy)
+                .disabled(acc.running || acc.isAssignedExternal || !acc.app_exists || isBusy)
+                .help(acc.isAssignedExternal ? "已设为「\(acc.assignedLabel)」，本机仅展示、禁止切换（右键可恢复）" : "")
             }
         }
         .padding(13)
@@ -689,7 +690,7 @@ struct CockpitStyleAccountCard: View {
         .onHover { isHovered = $0 }
         .animation(.easeOut(duration: 0.15), value: isHovered)
         .contextMenu {
-            if !acc.running && acc.app_exists {
+            if !acc.running && !acc.isAssignedExternal && acc.app_exists {
                 Button("切换到 \(acc.label)", action: onSwitch)
             }
             if let edit = onEditNote {
@@ -818,9 +819,10 @@ struct CompactMiniAccountCard: View {
                     }
                 }
                 Spacer()
-                Button(acc.running ? "使用中" : (!acc.logged_in ? "去登录" : (acc.isEmailMismatch ? "去重登" : "切换"))) { onSwitch() }
-                    .buttonStyle(PrimaryPillButtonStyle(compact: true))
-                    .disabled(acc.running || !acc.app_exists || isBusy)
+                Button(acc.running ? "使用中" : (acc.isAssignedExternal ? "已禁用" : (!acc.logged_in ? "去登录" : (acc.isEmailMismatch ? "去重登" : "切换")))) { onSwitch() }
+                    .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: acc.isAssignedExternal ? .gray : DS.brandBlue))
+                    .disabled(acc.running || acc.isAssignedExternal || !acc.app_exists || isBusy)
+                    .help(acc.isAssignedExternal ? "已设为「\(acc.assignedLabel)」，本机仅展示、禁止切换" : "")
             }
         }
         .padding(10)
@@ -979,10 +981,11 @@ struct AccountListRow: View {
                         .disabled(isBusy)
                         .help("标记当前号 5h 冷却，并一键切到排名第 1 的满血轻载号")
                     } else {
-                        Button(acc.isDuplicate ? "重复槽位" : (acc.running ? "使用中" : (!acc.logged_in ? "去登录" : "切换"))) { onSwitch() }
-                            .buttonStyle(PrimaryPillButtonStyle(compact: true))
+                        Button(acc.isDuplicate ? "重复槽位" : (acc.running ? "使用中" : (acc.isAssignedExternal ? "已禁用" : (!acc.logged_in ? "去登录" : "切换")))) { onSwitch() }
+                            .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: acc.isAssignedExternal ? .gray : DS.brandBlue))
                             .fixedSize(horizontal: true, vertical: false)
-                            .disabled(acc.isDuplicate || acc.running || !acc.app_exists || isBusy)
+                            .disabled(acc.isDuplicate || acc.running || acc.isAssignedExternal || !acc.app_exists || isBusy)
+                            .help(acc.isAssignedExternal ? "已设为「\(acc.assignedLabel)」，本机仅展示、禁止切换（右键可恢复）" : "")
                     }
         }
         .padding(.horizontal, 14)
@@ -998,6 +1001,23 @@ struct AccountListRow: View {
                 Button(acc.health == "cooldown" ? "解除冷却" : "标记冷却 5h", action: onToggleCooldown)
             }
             if let gStore = guardStore, acc.logged_in {
+                Menu(acc.isAssignedExternal ? "本机禁切：\(acc.assignedLabel)" : "本机禁切 / 外设专用") {
+                    if acc.isAssignedExternal {
+                        Button("恢复本机切换（参与自动接力）") {
+                            gStore.setAccountAssignment(acc.id, label: "")
+                        }
+                        Divider()
+                    }
+                    Button("禁用本机切换（仅展示）") {
+                        gStore.setAccountAssignment(acc.id, label: "本机禁用")
+                    }
+                    Button("设为「黑苹果专用」（本机禁切）") {
+                        gStore.setAccountAssignment(acc.id, label: "黑苹果专用")
+                    }
+                    Button("设为「Orca Bot 专用」（本机禁切）") {
+                        gStore.setAccountAssignment(acc.id, label: "Orca Bot 专用")
+                    }
+                }
                 if isLocked {
                     Button("移出观察区（解除观察锁）") {
                         gStore.setWatchLock(acc.id, hours: 0)
