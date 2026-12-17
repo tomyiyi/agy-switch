@@ -955,8 +955,10 @@ final class SwitchStore: ObservableObject {
             }
             return
         }
-        if !force {
-            let currentId = status?.running_id ?? ""
+        let currentRunningId = status?.running_id ?? ""
+        let isSameAccountRestart = !targetId.isEmpty && targetId == currentRunningId
+        if !force && !isSameAccountRestart {
+            let currentId = currentRunningId
             let lockedPair: (String, WatchLockInfo)? = {
                 if !targetId.isEmpty, let lock = watchLocks[targetId], lock.isActiveNow {
                     return (targetId, lock)
@@ -996,7 +998,11 @@ final class SwitchStore: ObservableObject {
         }
         DispatchQueue.main.async {
             self.isBusy = true
-            self.showToast(targetId.isEmpty ? "正在保存交接单并跨家庭组挑选最优满血号..." : "正在优雅退旧号并切换到 \(targetId)...")
+            if isSameAccountRestart {
+                self.showToast("正在平滑重启 \(targetId)（使新 MCP/配置生效）...")
+            } else {
+                self.showToast(targetId.isEmpty ? "正在保存交接单并跨家庭组挑选最优满血号..." : "正在优雅退旧号并切换到 \(targetId)...")
+            }
         }
         cliQueue.async { [weak self] in
             guard let self = self else { return }
@@ -1072,9 +1078,14 @@ final class SwitchStore: ObservableObject {
                 return
             }
             let switchedLabel = (obj["switched_to"] as? String) ?? targetId
+            let restarted = (obj["restarted"] as? Bool) ?? isSameAccountRestart
             DispatchQueue.main.async {
                 self.isBusy = false
-                self.showToast("已切至 \(switchedLabel) · 新窗口直接 Cmd+V 继续", kind: .success)
+                if restarted {
+                    self.showToast("已重启 \(switchedLabel) · 新 MCP/配置已生效", kind: .success)
+                } else {
+                    self.showToast("已切至 \(switchedLabel) · 新窗口直接 Cmd+V 继续", kind: .success)
+                }
                 self.refresh()
             }
         }

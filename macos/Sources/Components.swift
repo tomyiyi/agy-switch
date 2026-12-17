@@ -643,13 +643,13 @@ struct CockpitStyleAccountCard: View {
 
                 Spacer()
 
-                Button(acc.running ? "使用中" : (acc.isAssignedExternal ? "已禁用" : (!acc.logged_in ? "去登录" : (acc.isEmailMismatch ? "去重登" : (acc.health == "cooldown" ? "冷却中" : "切换"))))) {
+                Button(acc.isAssignedExternal ? "已禁用" : (acc.running ? "↻ 重启" : (!acc.logged_in ? "去登录" : (acc.isEmailMismatch ? "去重登" : (acc.health == "cooldown" ? "冷却中" : "切换"))))) {
                     onSwitch()
                 }
-                .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: acc.isAssignedExternal ? .gray : (acc.isEmailMismatch ? DS.brandOrange : (isTopRecommended ? DS.brandGreen : (isReady ? DS.brandBlue : .gray)))))
+                .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: acc.isAssignedExternal ? .gray : (acc.running ? DS.brandBlue : (acc.isEmailMismatch ? DS.brandOrange : (isTopRecommended ? DS.brandGreen : (isReady ? DS.brandBlue : .gray))))))
                 .fixedSize(horizontal: true, vertical: false)
-                .disabled(acc.running || acc.isAssignedExternal || !acc.app_exists || isBusy)
-                .help(acc.isAssignedExternal ? "已设为「\(acc.assignedLabel)」，本机仅展示、禁止切换（右键可恢复）" : "")
+                .disabled(acc.isAssignedExternal || !acc.app_exists || isBusy)
+                .help(acc.isAssignedExternal ? "已设为「\(acc.assignedLabel)」，本机仅展示、禁止切换（右键可恢复）" : (acc.running ? "平滑重启当前账号（使新 MCP/配置立即生效，不计入切号频率）" : ""))
             }
         }
         .padding(13)
@@ -690,7 +690,9 @@ struct CockpitStyleAccountCard: View {
         .onHover { isHovered = $0 }
         .animation(.easeOut(duration: 0.15), value: isHovered)
         .contextMenu {
-            if !acc.running && !acc.isAssignedExternal && acc.app_exists {
+            if acc.running && !acc.isAssignedExternal && acc.app_exists {
+                Button("平滑重启 \(acc.label)", action: onSwitch)
+            } else if !acc.running && !acc.isAssignedExternal && acc.app_exists {
                 Button("切换到 \(acc.label)", action: onSwitch)
             }
             if let edit = onEditNote {
@@ -819,10 +821,10 @@ struct CompactMiniAccountCard: View {
                     }
                 }
                 Spacer()
-                Button(acc.running ? "使用中" : (acc.isAssignedExternal ? "已禁用" : (!acc.logged_in ? "去登录" : (acc.isEmailMismatch ? "去重登" : "切换")))) { onSwitch() }
+                Button(acc.isAssignedExternal ? "已禁用" : (acc.running ? "↻ 重启" : (!acc.logged_in ? "去登录" : (acc.isEmailMismatch ? "去重登" : "切换")))) { onSwitch() }
                     .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: acc.isAssignedExternal ? .gray : DS.brandBlue))
-                    .disabled(acc.running || acc.isAssignedExternal || !acc.app_exists || isBusy)
-                    .help(acc.isAssignedExternal ? "已设为「\(acc.assignedLabel)」，本机仅展示、禁止切换" : "")
+                    .disabled(acc.isAssignedExternal || !acc.app_exists || isBusy)
+                    .help(acc.isAssignedExternal ? "已设为「\(acc.assignedLabel)」，本机仅展示、禁止切换" : (acc.running ? "平滑重启当前账号（使新 MCP/配置立即生效）" : ""))
             }
         }
         .padding(10)
@@ -972,20 +974,36 @@ struct AccountListRow: View {
                         .help("打开专属 Ego 浏览器（\(ego.display_name)）")
                     }
                     if acc.running, let onNext = onExhaustAndSwitchNext {
-                        Button(action: onNext) {
-                            Text("打满换号")
-                                .font(.system(size: 11, weight: .medium))
+                        HStack(spacing: 6) {
+                            if !acc.isAssignedExternal && acc.app_exists {
+                                Button(action: onSwitch) {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "arrow.clockwise")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text("重启")
+                                            .font(.system(size: 11, weight: .medium))
+                                    }
+                                }
+                                .buttonStyle(SubtlePillButtonStyle())
+                                .fixedSize(horizontal: true, vertical: false)
+                                .disabled(isBusy)
+                                .help("平滑重启当前账号（使新 MCP/配置立即生效，不计入切号频率）")
+                            }
+                            Button(action: onNext) {
+                                Text("打满换号")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .buttonStyle(SubtlePillButtonStyle())
+                            .fixedSize(horizontal: true, vertical: false)
+                            .disabled(isBusy)
+                            .help("标记当前号 5h 冷却，并一键切到排名第 1 的满血轻载号")
                         }
-                        .buttonStyle(SubtlePillButtonStyle())
-                        .fixedSize(horizontal: true, vertical: false)
-                        .disabled(isBusy)
-                        .help("标记当前号 5h 冷却，并一键切到排名第 1 的满血轻载号")
                     } else {
-                        Button(acc.isDuplicate ? "重复槽位" : (acc.running ? "使用中" : (acc.isAssignedExternal ? "已禁用" : (!acc.logged_in ? "去登录" : "切换")))) { onSwitch() }
+                        Button(acc.isDuplicate ? "重复槽位" : (acc.isAssignedExternal ? "已禁用" : (acc.running ? "↻ 重启" : (!acc.logged_in ? "去登录" : "切换")))) { onSwitch() }
                             .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: acc.isAssignedExternal ? .gray : DS.brandBlue))
                             .fixedSize(horizontal: true, vertical: false)
-                            .disabled(acc.isDuplicate || acc.running || acc.isAssignedExternal || !acc.app_exists || isBusy)
-                            .help(acc.isAssignedExternal ? "已设为「\(acc.assignedLabel)」，本机仅展示、禁止切换（右键可恢复）" : "")
+                            .disabled(acc.isDuplicate || acc.isAssignedExternal || !acc.app_exists || isBusy)
+                            .help(acc.isAssignedExternal ? "已设为「\(acc.assignedLabel)」，本机仅展示、禁止切换（右键可恢复）" : (acc.running ? "平滑重启当前账号（使新 MCP/配置立即生效，不计入切号频率）" : ""))
                     }
         }
         .padding(.horizontal, 14)
@@ -996,6 +1014,9 @@ struct AccountListRow: View {
                 .stroke(acc.running ? DS.brandBlue.opacity(0.55) : DS.border, lineWidth: acc.running ? 1.4 : 1)
         )
         .contextMenu {
+            if acc.running && !acc.isAssignedExternal && acc.app_exists {
+                Button("平滑重启 \(acc.label)", action: onSwitch)
+            }
             Button("编辑家庭组与备注...", action: onEditNote)
             if acc.logged_in {
                 Button(acc.health == "cooldown" ? "解除冷却" : "标记冷却 5h", action: onToggleCooldown)

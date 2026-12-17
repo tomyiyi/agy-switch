@@ -6779,7 +6779,7 @@ def main():
     parser.add_argument("--cli-create-ego-profile", metavar="ACC_ID", help="为指定账号一键新建全新干净 1-to-1 Ego Profile 并自动绑定")
     parser.add_argument("--cli-egress-health", action="store_true", help="输出纯本地 VPS+ISP 出口健康、并发水位与 DIRECT 泄漏检查 JSON")
     parser.add_argument("--cli-egress-heal", action="store_true", help="执行规则守护与 DIRECT 泄漏自愈（严禁自动换节点）")
-    parser.add_argument("--cli-mark-exhausted", metavar="ACC_ID", help="标记账号已撞限额（置 0% 冷却并用当前加权消耗自适应校准 5h 上限）")
+    parser.add_argument("--cli-mark-exhausted", metavar="ACC_ID", help="标记账号已撞限额（置 0%% 冷却并用当前加权消耗自适应校准 5h 上限）")
     parser.add_argument("--cli-set-assignment", nargs=2, metavar=("ACC_ID", "LABEL"), help="为账号标记专属用途/外部设备占用（空串表示取消并恢复自动接力）")
     parser.add_argument("--cli-open-ego-profile", metavar="ACC_ID", help="打开账号已绑定的专属 Ego Profile 窗口")
     parser.add_argument("--cli-set-watch-lock", nargs=2, metavar=("ACC_ID", "HOURS"), help="设置或解除账号高敏观察锁（小时数，0=解除）")
@@ -7814,6 +7814,7 @@ def main():
                     return
 
             is_login = not bool(target.get("logged_in", False))
+            is_same_account_restart = bool(running_id and running_id == target["id"] and not is_login)
 
             # 切号前活跃 Agent 对话防误杀拦截（支持 --force 强制中断）
             if not args.force and not is_login and running_id and running_id != target["id"]:
@@ -7912,7 +7913,7 @@ def main():
                 (s["path"] for s in sessions if s.get("account_id") == running_id),
                 sessions[0]["path"] if sessions else "",
             )
-            if not is_login:
+            if not is_login and not is_same_account_restart:
                 try:
                     generate_handoff(ws, transcript_path=latest_tr)
                 except Exception:
@@ -7924,7 +7925,7 @@ def main():
                 target["label"],
                 running_id or "main",
                 target["id"],
-                auto_paste=bool(snap.get("auto_paste", False)),
+                auto_paste=bool(snap.get("auto_paste", False)) and not is_same_account_restart,
                 is_login=is_login,
                 workspace=ws,
                 zh_ui=bool(snap.get("zh_ui_enabled", False)),
@@ -7957,19 +7958,23 @@ def main():
                 state = load_state()
                 if running_id and running_id != target["id"] and _should_auto_cooldown(src_acc, state):
                     state.setdefault("cooldowns", {})[running_id] = time.time() + 5 * 3600
-                state["last_switch"] = f"{now_fmt} · {running_id or '无'} → {target['id']}"
-                hist = list(state.get("switch_history") or [])
-                hist.insert(0, {
-                    "ts": int(time.time()),
-                    "time": now_fmt,
-                    "from_id": running_id or "无",
-                    "to_id": target["id"],
-                    "from_group": src_grp,
-                    "to_group": tgt_grp,
-                    "cross_group": cross_group,
-                    "reason": reason_str,
-                })
-                state["switch_history"] = hist[:60]
+                if is_same_account_restart:
+                    # 同号平滑重启不算跨号切换：不污染 switch_history，避免误触发 10 分钟高频切号守卫
+                    state["last_switch"] = f"{now_fmt} · 重启 {target['id']}"
+                else:
+                    state["last_switch"] = f"{now_fmt} · {running_id or '无'} → {target['id']}"
+                    hist = list(state.get("switch_history") or [])
+                    hist.insert(0, {
+                        "ts": int(time.time()),
+                        "time": now_fmt,
+                        "from_id": running_id or "无",
+                        "to_id": target["id"],
+                        "from_group": src_grp,
+                        "to_group": tgt_grp,
+                        "cross_group": cross_group,
+                        "reason": reason_str,
+                    })
+                    state["switch_history"] = hist[:60]
                 cached_ip = str((load_network_cache() or {}).get("exit_ip") or "").strip()
                 cached_cc = str((load_network_cache() or {}).get("country") or "").strip()
                 if cached_ip:
@@ -7984,7 +7989,8 @@ def main():
                 "ok": True,
                 "switched_to": target["label"],
                 "target_id": target["id"],
-                "reason": reason_str,
+                "restarted": is_same_account_restart,
+                "reason": "同号平滑重启" if is_same_account_restart else reason_str,
                 "cross_group": cross_group,
                 "workspace": ws,
                 "gemini_synced": gemini_synced,

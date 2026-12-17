@@ -85,12 +85,12 @@ struct AccountInspectorView: View {
 
                 // 主操作行
                 HStack(spacing: 8) {
-                    Button(acc.running ? "当前使用中" : (acc.isAssignedExternal ? "本机已禁用" : (!acc.logged_in ? "启动并登录" : "立即切换"))) {
+                    Button(acc.isAssignedExternal ? "本机已禁用" : (acc.running ? "↻ 重启客户端" : (!acc.logged_in ? "启动并登录" : "立即切换"))) {
                         store.switchTo(acc.id)
                     }
-                    .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: (acc.running || acc.isAssignedExternal) ? .secondary : DS.brandBlue))
-                    .disabled(acc.running || acc.isAssignedExternal || !acc.app_exists || store.isBusy)
-                    .help(acc.isAssignedExternal ? "该账号已设为「\(acc.assignedLabel)」，下方可恢复参与本机接力" : "")
+                    .buttonStyle(PrimaryPillButtonStyle(compact: true, tint: acc.isAssignedExternal ? .secondary : DS.brandBlue))
+                    .disabled(acc.isAssignedExternal || !acc.app_exists || store.isBusy)
+                    .help(acc.isAssignedExternal ? "该账号已设为「\(acc.assignedLabel)」，下方可恢复参与本机接力" : (acc.running ? "平滑重启当前账号（使新 MCP/配置立即生效，不计入切号频率）" : ""))
 
                     if acc.logged_in {
                         Button(acc.health == "cooldown" ? "解除冷却" : "冷却 5h") {
