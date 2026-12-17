@@ -58,6 +58,8 @@ assert (res / 'CHANGELOG.md').is_file(), 'missing CHANGELOG.md'
 print('✅ 打包产物脱离源码目录冒烟检查通过')
 ")
 
+SERVER_SHA256=$(shasum -a 256 "$APP_BUNDLE/Contents/Resources/server.py" | awk '{print $1}')
+
 cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -77,6 +79,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
   <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
+  <key>AgyApprovedServerSHA256</key>
+  <string>${SERVER_SHA256}</string>
 </dict>
 </plist>
 EOF

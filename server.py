@@ -6270,8 +6270,8 @@ def detect_exit_ip_collisions(state: dict, window_hours: int = 24) -> dict:
     return {"has_collision": bool(collisions), "collisions": collisions}
 
 
-def run_doctor(state: dict) -> dict:
-    """本地运行环境 7 项深度体检"""
+def run_doctor(state: dict, read_only: bool = False) -> dict:
+    """本地运行环境深度体检（CLI --cli-doctor 默认 read_only=True：零公网探测、零 state/cache 写入）"""
     checks = []
 
     running_procs = []
@@ -6387,30 +6387,41 @@ def run_doctor(state: dict) -> dict:
         else:
             checks.append({"name": "3TB 中心仓 (SSOT)", "status": "warn", "detail": "未检测到 3TB SMB 挂载卷（交接单仍保存在本地，不影响切号）"})
 
-    net = probe_network_quality(save_cache=True)
-    exit_ip = str(net.get("exit_ip") or "").strip()
-    if exit_ip:
-        rid_cur, _ = detect_running_instance()
-        if rid_cur:
-            ip_entry = {
-                "ip": exit_ip,
-                "country": str(net.get("country") or ""),
-                "updated_ts": int(time.time()),
-            }
-            state.setdefault("account_exit_ips", {})[rid_cur] = ip_entry
-            try:
-                with state_lock(shared=False):
-                    fresh_state = load_state()
-                    fresh_state.setdefault("account_exit_ips", {})[rid_cur] = ip_entry
-                    save_state(fresh_state)
-            except Exception:
-                pass
-    if net.get("clean_for_antigravity"):
-        region_txt = f"{net.get('country') or '未知地区'} {net.get('region') or ''}".strip()
-        checks.append({"name": "反重力代理节点哨兵", "status": "ok", "detail": f"鉴权通道畅通 · {region_txt} ({net.get('latency_ms', 0)}ms · {net.get('exit_ip') or 'IP未知'})"})
+    if read_only:
+        net = read_cached_network_status(max_age_sec=0) or {}
+        if net.get("clean_for_antigravity"):
+            region_txt = f"{net.get('country') or '未知地区'} {net.get('region') or ''}".strip()
+            checks.append({"name": "反重力代理节点哨兵", "status": "ok", "detail": f"本地缓存快照 · {region_txt} ({net.get('latency_ms', 0)}ms · {net.get('exit_ip') or 'IP未知'} · 零公网探测)"})
+        elif net:
+            err_txt = net.get("error_message") or f"出口地区 ({net.get('country') or '未知'}) 或鉴权异常"
+            checks.append({"name": "反重力代理节点哨兵", "status": "warn", "detail": f"本地缓存快照：{err_txt}（只读体检未触发公网探测）"})
+        else:
+            checks.append({"name": "反重力代理节点哨兵", "status": "ok", "detail": "只读体检跳过公网探测（暂无本地网络缓存，点网络测速可手动刷新）"})
     else:
-        err_txt = net.get("error_message") or f"出口地区 ({net.get('country') or '未知'}) 或鉴权异常"
-        checks.append({"name": "反重力代理节点哨兵", "status": "error", "detail": f"{err_txt} · 请在 Clash Verge 切至美/日有效节点"})
+        net = probe_network_quality(save_cache=True)
+        exit_ip = str(net.get("exit_ip") or "").strip()
+        if exit_ip:
+            rid_cur, _ = detect_running_instance()
+            if rid_cur:
+                ip_entry = {
+                    "ip": exit_ip,
+                    "country": str(net.get("country") or ""),
+                    "updated_ts": int(time.time()),
+                }
+                state.setdefault("account_exit_ips", {})[rid_cur] = ip_entry
+                try:
+                    with state_lock(shared=False):
+                        fresh_state = load_state()
+                        fresh_state.setdefault("account_exit_ips", {})[rid_cur] = ip_entry
+                        save_state(fresh_state)
+                except Exception:
+                    pass
+        if net.get("clean_for_antigravity"):
+            region_txt = f"{net.get('country') or '未知地区'} {net.get('region') or ''}".strip()
+            checks.append({"name": "反重力代理节点哨兵", "status": "ok", "detail": f"鉴权通道畅通 · {region_txt} ({net.get('latency_ms', 0)}ms · {net.get('exit_ip') or 'IP未知'})"})
+        else:
+            err_txt = net.get("error_message") or f"出口地区 ({net.get('country') or '未知'}) 或鉴权异常"
+            checks.append({"name": "反重力代理节点哨兵", "status": "error", "detail": f"{err_txt} · 请在 Clash Verge 切至美/日有效节点"})
 
     rp = audit_antigravity_risk_posture(state)
     checks.append({
@@ -7097,7 +7108,7 @@ def main():
         # 只读命令：毫秒级读取快照后立即释放共享锁，绝不阻塞并发写操作
         if args.cli_doctor:
             state = _read_state_snapshot()
-            print(json.dumps(run_doctor(state), ensure_ascii=False))
+            print(json.dumps(run_doctor(state, read_only=True), ensure_ascii=False))
             return
 
         if args.cli_powertools_status:

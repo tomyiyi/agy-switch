@@ -82,6 +82,24 @@ class TestV91Architecture(unittest.TestCase):
                     msg=f"{cmd} touched state.json mtime",
                 )
 
+    def test_doctor_readonly_zero_public_network_and_zero_state_dir_writes(self) -> None:
+        from unittest import mock
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        import server
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            state_dir = home / ".agy-switch"
+            state_dir.mkdir(parents=True, exist_ok=True)
+            before_files = sorted(p.name for p in state_dir.iterdir())
+            with mock.patch.object(server, "probe_network_quality", side_effect=AssertionError("public network probe forbidden in read_only doctor")):
+                result = server.run_doctor({"workspace": str(home), "notes": {}}, read_only=True)
+            self.assertIsInstance(result, dict)
+            self.assertGreaterEqual(len(result.get("checks", [])), 10)
+            after_files = sorted(p.name for p in state_dir.iterdir())
+            self.assertEqual(before_files, after_files)
+
 
 if __name__ == "__main__":
     unittest.main()

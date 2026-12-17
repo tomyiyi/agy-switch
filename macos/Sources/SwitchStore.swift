@@ -69,7 +69,10 @@ final class SwitchStore: ObservableObject {
     @Published var egressHealth: EgressHealthPayload?
     @Published var isHealingEgress: Bool = false
 
-    let engineBridge = AgyEngineBridge()
+    let engineBridge: AgyEngineBridge = {
+        let pin = Bundle.main.object(forInfoDictionaryKey: "AgyApprovedServerSHA256") as? String
+        return AgyEngineBridge(approvedReadOnlySHA256: pin)
+    }()
     private let cliQueue = DispatchQueue(label: "io.agyswitch.cli.serial", qos: .userInitiated)
     private let netQueue = DispatchQueue(label: "io.agyswitch.net.probe", qos: .utility)
     private let analyticsQueue = DispatchQueue(label: "io.agyswitch.analytics", qos: .userInitiated)
