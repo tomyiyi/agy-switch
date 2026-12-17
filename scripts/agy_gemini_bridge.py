@@ -200,9 +200,23 @@ def _cua_call(
 def _find_gemini_window(auto_launch: bool = False) -> Optional[Dict[str, Any]]:
     data = _cua_call("list_windows", {})
     windows = data.get("windows") or []
-    candidates = [w for w in windows if w.get("app_name") == "Gemini" and (w.get("bounds") or {}).get("width", 0) > 200]
+    aux_titles = {"扩展服务", "设置", "Settings", "Extensions"}
+    candidates = [
+        w for w in windows
+        if w.get("app_name") == "Gemini"
+        and (w.get("bounds") or {}).get("width", 0) > 200
+        and str(w.get("title") or "").strip() not in aux_titles
+    ]
     if candidates:
-        candidates.sort(key=lambda w: (bool(w.get("is_on_screen")), w.get("z_index") or 0), reverse=True)
+        candidates.sort(
+            key=lambda w: (
+                (w.get("bounds") or {}).get("width", 0) >= 600,
+                ((w.get("bounds") or {}).get("width", 0) * (w.get("bounds") or {}).get("height", 0)),
+                bool(w.get("is_on_screen")),
+                w.get("z_index") or 0,
+            ),
+            reverse=True,
+        )
         return candidates[0]
     if auto_launch:
         subprocess.Popen(["open", "-a", "Gemini"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
