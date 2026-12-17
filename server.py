@@ -40,6 +40,8 @@ import audit_engine
 import phase2_planner
 import mcp_profiles
 import third_party_cli_guard
+import burn_microscope
+import handoff_generator
 
 APP_VERSION = "9.0.0"
 DIRTY_EXIT_IPS = {
@@ -6666,6 +6668,12 @@ def main():
     parser.add_argument("--cli-approve-cli-manifest", action="store_true", help="将已校验的 cli-manifest.draft.json 原子定稿为 cli-manifest.approved.json 并更新 latest-snapshot.json")
     parser.add_argument("--cli-governance-snapshot", action="store_true", help="输出供原生 UI 使用的轻量治理快照 JSON（爆额红绿灯 + 20K池 + MCP漂移 + CLI清单状态）")
     parser.add_argument("--cli-mcp-profiles", action="store_true", help="只读预览目标配置下的场景化 MCP Profile 切换效果与预计省额")
+    parser.add_argument("--cli-burn-microscope", action="store_true", help="输出纯本地 WBU 烧额显微镜 + 5h 滑动回血 + 黄金 /compact 拐点 + Eco-Code 底噪与回落守卫 JSON")
+    parser.add_argument("--cli-smart-handoff", action="store_true", help="纯本地生成 <=800 字 .agy_handoff.md 并输出极简冷启动恢复提示词")
+    parser.add_argument("--cli-mcp-mode", choices=["eco-code", "dev", "full"], help="一键切换语义作战模式（eco-code / dev / full）并返回底噪差值")
+    parser.add_argument("--account-id", default="", help="配合 --cli-burn-microscope / --cli-smart-handoff 指定账号目录名（默认自动取当前活跃账号）")
+    parser.add_argument("--to-account", default="", help="配合 --cli-smart-handoff 标明目标切入账号")
+    parser.add_argument("--workspace-dir", default="", help="配合 --cli-smart-handoff 指定交接工作区路径（默认取当前 state.workspace）")
     parser.add_argument("--cli-mcp-profile-apply", metavar="PROFILE_ID", help="按场景 Profile 原子切换目标 mcp_config.json 的 disabled 开关（绝不增删条目或动凭据）")
     parser.add_argument("--cli-mcp-profile-restore", action="store_true", help="一键原子回滚目标 mcp_config.json 到最近一次 Profile 切换前备份")
     parser.add_argument("--cli-mcp-toggle", action="store_true", help="按非互斥多选叠加方式开关指定 MCP server（配合 --enable / --disable）")
@@ -7117,6 +7125,96 @@ def main():
             res = mcp_profiles.preview_mcp_profiles(
                 HOME, MULTI_DIR, target=args.profile_target or "master"
             )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_burn_microscope:
+            state = _read_state_snapshot()
+            running_id = args.account_id.strip() if args.account_id else ""
+            if not running_id:
+                try:
+                    _accs, _sess, detected_id, _rec = list_accounts(state)
+                    running_id = detected_id or ""
+                except Exception:
+                    running_id = ""
+            if not running_id:
+                running_id = str(state.get("last_account") or "").strip()
+            if not running_id:
+                running_id = burn_microscope.detect_most_recent_instance_id(MULTI_DIR)
+
+            inst_dir = (MULTI_DIR / running_id) if running_id else MULTI_DIR
+            mcp_target = running_id if (running_id and (MULTI_DIR / running_id / ".gemini" / "config" / "mcp_config.json").is_file() and not (MULTI_DIR / running_id / ".gemini" / "config" / "mcp_config.json").is_symlink()) else "master"
+            mcp_est = mcp_profiles.estimate_active_mcp_schema_tokens(HOME, MULTI_DIR, target=mcp_target)
+            if not mcp_est.get("ok") and mcp_target != "master":
+                mcp_est = mcp_profiles.estimate_active_mcp_schema_tokens(HOME, MULTI_DIR, target="master")
+            mcp_tokens = int(mcp_est.get("est_tokens_per_turn") or 0) if mcp_est.get("ok") else 0
+
+            burn = burn_microscope.analyze_instance_burn(
+                inst_dir,
+                account_id=running_id,
+                mcp_schema_tokens=mcp_tokens,
+            )
+            ci = burn.get("compact_inputs") or {}
+            compact_inflection = phase2_planner.evaluate_compact_inflection(
+                context_tokens=int(ci.get("context_tokens") or 0),
+                recent_tool_deltas=list(ci.get("recent_tool_deltas") or []),
+                active_images=int(ci.get("active_images") or 0),
+                had_cache_miss=bool(ci.get("had_cache_miss")),
+                cache_ttl_state=str(ci.get("cache_ttl_state") or "warm"),
+            )
+            burn["compact_inflection"] = compact_inflection
+            burn["mcp_mode"] = mcp_est
+            print(json.dumps(burn, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_smart_handoff:
+            state = _read_state_snapshot()
+            ws = Path(args.workspace_dir.strip() or state.get("workspace") or DEFAULT_WORKSPACE).expanduser()
+            acc_id = args.account_id.strip() if args.account_id else ""
+            if not acc_id:
+                try:
+                    _accs, _sess, detected_id, _rec = list_accounts(state)
+                    acc_id = detected_id or ""
+                except Exception:
+                    acc_id = ""
+            if not acc_id:
+                acc_id = str(state.get("last_account") or "").strip()
+            if not acc_id:
+                acc_id = burn_microscope.detect_most_recent_instance_id(MULTI_DIR)
+            inst_dir = (MULTI_DIR / acc_id) if acc_id else MULTI_DIR
+            res = handoff_generator.generate_handoff(
+                inst_dir,
+                ws,
+                from_account=acc_id,
+                to_account=args.to_account.strip(),
+                write_file=not bool(args.dry_run),
+            )
+            if res.get("ok") and res.get("cold_start_prompt") and not bool(args.dry_run):
+                try:
+                    subprocess.run(["pbcopy"], input=res["cold_start_prompt"].encode("utf-8"), timeout=2, check=False)
+                    res["copied_to_clipboard"] = True
+                except Exception:
+                    res["copied_to_clipboard"] = False
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_mcp_mode:
+            target = args.profile_target or "master"
+            before_est = mcp_profiles.estimate_active_mcp_schema_tokens(HOME, MULTI_DIR, target=target)
+            strict_idle_probe = phase2_planner.make_strict_instance_idle_probe(MULTI_DIR)
+            res = mcp_profiles.apply_mcp_profile(
+                HOME,
+                MULTI_DIR,
+                profile_id=args.cli_mcp_mode,
+                target=target,
+                dry_run=bool(args.dry_run),
+                is_instance_active_fn=strict_idle_probe,
+            )
+            after_est = mcp_profiles.estimate_active_mcp_schema_tokens(HOME, MULTI_DIR, target=target)
+            res["before_est_tokens"] = int(before_est.get("est_tokens_per_turn") or 0)
+            res["after_est_tokens"] = int(after_est.get("est_tokens_per_turn") or 0)
+            res["delta_est_tokens"] = res["before_est_tokens"] - res["after_est_tokens"]
+            res["mcp_mode"] = after_est
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return
 

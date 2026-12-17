@@ -272,13 +272,14 @@ def read_quota(
 
 
 def estimate_from_local(acc: Optional[dict]) -> Optional["QuotaReading"]:
-    """用本地 transcript 轮次统计估算余量。零网络、零 Token。
+    """用本地 WBU 加权烧额或 transcript 轮次统计估算余量。零网络、零 Token。
 
-    输入是 server.py 已经算好的字段：
-      remain_5h_pct  = (1 - turns_5h / limit_5h) * 100
-      remain_7d_pct  = (1 - turns_7d / limit_7d) * 100
-      calibrated     = 用户是否手动校准过（校准过的视为更高置信度）
-      reset_5h_min   = 5h 窗口还剩多久重置（0 表示已重置或未知）
+    输入是 server.py / burn_microscope.py 算好的字段：
+      wbu_remain_5h_pct = (1 - wbu_5h / budget_5h) * 100（优先，精度远高于纯轮次）
+      remain_5h_pct     = (1 - turns_5h / limit_5h) * 100（无 WBU 时的回退）
+      remain_7d_pct     = (1 - turns_7d / limit_7d) * 100
+      calibrated        = 用户是否手动校准过（校准过的视为更高置信度）
+      reset_5h_min      = 5h 窗口还剩多久重置（0 表示已重置或未知）
 
     两个窗口取「剩余更少」的那个：5h 窗口决定此刻能不能继续跑，
     周窗口决定这周还有多少总量，任何一个见底都该让路。
@@ -286,7 +287,8 @@ def estimate_from_local(acc: Optional[dict]) -> Optional["QuotaReading"]:
     if not isinstance(acc, dict):
         return None
 
-    r5 = _safe_int(acc.get("remain_5h_pct"))
+    wbu_r5 = _safe_int(acc.get("wbu_remain_5h_pct"))
+    r5 = wbu_r5 if wbu_r5 is not None else _safe_int(acc.get("remain_5h_pct"))
     r7 = _safe_int(acc.get("remain_7d_pct"))
     vals = [v for v in (r5, r7) if v is not None]
     if not vals:
@@ -295,12 +297,18 @@ def estimate_from_local(acc: Optional[dict]) -> Optional["QuotaReading"]:
     remain = float(min(vals))
     reset_min = _safe_int(acc.get("reset_5h_min"))
     calibrated = bool(acc.get("calibrated"))
+    if calibrated:
+        src = "calibrated_local"
+    elif wbu_r5 is not None:
+        src = "wbu_local"
+    else:
+        src = "local_turns"
 
     return QuotaReading(
         used_pct=max(0.0, min(100.0, 100.0 - remain)),
         resets_in_min=reset_min if (reset_min and reset_min > 0) else None,
-        age_sec=None,   # 本地轮次是即时算的，没有"过期"概念
-        source="calibrated_local" if calibrated else "local_turns",
+        age_sec=None,   # 本地读数是即时算的，没有"过期"概念
+        source=src,
         estimated=True,
     )
 
@@ -429,10 +437,21 @@ def score_account(
         score -= 3.0
         reasons.append("模型未探测")
 
-    # --- 负载维度 ---
+    # --- 负载维度（优先采用加权 WBU 消耗率，回退到轮次） ---
+    wbu_used_pct = _safe_int(acc.get("wbu_used_pct_5h"))
     turns_5h = _safe_int(acc.get("turns_5h")) or 0
     turns_7d = _safe_int(acc.get("turns_7d")) or 0
-    if turns_5h > 0:
+    if wbu_used_pct is not None and wbu_used_pct > 0:
+        if wbu_used_pct >= 65:
+            score -= 14.0
+            reasons.append(f"5h WBU 高耗({wbu_used_pct}%)")
+        elif wbu_used_pct >= 25:
+            score -= 8.0
+            reasons.append(f"5h WBU 已用({wbu_used_pct}%)")
+        else:
+            score -= 4.0
+            reasons.append(f"5h 轻度使用({wbu_used_pct}%)")
+    elif turns_5h > 0:
         score -= 6.0
         reasons.append("5h 内已用过")
     if turns_7d >= 240:

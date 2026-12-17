@@ -1788,3 +1788,81 @@ def plan_intel_cli_dry_run(
             f"若安装前已有旧版: {brew_prefix}/bin/brew switch 或保留原 Cellar 版本并恢复软链",
         ],
     }
+
+
+def evaluate_compact_inflection(
+    *,
+    context_tokens: int,
+    recent_tool_deltas: Optional[List[int]] = None,
+    active_images: int = 0,
+    had_cache_miss: bool = False,
+    cache_ttl_state: str = "warm",
+) -> Dict[str, Any]:
+    """黄金 /compact 拐点判定算法（纯本地数学计算，零网络）。
+
+    避免 30K-40K 过早压缩打碎 0.1x 热缓存，也避免拖到 150K 才滞后告警。
+    返回三态: hold / suggest / urgent + 定制化 /compact 提示词。
+    """
+    ctx = max(0, int(context_tokens))
+    deltas = [max(0, int(x)) for x in (recent_tool_deltas or [])][-3:]
+    avg_delta = (sum(deltas) / float(len(deltas))) if deltas else 0.0
+    imgs = max(0, int(active_images))
+    ttl_cold = str(cache_ttl_state or "").lower() == "cold"
+
+    # 预期继续硬撑 5 轮的 WBU 成本 vs 立刻 /compact 的一次性成本
+    first_turn_factor = 1.25 if (had_cache_miss or ttl_cold) else 0.10
+    continue_5_turns_wbu = (
+        ctx * (first_turn_factor + 4 * 0.10)
+        + avg_delta * 10.0  # 滚雪球重放
+        + imgs * 2000.0 * 0.10 * 5
+    )
+    compact_once_wbu = ctx * 0.10 + 5.0 * 1500.0  # 压缩摘要 ~1.5K output
+
+    triggers: List[str] = []
+    if had_cache_miss or ttl_cold:
+        triggers.append("已触发缓存冷却/重建（趁冷压缩零额外打碎损失）")
+    if avg_delta > 6000:
+        triggers.append(f"近 3 轮平均工具输出增量 {avg_delta / 1000.0:.1f}K/轮（滚雪球加速）")
+    if imgs > 2:
+        triggers.append(f"上下文滞留 {imgs} 张截图反复重放")
+
+    if ctx >= 115_000 or (ctx >= 75_000 and len(triggers) >= 2) or (ctx >= 60_000 and imgs >= 3):
+        state = "urgent"
+        headline = f"强烈建议立刻 /compact（上下文 {ctx // 1000}K）"
+    elif ctx >= 75_000 and (len(triggers) >= 1 or continue_5_turns_wbu > compact_once_wbu * 1.35):
+        state = "suggest"
+        headline = f"黄金 /compact 拐点（上下文 {ctx // 1000}K · 省额盈亏比最优）"
+    else:
+        state = "hold"
+        if ctx < 45_000:
+            headline = f"保持热缓存（{ctx // 1000}K），暂不建议过早压缩"
+        else:
+            headline = f"上下文 {ctx // 1000}K 仍在安全区，继续推进"
+
+    saved_wbu_est = max(0.0, round(continue_5_turns_wbu - compact_once_wbu, 1))
+
+    focus_clauses: List[str] = [
+        "保留当前正在修改的文件路径、关键结论、未完成待办与验收命令",
+    ]
+    if imgs > 0:
+        focus_clauses.append("丢弃所有历史截图与图片上下文")
+    if avg_delta > 4000:
+        focus_clauses.append("丢弃冗长构建日志、命令行输出与已读完的大段源码原文")
+    else:
+        focus_clauses.append("压缩已结束的探索过程")
+
+    compact_prompt = "/compact " + "；".join(focus_clauses) + "。"
+
+    return {
+        "ok": True,
+        "state": state,
+        "headline": headline,
+        "context_tokens": ctx,
+        "avg_recent_tool_delta": round(avg_delta, 1),
+        "active_images": imgs,
+        "triggers": triggers,
+        "continue_5_turns_wbu": round(continue_5_turns_wbu, 1),
+        "compact_once_wbu": round(compact_once_wbu, 1),
+        "estimated_wbu_savings": saved_wbu_est,
+        "compact_prompt": compact_prompt,
+    }

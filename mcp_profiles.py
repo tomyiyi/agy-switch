@@ -21,6 +21,7 @@ import os
 import re
 import stat
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -99,6 +100,18 @@ BUILTIN_PROFILES: List[Dict[str, Any]] = [
 ]
 
 _PROFILE_MAP: Dict[str, Dict[str, Any]] = {p["id"]: p for p in BUILTIN_PROFILES}
+
+# P0-3 语义作战模式预设（eco-code / dev / full），与既有 BUILTIN_PROFILES 100% 兼容
+ECO_CODE_PROFILE: Dict[str, Any] = {
+    "id": "eco-code",
+    "name": "Eco-Code 省额作战",
+    "subtitle": "仅留 1-2 个极简核心工具，常驻底噪压在 <6K/轮",
+    "enable_servers": ["context7", "agy-gemini-bridge"],
+}
+_PROFILE_MAP["eco-code"] = ECO_CODE_PROFILE
+SEMANTIC_MODE_IDS: Tuple[str, ...] = ("eco-code", "dev", "full")
+FULL_MODE_GUARD_MINUTES = 45
+
 _SAFE_ACCOUNT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 BACKUP_PREFIX = ".mcp_config.json.profile.bak."
 META_FILENAME = ".mcp_config.json.profile.meta.json"
@@ -678,6 +691,7 @@ def apply_mcp_profile(
             "after_sha256": after_sha,
             "profile_id": pid,
             "applied_at": _now_iso(),
+            "full_mode_started_ts": time.time() if pid == "full" else None,
         })
 
         return {
@@ -1169,5 +1183,115 @@ def clean_mcp_ghost_caches(home_dir: Path, instances_dir: Path) -> Dict[str, Any
         "cleaned_count": len(cleaned),
         "freed_bytes": freed,
         "cleaned_names": cleaned,
+        "generated_at": _now_iso(),
+    }
+
+
+def estimate_active_mcp_schema_tokens(
+    home_dir: Path,
+    instances_dir: Path,
+    target: str = "master",
+    *,
+    now_ts: Optional[float] = None,
+    guard_minutes: int = FULL_MODE_GUARD_MINUTES,
+) -> Dict[str, Any]:
+    """静态估算当前目标隔离实例生效 MCP 的每轮固定底噪，并检测 Full 模式 45 分钟回落守卫。"""
+    now = time.time() if now_ts is None else float(now_ts)
+    target_path, err = resolve_target_mcp_path(home_dir, instances_dir, target)
+    if err or target_path is None:
+        return {
+            "ok": False,
+            "status": err or "blocked(invalid_target)",
+            "target": target,
+            "est_tokens_per_turn": 0,
+            "semantic_mode": "unknown",
+            "full_guard": {"active": False, "elapsed_min": 0, "should_remind_fallback": False},
+        }
+
+    allowed_root = home_dir if target == "master" else instances_dir
+    safe, status, _ = _check_target_safety(target_path, allowed_root)
+    if not safe:
+        return {
+            "ok": False,
+            "status": status,
+            "target": target,
+            "est_tokens_per_turn": 0,
+            "semantic_mode": "unknown",
+            "full_guard": {"active": False, "elapsed_min": 0, "should_remind_fallback": False},
+        }
+
+    try:
+        data = json.loads(target_path.read_bytes().decode("utf-8"))
+    except Exception:
+        return {
+            "ok": False,
+            "status": "blocked(invalid_json)",
+            "target": target,
+            "est_tokens_per_turn": 0,
+            "semantic_mode": "unknown",
+            "full_guard": {"active": False, "elapsed_min": 0, "should_remind_fallback": False},
+        }
+
+    if not isinstance(data, dict) or not isinstance(data.get("mcpServers"), dict):
+        return {
+            "ok": False,
+            "status": "blocked(invalid_schema)",
+            "target": target,
+            "est_tokens_per_turn": 0,
+            "semantic_mode": "unknown",
+            "full_guard": {"active": False, "elapsed_min": 0, "should_remind_fallback": False},
+        }
+
+    all_names, cur_enabled, cur_disabled = _extract_server_states(data)
+    cur_tokens = sum(_estimate_server_tokens(n) for n in cur_enabled)
+    eco_delta = _compute_profile_delta(all_names, cur_enabled, ECO_CODE_PROFILE)
+    dev_delta = _compute_profile_delta(all_names, cur_enabled, _PROFILE_MAP["dev"])
+    full_delta = _compute_profile_delta(all_names, cur_enabled, _PROFILE_MAP["full"])
+
+    if eco_delta["is_active"]:
+        semantic_mode = "eco-code"
+    elif full_delta["is_active"]:
+        semantic_mode = "full"
+    elif dev_delta["is_active"]:
+        semantic_mode = "dev"
+    else:
+        semantic_mode = "custom"
+
+    meta = _read_profile_meta(target_path) or {}
+    full_started = meta.get("full_mode_started_ts")
+    is_full = semantic_mode == "full" or (
+        meta.get("profile_id") == "full" and len(cur_disabled) == 0 and len(all_names) > 0
+    )
+    elapsed_min = 0
+    should_remind = False
+    if is_full and isinstance(full_started, (int, float)) and full_started > 0:
+        elapsed_min = max(0, int((now - float(full_started)) // 60))
+        should_remind = elapsed_min >= max(1, int(guard_minutes))
+
+    est_save_to_eco = max(0, int(eco_delta["est_saved_tokens"]))
+    guard_msg = (
+        f"Full 重型模式已开启 {elapsed_min} 分钟：联调结束？一键退回 Eco-Code（省 ~{est_save_to_eco / 1000.0:.1f}K/轮）"
+        if should_remind
+        else ""
+    )
+
+    return {
+        "ok": True,
+        "status": "ok",
+        "target": target,
+        "est_tokens_per_turn": cur_tokens,
+        "enabled_count": len(cur_enabled),
+        "disabled_count": len(cur_disabled),
+        "enabled_servers": cur_enabled,
+        "semantic_mode": semantic_mode,
+        "eco_est_tokens": max(0, cur_tokens - est_save_to_eco),
+        "est_save_to_eco": est_save_to_eco,
+        "full_guard": {
+            "active": is_full,
+            "elapsed_min": elapsed_min,
+            "guard_minutes": int(guard_minutes),
+            "should_remind_fallback": should_remind,
+            "message": guard_msg,
+        },
         "generated_at": _now_iso(),
     }

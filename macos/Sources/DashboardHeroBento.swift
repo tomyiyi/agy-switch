@@ -42,6 +42,7 @@ struct DashboardHeroBento: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.sectionGap) {
             kpiRow
+            BurnMicroscopeCard(store: store, targetAccount: selectedTarget)
             if let snap = store.governanceSnapshot,
                (snap.burn.active_red_count > 0 || snap.burn.active_yellow_count > 0) {
                 burnAlertBanner(snap)
