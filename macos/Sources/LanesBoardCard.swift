@@ -167,6 +167,11 @@ struct LanesBoardCard: View {
             var root = original
             var lanes = originalLanes
             item[key] = enabled
+            if enabled, let approved {
+                item["approved_cross_account_outbox_names"] = approved.names
+            } else {
+                item.removeValue(forKey: "approved_cross_account_outbox_names")
+            }
             lanes[lane.slug] = item
             root["lanes"] = lanes
             let encoded = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])

@@ -53,9 +53,22 @@ class TestGeminiBridgeMultiAccount(unittest.TestCase):
             # 默认关闭：未经显式获准跨号共享时绝不外发任何文件名
             self.assertEqual(bridge._collect_recent_outbox_context({"outbox_dir": str(outbox)}), "")
 
-            # 显式获准后，仍必须过滤掉敏感文件名
+            # 仅有布尔开关但未绑定已预览确认名单时，绝不外发
+            self.assertEqual(
+                bridge._collect_recent_outbox_context(
+                    {"outbox_dir": str(outbox), "allow_cross_account_outbox_hint": True},
+                    limit=5,
+                ),
+                "",
+            )
+
+            # 显式获准且已确认名单与当前安全名单完全一致时，才允许外发并过滤敏感名
             ctx = bridge._collect_recent_outbox_context(
-                {"outbox_dir": str(outbox), "allow_cross_account_outbox_hint": True},
+                {
+                    "outbox_dir": str(outbox),
+                    "allow_cross_account_outbox_hint": True,
+                    "approved_cross_account_outbox_names": ["safe_summary_v2.md", "safe_report_v1.md"],
+                },
                 limit=5,
             )
             self.assertIn("safe_summary_v2.md", ctx)
@@ -64,6 +77,23 @@ class TestGeminiBridgeMultiAccount(unittest.TestCase):
             self.assertNotIn("13800138000", ctx)
             self.assertNotIn("token", ctx)
             self.assertNotIn("gmail.com", ctx)
+
+            # 后续目录新增未预览的新文件导致名单漂移时，立即拒绝外发（强制重新预览确认）
+            new_file = outbox / "safe_unreviewed_v3.md"
+            new_file.write_text("new", encoding="utf-8")
+            future_ts = time.time() + 10
+            os.utime(new_file, (future_ts, future_ts))
+            self.assertEqual(
+                bridge._collect_recent_outbox_context(
+                    {
+                        "outbox_dir": str(outbox),
+                        "allow_cross_account_outbox_hint": True,
+                        "approved_cross_account_outbox_names": ["safe_summary_v2.md", "safe_report_v1.md"],
+                    },
+                    limit=5,
+                ),
+                "",
+            )
 
     def test_delegate_aborts_if_account_drifts_before_send(self) -> None:
         with mock.patch.object(bridge, "_ui_lock"), \

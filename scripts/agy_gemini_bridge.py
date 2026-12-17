@@ -784,8 +784,11 @@ _SENSITIVE_NAME_RE = re.compile(
 
 
 def _collect_recent_outbox_context(lane_cfg: Dict[str, Any], limit: int = 3) -> str:
-    """仅在专题显式获准跨号共享（allow_cross_account_outbox_hint=True）时附带脱敏后的安全产物文件名。"""
+    """仅在专题显式获准跨号共享且当前安全名单与已预览确认名单完全一致时，附带脱敏后的安全产物文件名。"""
     if not lane_cfg.get("allow_cross_account_outbox_hint", False):
+        return ""
+    approved_raw = lane_cfg.get("approved_cross_account_outbox_names")
+    if not isinstance(approved_raw, list) or not approved_raw or not all(isinstance(x, str) and x for x in approved_raw):
         return ""
     outbox_str = str(lane_cfg.get("outbox_dir") or "").strip()
     if not outbox_str:
@@ -802,7 +805,7 @@ def _collect_recent_outbox_context(lane_cfg: Dict[str, Any], limit: int = 3) -> 
         recent = [p.name for p in files[: max(1, limit)]]
     except Exception:
         recent = []
-    if not recent:
+    if not recent or recent != approved_raw:
         return ""
     return f"【跨账号接力上下文：本专题获准共享的最近产物：{', '.join(recent)}】\n"
 
