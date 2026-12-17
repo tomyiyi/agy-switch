@@ -13,6 +13,7 @@ from pathlib import Path
 import burn_microscope
 import handoff_generator
 import savings_ledger
+import server
 
 
 class TestRedTeamHardening(unittest.TestCase):
@@ -139,6 +140,29 @@ class TestRedTeamHardening(unittest.TestCase):
             self.assertEqual(s["estimated"]["mcp_saved_24h"], 0)
             self.assertIn("measured", s)
             self.assertIn("estimated", s)
+
+    def test_wbu_exhausted_ema_calibration_and_bounds(self) -> None:
+        st: dict = {}
+        # 1) 有效撞顶样本（6_000_000 WBU）：4_000_000 * 0.6 + 6_000_000 * 0.4 = 4_800_000
+        r1 = server.apply_exhausted_calibration(
+            st, acc_id="5-tomyi0703", weighted_5h=120.0, turns_5h=80, wbu_5h=6_000_000.0
+        )
+        self.assertTrue(r1["ok"])
+        self.assertAlmostEqual(r1["calibrated_wbu_budget"], 4_800_000.0, places=1)
+        self.assertAlmostEqual(st["calibrated_wbu_budgets"]["5-tomyi0703"], 4_800_000.0, places=1)
+
+        # 2) 低样本 (<200_000) 不覆盖已有校准值
+        r2 = server.apply_exhausted_calibration(
+            st, acc_id="5-tomyi0703", weighted_5h=10.0, turns_5h=5, wbu_5h=50_000.0
+        )
+        self.assertAlmostEqual(r2["calibrated_wbu_budget"], 4_800_000.0, places=1)
+
+        # 3) 极端超大样本钳位到 20_000_000 上限
+        st_high: dict = {"calibrated_wbu_budgets": {"acc-hi": 19_000_000.0}}
+        r3 = server.apply_exhausted_calibration(
+            st_high, acc_id="acc-hi", weighted_5h=200.0, turns_5h=150, wbu_5h=50_000_000.0
+        )
+        self.assertAlmostEqual(r3["calibrated_wbu_budget"], 20_000_000.0, places=1)
 
 
 if __name__ == "__main__":

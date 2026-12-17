@@ -195,6 +195,7 @@ def load_state() -> dict:
         "account_watch_locks": {},
         "account_assignments": {},
         "calibrated_limits": {},
+        "calibrated_wbu_budgets": {},
         "tabbit_account": "",
         "last_gemini_active_slot": "",
         "workspace_groups": {},
@@ -250,6 +251,11 @@ def load_state() -> dict:
                 if isinstance(loaded.get("calibrated_limits"), dict):
                     base["calibrated_limits"] = {
                         k: float(v) for k, v in loaded["calibrated_limits"].items()
+                        if isinstance(k, str) and isinstance(v, (int, float)) and float(v) > 0
+                    }
+                if isinstance(loaded.get("calibrated_wbu_budgets"), dict):
+                    base["calibrated_wbu_budgets"] = {
+                        k: float(v) for k, v in loaded["calibrated_wbu_budgets"].items()
                         if isinstance(k, str) and isinstance(v, (int, float)) and float(v) > 0
                     }
                 if isinstance(loaded.get("tabbit_account"), str):
@@ -2273,40 +2279,7 @@ def list_accounts(state: dict):
                 model_info["has_gemini4"] = False
                 model_info["model_tier_source"] = "cockpit"
 
-        exhausted_sig = False
-        tos_risk_sig = ""
-        if running_id == acc_id:
-            qsig = scan_quota_exhausted_signal(acc_id, window_minutes=20)
-            if qsig.get("tos_suspended"):
-                tos_risk_sig = str(qsig.get("snippet") or "TOS_VIOLATION / 账号停用")
-                health = "warning"
-            if qsig.get("exhausted"):
-                exhausted_sig = True
-                remain_5h_pct = min(remain_5h_pct, 5)
-                if health == "ready":
-                    health = "warning"
-                # 若本地真实撞顶且本次窗口有足够样本，自动平滑更新 calibrated_limits（4h 去重，纯本地零联网）
-                if w_5h >= 15.0:
-                    last_auto_cal = float((cal or {}).get("auto_exhausted_ts") or 0) if isinstance(cal, dict) else 0.0
-                    if now - last_auto_cal >= 4 * 3600:
-                        try:
-                            with state_lock(shared=False):
-                                fresh = load_state()
-                                apply_exhausted_calibration(
-                                    fresh,
-                                    acc_id=acc_id,
-                                    weighted_5h=w_5h,
-                                    turns_5h=metrics["turns_5h"],
-                                    turns_7d=metrics["turns_7d"],
-                                    reset_5h_min=metrics["reset_5h_min"],
-                                    now_ts=now,
-                                )
-                                fresh.setdefault("calibrations", {}).setdefault(acc_id, {})["auto_exhausted_ts"] = now
-                                save_state(fresh)
-                        except Exception:
-                            pass
-
-        # 轻量只读 WBU 负载估算接入（仅 5h 有活跃轮次时触发，零额外空扫，真正打通 relay_strategy.py）
+        # 轻量只读 WBU 负载估算接入（仅 5h 有活跃轮次时触发，零额外空扫，真正打通 relay_strategy.py 与撞顶校准）
         wbu_5h_val = 0.0
         wbu_used_pct_5h = None
         wbu_remain_5h_pct = None
@@ -2324,6 +2297,40 @@ def list_accounts(state: dict):
                     wbu_remain_5h_pct = int(round(float(_bm.get("remain_pct_5h") or 100.0)))
             except Exception:
                 pass
+
+        exhausted_sig = False
+        tos_risk_sig = ""
+        if running_id == acc_id:
+            qsig = scan_quota_exhausted_signal(acc_id, window_minutes=20)
+            if qsig.get("tos_suspended"):
+                tos_risk_sig = str(qsig.get("snippet") or "TOS_VIOLATION / 账号停用")
+                health = "warning"
+            if qsig.get("exhausted"):
+                exhausted_sig = True
+                remain_5h_pct = min(remain_5h_pct, 5)
+                if health == "ready":
+                    health = "warning"
+                # 若本地真实撞顶且本次窗口有足够样本，自动平滑更新 calibrated_limits 与 calibrated_wbu_budgets（4h 去重，纯本地零联网）
+                if w_5h >= 15.0 or wbu_5h_val >= 200_000.0:
+                    last_auto_cal = float((cal or {}).get("auto_exhausted_ts") or 0) if isinstance(cal, dict) else 0.0
+                    if now - last_auto_cal >= 4 * 3600:
+                        try:
+                            with state_lock(shared=False):
+                                fresh = load_state()
+                                apply_exhausted_calibration(
+                                    fresh,
+                                    acc_id=acc_id,
+                                    weighted_5h=w_5h,
+                                    turns_5h=metrics["turns_5h"],
+                                    turns_7d=metrics["turns_7d"],
+                                    reset_5h_min=metrics["reset_5h_min"],
+                                    now_ts=now,
+                                    wbu_5h=wbu_5h_val,
+                                )
+                                fresh.setdefault("calibrations", {}).setdefault(acc_id, {})["auto_exhausted_ts"] = now
+                                save_state(fresh)
+                        except Exception:
+                            pass
 
         accounts.append({
             "id": acc_id,
@@ -5772,8 +5779,10 @@ def apply_exhausted_calibration(
     turns_7d: int = 0,
     reset_5h_min: int = 0,
     now_ts: Optional[float] = None,
+    wbu_5h: float = 0.0,
+    default_wbu_budget: float = burn_microscope.DEFAULT_5H_WBU_BUDGET,
 ) -> dict:
-    """将撞限额账号标记为 0% 冷却，并用真实撞顶消耗量平滑自适应校准该账号的 limit_5h。"""
+    """将撞限额账号标记为 0% 冷却，并用真实撞顶消耗量平滑自适应校准 limit_5h 与 WBU 5h 预算。"""
     now = time.time() if now_ts is None else float(now_ts)
     cals = state.setdefault("calibrations", {})
     prev_cal = cals.get(acc_id) if isinstance(cals.get(acc_id), dict) else {}
@@ -5796,6 +5805,16 @@ def apply_exhausted_calibration(
         new_limit = max(40.0, min(400.0, round(old_limit * 0.6 + float(weighted_5h) * 0.4, 1)))
         limits[acc_id] = new_limit
 
+    wbu_budgets = state.setdefault("calibrated_wbu_budgets", {})
+    old_wbu_budget = float(wbu_budgets.get(acc_id) or default_wbu_budget)
+    new_wbu_budget = old_wbu_budget
+    if float(wbu_5h) >= 200_000.0:
+        new_wbu_budget = max(
+            800_000.0,
+            min(20_000_000.0, round(old_wbu_budget * 0.6 + float(wbu_5h) * 0.4, 1)),
+        )
+        wbu_budgets[acc_id] = new_wbu_budget
+
     return {
         "ok": True,
         "acc_id": acc_id,
@@ -5803,6 +5822,9 @@ def apply_exhausted_calibration(
         "old_limit_5h": int(round(old_limit)),
         "calibrated_limit_5h": int(round(new_limit)),
         "weighted_5h": round(float(weighted_5h), 1),
+        "old_wbu_budget": round(old_wbu_budget, 1),
+        "calibrated_wbu_budget": round(new_wbu_budget, 1),
+        "wbu_5h": round(float(wbu_5h), 1),
     }
 
 
@@ -7483,6 +7505,7 @@ def main():
                     turns_5h=int(matched.get("turns_5h") or 0),
                     turns_7d=int(matched.get("turns_7d") or 0),
                     reset_5h_min=int(matched.get("reset_5h_min") or 0),
+                    wbu_5h=float(matched.get("wbu_5h") or 0.0),
                 )
                 save_state(state)
             print(json.dumps(res, ensure_ascii=False))
