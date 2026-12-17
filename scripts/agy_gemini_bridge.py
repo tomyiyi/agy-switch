@@ -723,29 +723,56 @@ def gemini_read_last_reply() -> Dict[str, Any]:
     }
 
 
-def _resolve_lane_candidates(lane_cfg: Dict[str, Any]) -> List[str]:
-    """返回该专题跨账号的全部已知对话 ID（优先最近活跃对话，再兜底历史主对话与多号映射）。"""
+def _detect_current_gemini_account_key() -> str:
+    """纯本地只读识别当前 Gemini App 活跃槽位标识（不读 OAuth token、不暴露明文邮箱）。"""
+    data_dir = Path.home() / "Library" / "Application Support" / "com.google.GeminiMacOS" / "Data"
+    if not data_dir.is_dir():
+        return "local:default"
+    try:
+        slots = [p for p in data_dir.iterdir() if p.is_dir() and p.name.startswith("user")]
+        if not slots:
+            return "local:default"
+        slots.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        return f"slot:{slots[0].name}"
+    except Exception:
+        return "local:default"
+
+
+def _resolve_lane_candidates(lane_cfg: Dict[str, Any], current_account_key: Optional[str] = None) -> List[str]:
+    """按账号隔离返回该专题的候选对话 ID：有账号绑定时严禁跨号混匹配。"""
     cids: List[str] = []
+    acc_map = lane_cfg.get("account_conversations")
+    if current_account_key and isinstance(acc_map, dict):
+        if current_account_key in acc_map:
+            entry = acc_map[current_account_key]
+            v = str((entry or {}).get("conversation_id") if isinstance(entry, dict) else entry or "").strip()
+            return [v] if v else []
+        bound_acc = str(lane_cfg.get("bound_account_key") or "").strip()
+        if bound_acc and bound_acc != current_account_key:
+            return []
+
     for k in ("latest_conversation_id", "conversation_id"):
         v = str(lane_cfg.get(k) or "").strip()
         if v and v not in cids:
             cids.append(v)
-    acc_map = lane_cfg.get("account_conversations")
-    if isinstance(acc_map, dict):
+    if not current_account_key and isinstance(acc_map, dict):
         for entry in acc_map.values():
-            v = str((entry or {}).get("conversation_id") if isinstance(entry, dict) else entry or "").strip()
-            if v and v not in cids:
-                cids.append(v)
-    elif isinstance(acc_map, list):
-        for entry in acc_map:
             v = str((entry or {}).get("conversation_id") if isinstance(entry, dict) else entry or "").strip()
             if v and v not in cids:
                 cids.append(v)
     return cids
 
 
+_SENSITIVE_NAME_RE = re.compile(
+    r"(token|secret|passwd|password|cookie|key|auth|credential|台账|名单|身份证|手机|电话|@|\d{11})",
+    re.IGNORECASE,
+)
+
+
 def _collect_recent_outbox_context(lane_cfg: Dict[str, Any], limit: int = 3) -> str:
-    """跨新账号自动新开专题对话时，附带本地 outbox 最近产物路径以便秒接之前进度。"""
+    """仅在专题显式获准跨号共享（allow_cross_account_outbox_hint=True）时附带脱敏后的安全产物文件名。"""
+    if not lane_cfg.get("allow_cross_account_outbox_hint", False):
+        return ""
     outbox_str = str(lane_cfg.get("outbox_dir") or "").strip()
     if not outbox_str:
         return ""
@@ -753,14 +780,17 @@ def _collect_recent_outbox_context(lane_cfg: Dict[str, Any], limit: int = 3) -> 
     if not outbox_dir.is_dir():
         return ""
     try:
-        files = [p for p in outbox_dir.iterdir() if p.is_file() and not p.name.startswith(".")]
+        files = [
+            p for p in outbox_dir.iterdir()
+            if p.is_file() and not p.name.startswith(".") and not _SENSITIVE_NAME_RE.search(p.name)
+        ]
         files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         recent = [p.name for p in files[: max(1, limit)]]
     except Exception:
         recent = []
     if not recent:
         return ""
-    return f"【跨账号接力上下文：本专题已有历史产物（优先只读按需参考）：{', '.join(recent)}】\n"
+    return f"【跨账号接力上下文：本专题获准共享的最近产物：{', '.join(recent)}】\n"
 
 
 def gemini_delegate(
@@ -787,6 +817,7 @@ def gemini_delegate(
         prev_top_chat_id = ""
         created_new_lane_chat = False
         matched_cid = ""
+        current_acc_key = _detect_current_gemini_account_key()
         if lane:
             reg = _load_lanes()
             lane_cfg = (reg.get("lanes") or {}).get(lane)
@@ -796,7 +827,7 @@ def gemini_delegate(
             pre_chats = _parse_chats(tree_pre)
             prev_top_chat_id = pre_chats[0]["id"] if pre_chats else ""
             if not new_chat:
-                for cand_cid in _resolve_lane_candidates(lane_cfg):
+                for cand_cid in _resolve_lane_candidates(lane_cfg, current_account_key=current_acc_key):
                     sw = gemini_switch_chat(cand_cid)
                     if sw.get("ok"):
                         matched_cid = cand_cid
@@ -862,6 +893,10 @@ def gemini_delegate(
         if not send_token:
             return {"ok": False, "error": "已输入文本，但未找到提交按钮 (send_button)"}
 
+        # 发送前二次核验当前账号未漂移，防止跨号串发
+        if _detect_current_gemini_account_key() != current_acc_key:
+            return {"ok": False, "error": "发送前核验失败：Gemini App 当前账号已变化，已中止发送"}
+
         click_res = _cua_call("click", {"session": CUA_SESSION, "pid": pid, "window_id": wid, "element_token": send_token})
         if click_res.get("status") == "refused" or click_res.get("error"):
             return {"ok": False, "error": f"点击提交按钮失败: {click_res}"}
@@ -880,10 +915,11 @@ def gemini_delegate(
                     if not entry.get("conversation_id"):
                         entry["conversation_id"] = bound_cid
                         entry["conversation_title"] = post_chats[0]["title"]
+                        entry["bound_account_key"] = current_acc_key
                     entry["latest_conversation_id"] = bound_cid
                     acc_map = entry.setdefault("account_conversations", {})
                     if isinstance(acc_map, dict):
-                        acc_map[bound_cid] = {
+                        acc_map[current_acc_key] = {
                             "conversation_id": bound_cid,
                             "conversation_title": post_chats[0]["title"],
                             "updated_at": int(time.time()),
@@ -1024,7 +1060,8 @@ def gemini_collect(
     lane_cfg = (reg.get("lanes") or {}).get(lane)
     if not lane_cfg:
         return {"ok": False, "error": f"未找到专题 lane: {lane}"}
-    candidates = _resolve_lane_candidates(lane_cfg)
+    current_acc_key = _detect_current_gemini_account_key()
+    candidates = _resolve_lane_candidates(lane_cfg, current_account_key=current_acc_key)
     if not candidates:
         return {"ok": False, "error": f"专题 {lane} 尚未绑定对话"}
 

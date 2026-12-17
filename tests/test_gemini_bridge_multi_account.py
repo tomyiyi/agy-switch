@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""跨 Gemini 账号专题自动接力（多 conversation_id + outbox 续接）单测。"""
+"""跨 Gemini 账号专题自动接力（账号隔离核验 + 敏感文件名拦截）回归单测。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
@@ -18,36 +19,63 @@ import agy_gemini_bridge as bridge
 
 
 class TestGeminiBridgeMultiAccount(unittest.TestCase):
-    def test_resolve_lane_candidates_preserves_order_and_deduplicates(self) -> None:
+    def test_account_scoped_resolution_blocks_cross_account_mismatch(self) -> None:
         cfg = {
-            "conversation_id": "cid_old_busmusbrw",
-            "latest_conversation_id": "cid_new_account",
+            "conversation_id": "cid_old_slot5",
+            "bound_account_key": "slot:user5",
+            "latest_conversation_id": "cid_slot2",
             "account_conversations": {
-                "cid_new_account": {"conversation_id": "cid_new_account"},
-                "cid_third": {"conversation_id": "cid_third"},
+                "slot:user5": {"conversation_id": "cid_old_slot5"},
+                "slot:user2": {"conversation_id": "cid_slot2"},
             },
         }
-        self.assertEqual(
-            bridge._resolve_lane_candidates(cfg),
-            ["cid_new_account", "cid_old_busmusbrw", "cid_third"],
-        )
+        # 已绑定账号只返回本账号对话，绝不混入他号 ID
+        self.assertEqual(bridge._resolve_lane_candidates(cfg, current_account_key="slot:user5"), ["cid_old_slot5"])
+        self.assertEqual(bridge._resolve_lane_candidates(cfg, current_account_key="slot:user2"), ["cid_slot2"])
+        # 未绑定的新账号返回空列表，触发在当前号新开隔离对话，不碰旧号 ID
+        self.assertEqual(bridge._resolve_lane_candidates(cfg, current_account_key="slot:user9"), [])
 
-    def test_collect_recent_outbox_context_returns_latest_files(self) -> None:
+    def test_outbox_context_disabled_by_default_and_filters_sensitive_filenames(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             outbox = Path(td)
-            f1 = outbox / "a_old.md"
-            f2 = outbox / "b_mid.md"
-            f3 = outbox / "c_new.md"
-            f4 = outbox / "d_newest.md"
-            for idx, f in enumerate([f1, f2, f3, f4]):
+            files = [
+                outbox / "safe_report_v1.md",
+                outbox / "safe_summary_v2.md",
+                outbox / "用户台账_13800138000.csv",
+                outbox / "oauth_token_dump.json",
+                outbox / "user@gmail.com_notes.md",
+            ]
+            for idx, f in enumerate(files):
                 f.write_text("x", encoding="utf-8")
                 ts = time.time() - (100 - idx * 10)
                 os.utime(f, (ts, ts))
-            ctx = bridge._collect_recent_outbox_context({"outbox_dir": str(outbox)}, limit=3)
-            self.assertIn("d_newest.md", ctx)
-            self.assertIn("c_new.md", ctx)
-            self.assertIn("b_mid.md", ctx)
-            self.assertNotIn("a_old.md", ctx)
+
+            # 默认关闭：未经显式获准跨号共享时绝不外发任何文件名
+            self.assertEqual(bridge._collect_recent_outbox_context({"outbox_dir": str(outbox)}), "")
+
+            # 显式获准后，仍必须过滤掉敏感文件名
+            ctx = bridge._collect_recent_outbox_context(
+                {"outbox_dir": str(outbox), "allow_cross_account_outbox_hint": True},
+                limit=5,
+            )
+            self.assertIn("safe_summary_v2.md", ctx)
+            self.assertIn("safe_report_v1.md", ctx)
+            self.assertNotIn("台账", ctx)
+            self.assertNotIn("13800138000", ctx)
+            self.assertNotIn("token", ctx)
+            self.assertNotIn("gmail.com", ctx)
+
+    def test_delegate_aborts_if_account_drifts_before_send(self) -> None:
+        with mock.patch.object(bridge, "_ui_lock"), \
+             mock.patch.object(bridge, "_find_gemini_window", return_value={"pid": 1, "window_id": 2}), \
+             mock.patch.object(bridge, "_detect_current_gemini_account_key", side_effect=["slot:user1", "slot:user2"]), \
+             mock.patch.object(bridge, "_get_tree", return_value=("s1", "[1] AXTextArea\n[2] AXButton (提交)", {})), \
+             mock.patch.object(bridge, "_is_generating", return_value=False), \
+             mock.patch.object(bridge, "_extract_last_reply", return_value=""), \
+             mock.patch.object(bridge, "_cua_call", return_value={"ok": True}):
+            res = bridge.gemini_delegate(prompt="hello", wait=False)
+            self.assertFalse(res.get("ok"))
+            self.assertIn("账号已变化", res.get("error", ""))
 
 
 if __name__ == "__main__":
