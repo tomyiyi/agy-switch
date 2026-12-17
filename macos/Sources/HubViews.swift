@@ -334,43 +334,7 @@ struct GovernanceHubView: View {
     }
 }
 
-// MARK: - ⑤ 系统维护（18 项防风控体检 / 本机用量看板）
-struct HealthHubView: View {
-    @ObservedObject var store: SwitchStore
-    @State private var subTab: SubTab = .doctor
-
-    enum SubTab: String, Identifiable {
-        case doctor
-        case analytics
-        var id: String { rawValue }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HubSegmentBar(
-                title: "系统维护",
-                items: [
-                    (.doctor, "18 项防风控体检"),
-                    (.analytics, "本机用量看板"),
-                ],
-                selection: $subTab
-            )
-
-            Group {
-                switch subTab {
-                case .doctor:
-                    DoctorView(store: store)
-                case .analytics:
-                    AnalyticsView(store: store)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .background(Theme.canvasBg)
-    }
-}
-
-// MARK: - ⑥ 设置（系统设置 / 关于与更新）
+// MARK: - 设置（系统设置 / 关于与更新，通过侧栏底部 ⌘, Sheet 打开）
 struct SettingsHubView: View {
     @ObservedObject var store: SwitchStore
     @State private var subTab: SubTab = .settings

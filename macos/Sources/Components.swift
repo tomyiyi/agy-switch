@@ -1316,6 +1316,16 @@ struct QuickSwitchHUDView: View {
                 }
                 .buttonStyle(.plain)
 
+                Button(action: {
+                    QuotaBurnStore.shared.copyCompactPrompt()
+                    onDismiss()
+                }) {
+                    Label("/compact", systemImage: "scissors")
+                        .font(.system(size: 11))
+                        .foregroundColor(DS.brandBlue)
+                }
+                .buttonStyle(.plain)
+
                 let tbOnline = store.status?.tb3_online ?? false
                 HStack(spacing: 4) {
                     Circle()

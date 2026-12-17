@@ -20,6 +20,17 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 MAX_HANDOFF_CHARS = 800
+MAX_HANDOFF_UTF8_BYTES = 2000
+
+
+def _truncate_utf8_bytes(text: str, max_bytes: int, suffix: str = "\n…(已截断≤2KB)") -> str:
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    suffix_bytes = suffix.encode("utf-8")
+    budget = max(32, max_bytes - len(suffix_bytes))
+    clipped = raw[:budget].decode("utf-8", errors="ignore").rstrip()
+    return clipped + suffix
 
 # 敏感片段脱敏正则（绝不把任何密钥/Token/Cookie 写进交接文件）
 _SECRET_PATTERNS = [
@@ -178,8 +189,10 @@ def generate_handoff(
     to_account: str = "",
     write_file: bool = True,
     max_chars: int = MAX_HANDOFF_CHARS,
+    max_bytes: int = MAX_HANDOFF_UTF8_BYTES,
+    private_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """生成 <=800 字的 .agy_handoff.md 并输出极简冷启动恢复提示词。"""
+    """生成严格 <=800 字且 <=2KB UTF-8 的私有 0600 交接单，写后回读验真。"""
     ts_str = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
     latest_tp = _find_latest_transcript(instance_dir)
     tail = _extract_transcript_tail(latest_tp)
@@ -191,6 +204,7 @@ def generate_handoff(
     lines: List[str] = [
         f"# AGY 无损交接 ({ts_str})",
         f"- 切号：{from_lbl} → {to_lbl}",
+        f"- 来源会话：`{tail['session_id'] or 'unknown'}`",
         f"- 工作区：`{workspace_dir}`" + (f" (`{git_info['branch']}`)" if git_info["branch"] else ""),
     ]
 
@@ -214,37 +228,76 @@ def generate_handoff(
     lines.append("- 续接要求：直接读取本文件续做，不要全仓重扫；优先改动上述涉及文件。")
 
     content = "\n".join(lines).strip()
-    limit = max(200, int(max_chars))
-    if len(content) > limit:
-        content = content[: limit - 12].rstrip() + "\n…(已截断≤800字)"
+    limit_chars = max(200, int(max_chars))
+    if len(content) > limit_chars:
+        content = content[: limit_chars - 12].rstrip() + "\n…(已截断≤800字)"
+    content = _truncate_utf8_bytes(content, max(256, int(max_bytes)))
 
-    handoff_path = workspace_dir / ".agy_handoff.md"
+    # 优先写入私有 0700 目录（防污染项目 git 工作区），未传 private_dir 时兼容原工作区路径
+    if private_dir is not None:
+        target_dir = private_dir
+        handoff_path = target_dir / "latest_handoff.md"
+    else:
+        target_dir = workspace_dir
+        handoff_path = workspace_dir / ".agy_handoff.md"
+
     written = False
-    if write_file and workspace_dir.is_dir():
-        tmp_path = workspace_dir / f".agy_handoff.md.tmp.{os.getpid()}"
-        try:
-            tmp_path.write_text(content + "\n", encoding="utf-8")
-            os.replace(str(tmp_path), str(handoff_path))
-            written = True
-        finally:
-            if tmp_path.exists():
+    verified = False
+    write_error = ""
+    if write_file:
+        if private_dir is not None:
+            try:
+                target_dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(str(target_dir), 0o700)
+            except OSError as exc:
+                write_error = f"无法创建私有交接目录: {exc}"
+        if not write_error and not target_dir.is_dir():
+            write_error = f"目标目录不存在: {target_dir}"
+        if not write_error:
+            tmp_path = target_dir / f".agy_handoff.tmp.{os.getpid()}"
+            payload_bytes = (content + "\n").encode("utf-8")
+            try:
+                fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 try:
-                    tmp_path.unlink()
-                except OSError:
-                    pass
+                    os.write(fd, payload_bytes)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                os.replace(str(tmp_path), str(handoff_path))
+                os.chmod(str(handoff_path), 0o600)
+                written = True
+                # 写后回读验真
+                verified = handoff_path.read_bytes() == payload_bytes
+            except OSError as exc:
+                write_error = f"写入交接单失败: {exc}"
+            finally:
+                if tmp_path.exists():
+                    try:
+                        tmp_path.unlink()
+                    except OSError:
+                        pass
 
     cold_start_prompt = (
         f"请只读 `{handoff_path}` 后直接续做当前任务（不要重扫整个代码库，直接围绕交接文件中列出的目标与改动文件推进）。"
     )
 
+    ok = (not write_file) or (written and verified)
     return {
-        "ok": True,
+        "ok": ok,
+        "status": "written" if (written and verified) else ("dry_run" if not write_file else "write_failed"),
+        "error": write_error,
         "handoff_path": str(handoff_path),
         "written": written,
+        "verified": verified,
         "char_count": len(content),
-        "max_chars": limit,
+        "byte_count": len(content.encode("utf-8")),
+        "max_chars": limit_chars,
+        "max_bytes": int(max_bytes),
         "content": content,
         "cold_start_prompt": cold_start_prompt,
+        "from_account": from_lbl,
+        "to_account": to_lbl,
+        "workspace": str(workspace_dir),
         "source_session_id": tail["session_id"],
         "git_branch": git_info["branch"],
     }

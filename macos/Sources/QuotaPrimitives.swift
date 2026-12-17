@@ -60,6 +60,8 @@ struct OffloadGeminiResultPayload: Codable {
 
 @MainActor
 final class SavingsBridgeStore: ObservableObject {
+    static let shared = SavingsBridgeStore()
+
     @Published var summary: SavingsSummaryPayload?
     @Published var isLoading: Bool = false
     @Published var isOffloading: Bool = false
@@ -101,6 +103,14 @@ final class SavingsBridgeStore: ObservableObject {
             try proc.run()
         } catch {
             return (-1, Data(), error.localizedDescription)
+        }
+        let deadline = Date().addingTimeInterval(15.0)
+        while proc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if proc.isRunning {
+            proc.terminate()
+            return (-2, Data(), "省额统计子进程超时 (15s)")
         }
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
         let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
@@ -192,7 +202,7 @@ final class SavingsBridgeStore: ObservableObject {
 // MARK: - 复用原语 1：省额中心顶部 3 战果 KPI + Gemini App 外包分流阀
 
 struct SavingsKpiRibbon: View {
-    @StateObject private var bridgeStore = SavingsBridgeStore()
+    @ObservedObject private var bridgeStore = SavingsBridgeStore.shared
     @State private var isDropTargeted = false
 
     private func fmtK(_ tokens: Int) -> String {
@@ -209,39 +219,41 @@ struct SavingsKpiRibbon: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 kpiTile(
-                    icon: "sparkles",
+                    icon: "checkmark.seal.fill",
                     color: Theme.statusOk,
-                    title: "今日累计省额",
-                    value: fmtK(bridgeStore.summary?.total_saved_tokens_today ?? 0),
-                    sub: "MCP 降噪 + Gemini 分流 + rtk"
+                    title: "RTK 实测累计省额",
+                    value: fmtK(bridgeStore.summary?.rtk.saved_tokens ?? 0),
+                    sub: (bridgeStore.summary?.rtk.available ?? false)
+                        ? "已实测拦截 \(bridgeStore.summary?.rtk.commands ?? 0) 条命令"
+                        : "RTK 未就绪"
                 )
                 kpiTile(
                     icon: "slider.horizontal.below.rectangle",
                     color: Theme.accent,
-                    title: "MCP 裁剪降噪",
+                    title: "MCP 估算降噪",
                     value: "-\(fmtK(bridgeStore.summary?.mcp_noise_reduction.saved_per_turn ?? 0))/轮",
-                    sub: "当前底噪 \(fmtK(bridgeStore.summary?.mcp_noise_reduction.current_est_tokens ?? 0))/轮"
+                    sub: "估算底噪 \(fmtK(bridgeStore.summary?.mcp_noise_reduction.current_est_tokens ?? 0))/轮"
                 )
                 kpiTile(
-                    icon: "paperplane.circle.fill",
+                    icon: "doc.text.magnifyingglass",
                     color: DS.brandPurple,
-                    title: "Gemini 外包 + rtk",
-                    value: "\(bridgeStore.summary?.gemini_offload.count_total ?? 0) 次分流",
-                    sub: "简报 \(bridgeStore.summary?.gemini_offload.briefs_count ?? 0) 份 · rtk 省 \(fmtK(bridgeStore.summary?.rtk.saved_tokens ?? 0))"
+                    title: "私有精简简报",
+                    value: "\(bridgeStore.summary?.gemini_offload.briefs_count ?? 0) 份 (<2KB)",
+                    sub: "估算减负 \(fmtK(bridgeStore.summary?.gemini_offload.saved_tokens_total ?? 0)) tokens"
                 )
             }
             .fixedSize(horizontal: false, vertical: true)
 
-            // Gemini App 省额分流快捷阀（支持一键剪贴板外包 + 拖放文件）
+            // 本地脱敏精简简报快捷阀（支持一键剪贴板 + 聚合多文件拖放，私有 0700 目录落盘）
             HStack(spacing: 10) {
                 Image(systemName: "tray.and.arrow.up")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(isDropTargeted ? Theme.statusOk : Theme.accent)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("AGY ↔ 本机 Gemini App 省额分流阀")
+                    Text("本地大日志 / 文档精简简报阀（私有 0600 落盘）")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(Theme.textPrimary)
-                    Text(isDropTargeted ? "松手立即压缩并落盘到 .agy_briefs/" : "将大日志/文档拖放到此处，或一键把剪贴板外包提炼为 <2KB 简报")
+                    Text(isDropTargeted ? "松手聚合压缩为 <2KB 私有简报" : "拖放一个或多个大日志/文档，或一键将剪贴板脱敏提炼为 <2KB 私有简报")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
@@ -253,7 +265,7 @@ struct SavingsKpiRibbon: View {
                     HStack(spacing: 4) {
                         Image(systemName: "doc.on.clipboard")
                             .font(.system(size: 11, weight: .semibold))
-                        Text(bridgeStore.isOffloading ? "提炼中…" : "外包剪贴板")
+                        Text(bridgeStore.isOffloading ? "提炼中…" : "生成本地简报")
                             .font(.system(size: 11.5, weight: .semibold))
                     }
                     .foregroundStyle(.white)
@@ -289,12 +301,25 @@ struct SavingsKpiRibbon: View {
                     )
             )
             .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
+                let group = DispatchGroup()
+                final class CollectedURLs: @unchecked Sendable {
+                    private let lock = NSLock()
+                    private var urls: [URL] = []
+                    func append(_ url: URL) { lock.lock(); urls.append(url); lock.unlock() }
+                    func snapshot() -> [URL] { lock.lock(); defer { lock.unlock() }; return urls }
+                }
+                let bag = CollectedURLs()
                 for provider in providers {
+                    group.enter()
                     _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                        guard let url else { return }
-                        Task { @MainActor in
-                            bridgeStore.offloadFiles([url], liveDispatch: false)
-                        }
+                        if let url { bag.append(url) }
+                        group.leave()
+                    }
+                }
+                group.notify(queue: .main) {
+                    let all = bag.snapshot()
+                    if !all.isEmpty {
+                        bridgeStore.offloadFiles(all, liveDispatch: false)
                     }
                 }
                 return true
@@ -352,8 +377,8 @@ struct SavingsKpiRibbon: View {
 
 struct CompactMenuBarQuotaStrip: View {
     @ObservedObject var store: SwitchStore
-    @StateObject private var burnStore = QuotaBurnStore()
-    @StateObject private var bridgeStore = SavingsBridgeStore()
+    @ObservedObject private var burnStore = QuotaBurnStore.shared
+    @ObservedObject private var bridgeStore = SavingsBridgeStore.shared
 
     private var activeAccountId: String {
         store.status?.accounts.first(where: { $0.running })?.id ?? ""
@@ -396,15 +421,16 @@ struct CompactMenuBarQuotaStrip: View {
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
 
-                // Row 3: Eco / Dev / Full 模式一键切换 + 底噪数字
+                // Row 3: Eco / Dev / Full 模式一键切换 + 底噪数字（严格区分读写目标）
                 let curMode = p.mcp_mode?.semantic_mode ?? "custom"
-                let target = p.mcp_mode?.target ?? "master"
+                let writeTarget = p.mcp_mode?.write_target ?? ""
+                let writeAllowed = p.mcp_mode?.write_allowed ?? false
                 let estK = Double(p.mcp_mode?.est_tokens_per_turn ?? 0) / 1000.0
                 HStack(spacing: 6) {
                     HStack(spacing: 2) {
-                        miniModeBtn("eco-code", "Eco", curMode, target)
-                        miniModeBtn("dev", "Dev", curMode, target)
-                        miniModeBtn("full", "Full", curMode, target)
+                        miniModeBtn("eco-code", "Eco", curMode, writeTarget, writeAllowed)
+                        miniModeBtn("dev", "Dev", curMode, writeTarget, writeAllowed)
+                        miniModeBtn("full", "Full", curMode, writeTarget, writeAllowed)
                     }
                     .padding(2)
                     .background(Capsule().fill(Theme.subtleBg))
@@ -417,7 +443,7 @@ struct CompactMenuBarQuotaStrip: View {
                         .lineLimit(1)
                 }
 
-                // Row 4: 黄金 /compact + 外包 Gemini 快捷按钮
+                // Row 4: 黄金 /compact + 生成本地简报快捷按钮
                 HStack(spacing: 6) {
                     Button {
                         burnStore.copyCompactPrompt()
@@ -439,9 +465,9 @@ struct CompactMenuBarQuotaStrip: View {
                         bridgeStore.offloadClipboard(liveDispatch: false)
                     } label: {
                         HStack(spacing: 3) {
-                            Image(systemName: "paperplane.fill")
+                            Image(systemName: "doc.text.magnifyingglass")
                                 .font(.system(size: 10, weight: .semibold))
-                            Text(bridgeStore.isOffloading ? "提炼中…" : "外包 Gemini")
+                            Text(bridgeStore.isOffloading ? "提炼中…" : "生成本地简报")
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
                         .foregroundStyle(DS.brandPurple)
@@ -483,16 +509,14 @@ struct CompactMenuBarQuotaStrip: View {
                 )
         )
         .onAppear {
-            if burnStore.payload == nil {
-                burnStore.refresh(accountId: activeAccountId)
-            }
+            burnStore.refresh(accountId: activeAccountId)
         }
     }
 
-    private func miniModeBtn(_ id: String, _ title: String, _ cur: String, _ target: String) -> some View {
+    private func miniModeBtn(_ id: String, _ title: String, _ cur: String, _ writeTarget: String, _ writeAllowed: Bool) -> some View {
         let active = cur == id
         return Button {
-            burnStore.applySemanticMode(id, target: target)
+            burnStore.applySemanticMode(id, writeTarget: writeTarget, writeAllowed: writeAllowed)
         } label: {
             Text(title)
                 .font(.system(size: 10, weight: active ? .semibold : .medium))

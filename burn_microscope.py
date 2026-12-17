@@ -31,8 +31,10 @@ CACHE_TTL_SEC = 300
 CACHE_TTL_WARN_SEC = 255
 CACHE_WARM_CONTEXT_THRESHOLD = 60_000
 
-# 默认 5h 窗口 WBU 预算参考（允许本地按校准值覆盖）
-DEFAULT_5H_WBU_BUDGET = 2_000_000.0
+# 默认 5h 窗口 WBU 预算参考（G4/Pro 起步 4_000_000，允许本地校准覆盖）
+DEFAULT_5H_WBU_BUDGET = 4_000_000.0
+# 未来时间戳容忍偏差（秒）
+FUTURE_TS_TOLERANCE_SEC = 60.0
 
 # 默认模型档位系数 M_tier（按词边界/连字符段匹配，避免 "gemini" 误命中 "mini"）
 MODEL_TIER_RULES: List[Tuple[Tuple[str, ...], float, str]] = [
@@ -270,6 +272,9 @@ def analyze_transcript_streams(
     total_turns = 0
     total_user_turns = 0
     wbu_events: List[Tuple[float, float]] = []
+    seen_event_keys = set()
+    skipped_future_events = 0
+    skipped_duplicate_events = 0
 
     # 5 桶归因累计
     cache_cliff_wbu = 0.0
@@ -315,6 +320,10 @@ def analyze_transcript_streams(
             ts = _parse_ts(rec.get("created_at") or rec.get("timestamp") or rec.get("ts"))
             if ts is None:
                 continue
+            # 过滤未来时间戳（时钟异常或合成脏数据），严禁污染 5h 滑动窗
+            if ts > now + FUTURE_TS_TOLERANCE_SEC:
+                skipped_future_events += 1
+                continue
 
             in_5h = ts >= cutoff
 
@@ -348,6 +357,20 @@ def analyze_transcript_streams(
 
             # PLANNER_RESPONSE / assistant 事件
             inp, cc, cr, out, explicit_cc = _extract_token_fields(rec)
+            # 事件去重：防止同一 step/时间戳在日志重放或重复流中被双倍计入
+            dedup_key = (
+                session_id,
+                rec.get("step_index"),
+                round(ts, 3),
+                inp,
+                cc,
+                cr,
+                out,
+            )
+            if dedup_key in seen_event_keys:
+                skipped_duplicate_events += 1
+                continue
+            seen_event_keys.add(dedup_key)
             model = str(rec.get("model") or "")
             m_tier, tier_lbl = model_tier_info(model, tier_overrides)
 
@@ -543,16 +566,22 @@ def analyze_transcript_streams(
         cache_ttl_label = "缓存已冷却（建议 /compact）"
 
     budget = max(1.0, float(window_budget_wbu))
-    used_pct_5h = min(100.0, round(total_wbu / budget * 100.0, 1))
-    remain_pct_5h = max(0.0, round(100.0 - used_pct_5h, 1))
+    has_data = total_turns > 0
+    used_pct_5h = min(100.0, round(total_wbu / budget * 100.0, 1)) if has_data else 0.0
+    remain_pct_5h = max(0.0, round(100.0 - used_pct_5h, 1)) if has_data else 100.0
     rolling = compute_rolling_5h_release(wbu_events, now, window_budget_wbu=budget)
 
-    # 仅在用户在岗且余量 <= 20% 时才拉响防误报低额警报
-    should_alert_low_quota = bool(is_actively_working and remain_pct_5h <= 20.0)
+    # 仅在用户在岗且有真实日志且余量 <= 20% 时才拉响防误报低额警报
+    should_alert_low_quota = bool(has_data and is_actively_working and remain_pct_5h <= 20.0)
 
     return {
         "ok": True,
-        "schema_version": "burn_microscope_v1",
+        "schema_version": "burn_microscope_v2",
+        "is_estimated": True,
+        "data_status": "ok" if has_data else "no_logs",
+        "budget_source": "custom_or_calibrated" if abs(budget - DEFAULT_5H_WBU_BUDGET) > 1.0 else "default_4m",
+        "skipped_future_events": skipped_future_events,
+        "skipped_duplicate_events": skipped_duplicate_events,
         "analyzed_at": datetime.datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds"),
         "window_sec": WINDOW_5H_SEC,
         "total_wbu_5h": round(total_wbu, 1),

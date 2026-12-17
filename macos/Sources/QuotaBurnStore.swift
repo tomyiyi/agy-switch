@@ -64,6 +64,9 @@ struct McpModeEstimateInfo: Codable {
     let ok: Bool
     let status: String
     let target: String
+    let read_target: String?
+    let write_allowed: Bool?
+    let write_target: String?
     let est_tokens_per_turn: Int
     let enabled_count: Int?
     let disabled_count: Int?
@@ -76,6 +79,8 @@ struct McpModeEstimateInfo: Codable {
 struct BurnMicroscopePayload: Codable {
     let ok: Bool
     let schema_version: String
+    let is_estimated: Bool?
+    let data_status: String?
     let account_id: String
     let scanned_sessions: Int
     let total_wbu_5h: Double
@@ -118,12 +123,42 @@ struct McpModeApplyPayload: Codable {
 
 @MainActor
 final class QuotaBurnStore: ObservableObject {
+    static let shared = QuotaBurnStore()
+
     @Published var payload: BurnMicroscopePayload?
     @Published var isLoading: Bool = false
     @Published var isSwitchingMode: Bool = false
     @Published var isPreparingHandoff: Bool = false
     @Published var errorMessage: String = ""
     @Published var statusFeedback: String = ""
+
+    private var refreshGeneration: Int = 0
+    private var lastNotifiedFullGuardKey: String = ""
+    private var fullGuardTimer: Timer?
+
+    init() {
+        // 仅在 full_guard.active 时 5 分钟纯本地只读复核，首次超 45 分钟发一次去重系统通知（绝不自动回切）
+        fullGuardTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let p = self.payload, p.mcp_mode?.full_guard.active == true else { return }
+                self.refresh(accountId: p.account_id)
+            }
+        }
+    }
+
+    private func emitOneShotFullGuardNotificationIfNeeded(_ p: BurnMicroscopePayload) {
+        guard let fg = p.mcp_mode?.full_guard, fg.should_remind_fallback else { return }
+        let key = "\(p.account_id):\(fg.elapsed_min / 45)"
+        guard key != lastNotifiedFullGuardKey else { return }
+        lastNotifiedFullGuardKey = key
+        let msg = (fg.message ?? "Full 重型模式已超过 45 分钟，建议退回 Eco-Code").replacingOccurrences(of: "\"", with: "'")
+        Task.detached(priority: .utility) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = ["-e", "display notification \"\(msg)\" with title \"AGY Switch 省额守卫\""]
+            try? proc.run()
+        }
+    }
 
     private nonisolated static func locateServerScript() -> String {
         if let resPath = Bundle.main.resourcePath {
@@ -164,6 +199,15 @@ final class QuotaBurnStore: ObservableObject {
             return (-1, Data(), error.localizedDescription)
         }
 
+        let deadline = Date().addingTimeInterval(15.0)
+        while proc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if proc.isRunning {
+            proc.terminate()
+            return (-2, Data(), "本地分析子进程超时 (15s)")
+        }
+
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
         let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
@@ -172,7 +216,8 @@ final class QuotaBurnStore: ObservableObject {
     }
 
     func refresh(accountId: String = "") {
-        guard !isLoading else { return }
+        refreshGeneration += 1
+        let gen = refreshGeneration
         isLoading = true
         errorMessage = ""
 
@@ -184,6 +229,8 @@ final class QuotaBurnStore: ObservableObject {
         Task.detached(priority: .userInitiated) {
             let res = Self.runCLI(args)
             await MainActor.run {
+                // 切号竞态保护：只接收最新一代请求回执，丢弃过期结果
+                guard gen == self.refreshGeneration else { return }
                 self.isLoading = false
                 guard res.exitCode == 0, !res.stdout.isEmpty else {
                     self.errorMessage = res.stderr.isEmpty ? "烧额显微镜读取失败 (exit \(res.exitCode))" : res.stderr
@@ -193,6 +240,7 @@ final class QuotaBurnStore: ObservableObject {
                     let decoded = try JSONDecoder().decode(BurnMicroscopePayload.self, from: res.stdout)
                     self.payload = decoded
                     self.errorMessage = ""
+                    self.emitOneShotFullGuardNotificationIfNeeded(decoded)
                 } catch {
                     self.errorMessage = "烧额快照解码失败：\(error.localizedDescription)"
                 }
@@ -211,12 +259,17 @@ final class QuotaBurnStore: ObservableObject {
         statusFeedback = "已复制黄金 /compact 指令，回到对话框直接粘贴发送"
     }
 
-    func applySemanticMode(_ mode: String, target: String = "master", onDone: ((String) -> Void)? = nil) {
+    func applySemanticMode(_ mode: String, writeTarget: String, writeAllowed: Bool, onDone: ((String) -> Void)? = nil) {
+        guard writeAllowed, !writeTarget.isEmpty else {
+            let msg = "当前账号共享主模板（只读回退），请前往「省额中心」显式选择主模板调整"
+            errorMessage = msg
+            onDone?(msg)
+            return
+        }
         guard !isSwitchingMode else { return }
         isSwitchingMode = true
         errorMessage = ""
-        let resolvedTarget = target.isEmpty ? "master" : target
-        let args = ["--cli-mcp-mode", mode, "--profile-target", resolvedTarget]
+        let args = ["--cli-mcp-mode", mode, "--profile-target", writeTarget]
 
         Task.detached(priority: .userInitiated) {
             let res = Self.runCLI(args)
@@ -233,12 +286,17 @@ final class QuotaBurnStore: ObservableObject {
                     if decoded.ok {
                         let delta = decoded.delta_est_tokens ?? 0
                         let deltaText = delta > 0
-                            ? String(format: "，每轮降噪 -%.1fK", Double(delta) / 1000.0)
+                            ? String(format: "，每轮预计降噪 -%.1fK", Double(delta) / 1000.0)
                             : ""
-                        let msg = "已切换至 \(mode)\(deltaText)（新开会话生效）"
+                        let restartHint = (decoded.requires_restart ?? true) ? "（已写盘，需重启当前 Antigravity 生效）" : "（已生效）"
+                        let msg = "已写入 \(mode)\(deltaText)\(restartHint)"
                         self.statusFeedback = msg
                         onDone?(msg)
                         self.refresh(accountId: self.payload?.account_id ?? "")
+                    } else if decoded.status.contains("instance_active") {
+                        let msg = "该账号正在运行中（空闲门禁保护）：请先退出该账号或「交接并切号」后再切模式"
+                        self.errorMessage = msg
+                        onDone?(msg)
                     } else {
                         let msg = "模式切换未执行：\(decoded.status)"
                         self.errorMessage = msg

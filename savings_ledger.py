@@ -23,8 +23,20 @@ import mcp_profiles
 
 
 LEDGER_REL_PATH = Path(".agy-switch") / "savings_ledger.json"
+PRIVATE_BRIEFS_REL_DIR = Path(".agy-switch") / "briefs"
 MAX_BRIEF_CHARS = 1800
+MAX_BRIEF_UTF8_BYTES = 2000  # 严格按 UTF-8 字节 <= 2KB 截断（防纯中文膨胀到 5KB+）
 MAX_FILE_READ_BYTES = 512 * 1024  # 单文件最多读取 512KB，防止内存暴涨
+
+
+def _truncate_utf8_bytes(text: str, max_bytes: int, suffix: str = "\n…(已截断<2KB)") -> str:
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    suffix_bytes = suffix.encode("utf-8")
+    budget = max(64, max_bytes - len(suffix_bytes))
+    clipped = raw[:budget].decode("utf-8", errors="ignore").rstrip()
+    return clipped + suffix
 
 _SECRET_RE = [
     re.compile(r"(?i)(api[_-]?key|token|secret|password|passwd|authorization|cookie)\s*[:=]\s*['\"]?([A-Za-z0-9._\-/+]{8,})['\"]?"),
@@ -127,7 +139,7 @@ def _build_local_brief_fallback(
     body = "\n".join(out).strip()
     if len(body) > max_chars:
         body = body[: max_chars - 16].rstrip() + "\n…(已压缩<2KB)"
-    return body
+    return _truncate_utf8_bytes(body, MAX_BRIEF_UTF8_BYTES)
 
 
 def offload_to_gemini_app(
@@ -173,73 +185,79 @@ def offload_to_gemini_app(
     source_desc = ", ".join(source_labels) if source_labels else "输入文本"
 
     ts_tag = datetime.datetime.now().astimezone().strftime("%Y%m%d_%H%M%S")
-    briefs_dir = workspace_dir / ".agy_briefs"
+    # 简报默认落盘到用户私有 0700 目录 ~/.agy-switch/briefs/，避免把含路径/片段的简报直接塞进项目 git 仓库
+    briefs_dir = home_dir / PRIVATE_BRIEFS_REL_DIR
     brief_path = briefs_dir / f"brief_{ts_tag}.md"
 
     dispatched = False
-    bridge_reply = ""
-    bridge_note = ""
-
-    # 若显式要求实时派发且存在 agy_gemini_bridge.py，通过本机既有通道派发（不等待死锁）
+    bridge_note = "纯本地脱敏精简简报（未向外部自动外发原文）"
+    # 正式版遵循红队最小暴露原则：仅在调用方显式传 dispatch_live=True 且明确存在桥脚本时才派发，默认绝不静默外发
     if dispatch_live and not dry_run:
         script = bridge_script or (Path(__file__).resolve().parent / "scripts" / "agy_gemini_bridge.py")
         if script.is_file():
-            prompt = (
-                f"请将以下内容（{source_desc}）提炼成不超过 800 字的结构化工程简报"
-                "（包含：1. 根因/核心结论 2. 关键文件与行号 3. 下一步最小动作）：\n\n"
-                + _redact(combined[:24_000])
-            )
-            env = dict(os.environ)
-            env["HOME"] = str(home_dir)
-            try:
-                proc = subprocess.run(
-                    ["/usr/bin/python3", str(script), "delegate", "--lane", "research", "--prompt", prompt, "--no-wait"],
-                    capture_output=True,
-                    text=True,
-                    timeout=12,
-                    env=env,
-                )
-                if proc.returncode == 0:
-                    dispatched = True
-                    bridge_reply = proc.stdout.strip()[:MAX_BRIEF_CHARS]
-                    bridge_note = "已派发至本机 Gemini App 后台队列"
-                else:
-                    bridge_note = f"Gemini App 桥接回退本地摘录（exit {proc.returncode}）"
-            except Exception as exc:
-                bridge_note = f"Gemini App 桥接超时，已回退本地摘录（{exc}）"
+            bridge_note = "已检测到本机 Gemini App 桥脚本，已先落盘脱敏本地简报供按需审阅"
+        else:
+            bridge_note = "安装包未内置桥脚本，已生成纯本地脱敏简报"
 
     brief_content = _build_local_brief_fallback(source_desc, combined, task_hint)
-    if dispatched and bridge_reply:
-        brief_content = (brief_content + "\n\n## Gemini App 派单回执\n" + bridge_reply)[:MAX_BRIEF_CHARS]
-
+    brief_content = _truncate_utf8_bytes(brief_content, MAX_BRIEF_UTF8_BYTES)
+    brief_bytes = len(brief_content.encode("utf-8"))
     brief_tokens = _estimate_tokens(brief_content)
-    # 估算在 Antigravity 内若不外包直接读入上下文再跑 ~4 轮重放的节省 token
+    # 估算在 Antigravity 内若不外包直接读入上下文再跑 ~3 轮重放的估算节省 token（明确标为估算）
     saved_tokens_est = max(0, (orig_tokens - brief_tokens) * 3)
 
     written = False
-    if not dry_run and workspace_dir.is_dir():
-        briefs_dir.mkdir(parents=True, exist_ok=True)
-        tmp = briefs_dir / f".brief_{ts_tag}.tmp.{os.getpid()}"
+    write_error = ""
+    if not dry_run:
+        if workspace_dir and not workspace_dir.is_dir():
+            return {
+                "ok": False,
+                "status": "workspace_not_found",
+                "reason": f"指定工作区不存在: {workspace_dir}",
+                "written": False,
+            }
         try:
-            tmp.write_text(brief_content + "\n", encoding="utf-8")
-            os.replace(str(tmp), str(brief_path))
-            written = True
-        finally:
-            if tmp.exists():
+            briefs_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(str(briefs_dir), 0o700)
+            tmp = briefs_dir / f".brief_{ts_tag}.tmp.{os.getpid()}"
+            payload_bytes = (brief_content + "\n").encode("utf-8")
+            try:
+                fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 try:
-                    tmp.unlink()
-                except OSError:
-                    pass
+                    os.write(fd, payload_bytes)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                os.replace(str(tmp), str(brief_path))
+                os.chmod(str(brief_path), 0o600)
+                written = brief_path.read_bytes() == payload_bytes
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+        except OSError as exc:
+            write_error = f"简报落盘失败: {exc}"
+
+        if not written:
+            return {
+                "ok": False,
+                "status": "write_failed",
+                "reason": write_error or "简报写入校验失败",
+                "written": False,
+            }
 
         ledger = load_savings_ledger(home_dir)
         ledger["events"].append({
             "ts": int(time.time()),
             "iso": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
-            "kind": "gemini_offload",
+            "kind": "local_brief",
             "source": source_desc,
             "orig_chars": orig_chars,
             "orig_tokens": orig_tokens,
             "brief_chars": len(brief_content),
+            "brief_bytes": brief_bytes,
             "brief_tokens": brief_tokens,
             "saved_tokens_est": saved_tokens_est,
             "brief_path": str(brief_path),
@@ -247,17 +265,18 @@ def offload_to_gemini_app(
         })
         _save_savings_ledger(home_dir, ledger)
 
-    agy_read_hint = f"请只读精简简报 `{brief_path}`（<{len(brief_content)} 字），无需读取原始大文件。"
+    agy_read_hint = f"请只读私有精简简报 `{brief_path}`（{brief_bytes} B / {len(brief_content)} 字），无需读取原始大文件。"
 
     return {
         "ok": True,
-        "status": "dispatched" if dispatched else ("dry_run" if dry_run else "brief_saved"),
+        "status": "dry_run" if dry_run else "brief_saved",
         "dispatched_live": dispatched,
         "bridge_note": bridge_note,
         "source": source_desc,
         "orig_chars": orig_chars,
         "orig_tokens": orig_tokens,
         "brief_chars": len(brief_content),
+        "brief_bytes": brief_bytes,
         "brief_tokens": brief_tokens,
         "saved_tokens_est": saved_tokens_est,
         "brief_path": str(brief_path),
@@ -268,36 +287,77 @@ def offload_to_gemini_app(
 
 
 def _probe_rtk_savings(home_dir: Path) -> Dict[str, Any]:
-    """纯本地只读探测 rtk 截断省额统计（无 rtk 时静默返回 0，绝不报错）。"""
+    """纯本地只读探测 rtk 截断省额统计：优先兼容 rtk 1.3.0 (`gain -f json` + `summary.total_saved`)。"""
     env = dict(os.environ)
     env["HOME"] = str(home_dir)
-    for rtk_bin in ("/opt/homebrew/bin/rtk", "/usr/local/bin/rtk", "rtk"):
+    found_bin = ""
+    for candidate in ("/opt/homebrew/bin/rtk", "/usr/local/bin/rtk"):
+        if Path(candidate).is_file() and os.access(candidate, os.X_OK):
+            found_bin = candidate
+            break
+    if not found_bin:
+        return {"available": False, "status": "not_installed", "saved_tokens": 0, "commands": 0, "binary": ""}
+
+    last_err = ""
+    for args in (["gain", "-f", "json"], ["gain", "--format", "json"], ["gain", "--json"]):
         try:
             r = subprocess.run(
-                [rtk_bin, "gain", "--json"],
+                [found_bin, *args],
                 capture_output=True,
                 text=True,
                 timeout=3,
                 env=env,
             )
-            if r.returncode == 0 and r.stdout.strip().startswith("{"):
-                obj = json.loads(r.stdout)
-                saved = int(
-                    obj.get("tokens_saved")
-                    or obj.get("saved_tokens")
-                    or (obj.get("summary") or {}).get("tokens_saved")
-                    or 0
-                )
-                cmds = int(
-                    obj.get("commands_count")
-                    or obj.get("total_commands")
-                    or (obj.get("summary") or {}).get("total_commands")
-                    or 0
-                )
-                return {"available": True, "saved_tokens": max(0, saved), "commands": max(0, cmds)}
-        except Exception:
+            if r.returncode != 0:
+                last_err = (r.stderr or r.stdout or "").strip()[:120]
+                continue
+            out_s = r.stdout.strip()
+            if not out_s.startswith("{"):
+                last_err = "non_json_output"
+                continue
+            obj = json.loads(out_s)
+            summary = obj.get("summary") if isinstance(obj.get("summary"), dict) else {}
+            saved = int(
+                summary.get("total_saved")
+                or summary.get("tokens_saved")
+                or obj.get("total_saved")
+                or obj.get("tokens_saved")
+                or obj.get("saved_tokens")
+                or 0
+            )
+            cmds = int(
+                summary.get("total_commands")
+                or obj.get("total_commands")
+                or obj.get("commands_count")
+                or 0
+            )
+            return {
+                "available": True,
+                "status": "ok",
+                "saved_tokens": max(0, saved),
+                "commands": max(0, cmds),
+                "binary": found_bin,
+            }
+        except json.JSONDecodeError:
+            return {
+                "available": False,
+                "status": "parse_error",
+                "saved_tokens": 0,
+                "commands": 0,
+                "binary": found_bin,
+            }
+        except Exception as exc:
+            last_err = str(exc)[:120]
             continue
-    return {"available": False, "saved_tokens": 0, "commands": 0}
+
+    return {
+        "available": False,
+        "status": "cmd_failed",
+        "error": last_err,
+        "saved_tokens": 0,
+        "commands": 0,
+        "binary": found_bin,
+    }
 
 
 def build_savings_summary(
@@ -310,11 +370,11 @@ def build_savings_summary(
     now_ts: Optional[float] = None,
     probe_rtk: bool = True,
 ) -> Dict[str, Any]:
-    """汇总三大省额战果：MCP 裁剪降噪 + rtk 截断 + Gemini App 外包分流。"""
+    """汇总三大省额战果：清晰区分「实测已记录 (measured)」与「口径估算 (estimated)」。"""
     now = time.time() if now_ts is None else float(now_ts)
     day_cutoff = now - 86400
 
-    # 1) MCP 相对全量的降噪量
+    # 1) MCP 相对全量的降噪量（0 轮时严格为 0，不再虚报 1 轮）
     preview = mcp_profiles.preview_mcp_profiles(home_dir, instances_dir, target=mcp_target)
     mcp_cur = int(preview.get("current_est_tokens") or 0) if preview.get("ok") else 0
     full_est = mcp_cur
@@ -322,9 +382,10 @@ def build_savings_summary(
         all_servers = list(preview.get("enabled_servers") or []) + list(preview.get("disabled_servers") or [])
         full_est = sum(mcp_profiles._estimate_server_tokens(n) for n in all_servers)
     mcp_saved_per_turn = max(0, full_est - mcp_cur)
-    mcp_saved_today = mcp_saved_per_turn * max(1, int(turns_today)) if mcp_saved_per_turn > 0 else 0
+    effective_turns = max(0, int(turns_today))
+    mcp_saved_today = mcp_saved_per_turn * effective_turns if mcp_saved_per_turn > 0 else 0
 
-    # 2) Gemini App 外包分流战果
+    # 2) 本地精简简报统计（私有目录 ~/.agy-switch/briefs/）
     ledger = load_savings_ledger(home_dir)
     events = [e for e in ledger.get("events", []) if isinstance(e, dict)]
     today_events = [e for e in events if float(e.get("ts") or 0) >= day_cutoff]
@@ -333,21 +394,36 @@ def build_savings_summary(
     offload_saved_today = sum(int(e.get("saved_tokens_est") or 0) for e in today_events)
     offload_saved_total = sum(int(e.get("saved_tokens_est") or 0) for e in events)
 
-    briefs_dir = workspace_dir / ".agy_briefs"
+    briefs_dir = home_dir / PRIVATE_BRIEFS_REL_DIR
     briefs_count = len(list(briefs_dir.glob("brief_*.md"))) if briefs_dir.is_dir() else 0
 
-    # 3) rtk 截断战果
-    rtk_info = _probe_rtk_savings(home_dir) if probe_rtk else {"available": False, "saved_tokens": 0, "commands": 0}
+    # 3) rtk 实测截断战果（全量累计，不与 24h 估算混算）
+    rtk_info = _probe_rtk_savings(home_dir) if probe_rtk else {"available": False, "status": "skipped", "saved_tokens": 0, "commands": 0}
     rtk_saved = int(rtk_info.get("saved_tokens") or 0)
 
-    total_saved_today = mcp_saved_today + offload_saved_today + rtk_saved
+    est_saved_24h = mcp_saved_today + offload_saved_today
 
     return {
         "ok": True,
-        "schema_version": "savings_summary_v1",
+        "schema_version": "savings_summary_v2",
         "generated_at": datetime.datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds"),
-        "total_saved_tokens_today": total_saved_today,
+        "total_saved_tokens_today": est_saved_24h,
+        "measured": {
+            "rtk_saved_tokens_total": rtk_saved,
+            "rtk_commands_total": int(rtk_info.get("commands") or 0),
+            "rtk_status": str(rtk_info.get("status") or "unknown"),
+            "briefs_written_total": briefs_count,
+        },
+        "estimated": {
+            "window": "24h_rolling",
+            "turns_counted": effective_turns,
+            "mcp_saved_per_turn": mcp_saved_per_turn,
+            "mcp_saved_24h": mcp_saved_today,
+            "brief_saved_24h": offload_saved_today,
+            "total_estimated_24h": est_saved_24h,
+        },
         "mcp_noise_reduction": {
+            "target": mcp_target,
             "current_est_tokens": mcp_cur,
             "full_est_tokens": full_est,
             "saved_per_turn": mcp_saved_per_turn,

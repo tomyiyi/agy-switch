@@ -2306,6 +2306,25 @@ def list_accounts(state: dict):
                         except Exception:
                             pass
 
+        # 轻量只读 WBU 负载估算接入（仅 5h 有活跃轮次时触发，零额外空扫，真正打通 relay_strategy.py）
+        wbu_5h_val = 0.0
+        wbu_used_pct_5h = None
+        wbu_remain_5h_pct = None
+        if metrics["turns_5h"] > 0:
+            try:
+                _inst_p = MULTI_DIR / acc_id
+                _cal_wbu = (state.get("calibrated_wbu_budgets") or {}).get(acc_id)
+                _budget = float(_cal_wbu) if _cal_wbu else (
+                    burn_microscope.DEFAULT_5H_WBU_BUDGET if model_info["has_gemini4"] else 2_000_000.0
+                )
+                _bm = burn_microscope.analyze_instance_burn(_inst_p, account_id=acc_id, window_budget_wbu=_budget)
+                if _bm.get("data_status") == "ok":
+                    wbu_5h_val = float(_bm.get("total_wbu_5h") or 0.0)
+                    wbu_used_pct_5h = int(round(float(_bm.get("used_pct_5h") or 0.0)))
+                    wbu_remain_5h_pct = int(round(float(_bm.get("remain_pct_5h") or 100.0)))
+            except Exception:
+                pass
+
         accounts.append({
             "id": acc_id,
             "label": label,
@@ -2326,6 +2345,9 @@ def list_accounts(state: dict):
             "calibrated": is_calibrated,
             "remain_5h_pct": remain_5h_pct,
             "remain_7d_pct": remain_7d_pct,
+            "wbu_5h": round(wbu_5h_val, 1),
+            "wbu_used_pct_5h": wbu_used_pct_5h,
+            "wbu_remain_5h_pct": wbu_remain_5h_pct,
             "pace_5h": pace_5h,
             "pace_5h_label": pace_5h_label,
             "model_tier": model_info["model_tier"],
@@ -6980,7 +7002,19 @@ def main():
                 time.sleep(0.4)
             time.sleep(1.2 if ready else 0.6)
             try:
-                subprocess.run(["/usr/bin/pbcopy"], input=RELAY_PROMPT, text=True, check=False, timeout=2)
+                paste_text = RELAY_PROMPT
+                # 若最近 120 秒内刚生成了新版 Smart HANDOFF，优先使用其冷启动恢复词，绝不被旧 RELAY_PROMPT 冲掉
+                _now_p = time.time()
+                _state_p = _read_state_snapshot()
+                _ws_p = Path(str(_state_p.get("workspace") or DEFAULT_WORKSPACE)).expanduser()
+                for _cand in (HOME / ".agy-switch" / "handoffs" / "latest_handoff.md", _ws_p / ".agy_handoff.md"):
+                    try:
+                        if _cand.is_file() and (_now_p - _cand.stat().st_mtime) <= 120.0:
+                            paste_text = f"请只读 `{_cand}` 后直接续做当前任务（不要重扫整个代码库，直接围绕交接文件中列出的目标与改动文件推进）。"
+                            break
+                    except OSError:
+                        continue
+                subprocess.run(["/usr/bin/pbcopy"], input=paste_text, text=True, check=False, timeout=2)
                 paste_sc = (
                     'tell application "Antigravity" to activate\n'
                     'delay 0.6\n'
@@ -7139,10 +7173,11 @@ def main():
         if args.cli_burn_microscope:
             state = _read_state_snapshot()
             running_id = args.account_id.strip() if args.account_id else ""
+            # 严格走纯只读身份探针，绝不复用可能写校准状态的 list_accounts()
             if not running_id:
                 try:
-                    _accs, _sess, detected_id, _rec = list_accounts(state)
-                    running_id = detected_id or ""
+                    _rid, _rpid = detect_running_account()
+                    running_id = _rid or ""
                 except Exception:
                     running_id = ""
             if not running_id:
@@ -7151,16 +7186,29 @@ def main():
                 running_id = burn_microscope.detect_most_recent_instance_id(MULTI_DIR)
 
             inst_dir = (MULTI_DIR / running_id) if running_id else MULTI_DIR
-            mcp_target = running_id if (running_id and (MULTI_DIR / running_id / ".gemini" / "config" / "mcp_config.json").is_file() and not (MULTI_DIR / running_id / ".gemini" / "config" / "mcp_config.json").is_symlink()) else "master"
-            mcp_est = mcp_profiles.estimate_active_mcp_schema_tokens(HOME, MULTI_DIR, target=mcp_target)
-            if not mcp_est.get("ok") and mcp_target != "master":
+            inst_mcp_cfg = (MULTI_DIR / running_id / ".gemini" / "config" / "mcp_config.json") if running_id else None
+            has_own_mcp = bool(inst_mcp_cfg and inst_mcp_cfg.is_file() and not inst_mcp_cfg.is_symlink())
+            read_target = running_id if has_own_mcp else "master"
+            mcp_est = mcp_profiles.estimate_active_mcp_schema_tokens(HOME, MULTI_DIR, target=read_target)
+            fallback_to_master = False
+            if not mcp_est.get("ok") and read_target != "master":
                 mcp_est = mcp_profiles.estimate_active_mcp_schema_tokens(HOME, MULTI_DIR, target="master")
+                read_target = "master"
+                fallback_to_master = True
+            # 严格拆开读取来源与授权写入目标：实例回退读 master 时一律只读，严禁省额卡静默覆写主模板
+            mcp_est["read_target"] = read_target
+            mcp_est["write_allowed"] = bool(has_own_mcp and not fallback_to_master)
+            mcp_est["write_target"] = running_id if (has_own_mcp and not fallback_to_master) else ""
             mcp_tokens = int(mcp_est.get("est_tokens_per_turn") or 0) if mcp_est.get("ok") else 0
+
+            cal_wbu = (state.get("calibrated_wbu_budgets") or {}).get(running_id)
+            budget_wbu = float(cal_wbu) if cal_wbu else burn_microscope.DEFAULT_5H_WBU_BUDGET
 
             burn = burn_microscope.analyze_instance_burn(
                 inst_dir,
                 account_id=running_id,
                 mcp_schema_tokens=mcp_tokens,
+                window_budget_wbu=budget_wbu,
             )
             ci = burn.get("compact_inputs") or {}
             compact_inflection = phase2_planner.evaluate_compact_inflection(
@@ -7179,10 +7227,11 @@ def main():
             state = _read_state_snapshot()
             ws = Path(args.workspace_dir.strip() or state.get("workspace") or DEFAULT_WORKSPACE).expanduser()
             acc_id = args.account_id.strip() if args.account_id else ""
+            # 严格走纯只读身份探针，保证 --dry-run 与只读路径 100% 零写盘
             if not acc_id:
                 try:
-                    _accs, _sess, detected_id, _rec = list_accounts(state)
-                    acc_id = detected_id or ""
+                    _rid, _rpid = detect_running_account()
+                    acc_id = _rid or ""
                 except Exception:
                     acc_id = ""
             if not acc_id:
@@ -7190,14 +7239,16 @@ def main():
             if not acc_id:
                 acc_id = burn_microscope.detect_most_recent_instance_id(MULTI_DIR)
             inst_dir = (MULTI_DIR / acc_id) if acc_id else MULTI_DIR
+            private_handoff_dir = HOME / ".agy-switch" / "handoffs"
             res = handoff_generator.generate_handoff(
                 inst_dir,
                 ws,
                 from_account=acc_id,
                 to_account=args.to_account.strip(),
                 write_file=not bool(args.dry_run),
+                private_dir=private_handoff_dir,
             )
-            if res.get("ok") and res.get("cold_start_prompt") and not bool(args.dry_run):
+            if res.get("ok") and res.get("written") and res.get("verified") and res.get("cold_start_prompt"):
                 try:
                     subprocess.run(["pbcopy"], input=res["cold_start_prompt"].encode("utf-8"), timeout=2, check=False)
                     res["copied_to_clipboard"] = True
@@ -7674,7 +7725,19 @@ def main():
                 return
             (ws / "HANDOFF_AUTO.md").write_bytes(src.read_bytes())
             try:
-                subprocess.run(["/usr/bin/pbcopy"], input=RELAY_PROMPT, text=True, check=False, timeout=2)
+                paste_text = RELAY_PROMPT
+                # 若最近 120 秒内刚生成了新版 Smart HANDOFF，优先使用其冷启动恢复词，绝不被旧 RELAY_PROMPT 冲掉
+                _now_p = time.time()
+                _state_p = _read_state_snapshot()
+                _ws_p = Path(str(_state_p.get("workspace") or DEFAULT_WORKSPACE)).expanduser()
+                for _cand in (HOME / ".agy-switch" / "handoffs" / "latest_handoff.md", _ws_p / ".agy_handoff.md"):
+                    try:
+                        if _cand.is_file() and (_now_p - _cand.stat().st_mtime) <= 120.0:
+                            paste_text = f"请只读 `{_cand}` 后直接续做当前任务（不要重扫整个代码库，直接围绕交接文件中列出的目标与改动文件推进）。"
+                            break
+                    except OSError:
+                        continue
+                subprocess.run(["/usr/bin/pbcopy"], input=paste_text, text=True, check=False, timeout=2)
             except Exception:
                 pass
             print(json.dumps({"ok": True, "restored": src.name}, ensure_ascii=False))

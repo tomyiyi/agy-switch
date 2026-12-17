@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - 阶段 1 省额止血雷达卡（WBU 5 色归因 + 5h 回血预告 + Cache TTL 温热灯 + Eco-Code + 黄金 /compact + 无损交接切号）
 struct BurnMicroscopeCard: View {
     @ObservedObject var store: SwitchStore
-    @StateObject private var burnStore = QuotaBurnStore()
+    @ObservedObject private var burnStore = QuotaBurnStore.shared
     let targetAccount: AccountInfo?
 
     private var activeAccountId: String {
@@ -48,7 +48,11 @@ struct BurnMicroscopeCard: View {
                 if let p = burnStore.payload {
                     breakdownBar(p)
                     if let fg = p.mcp_mode?.full_guard, fg.should_remind_fallback {
-                        fullModeFallbackBanner(fg, target: p.mcp_mode?.target ?? "master")
+                        fullModeFallbackBanner(
+                            fg,
+                            writeTarget: p.mcp_mode?.write_target ?? "",
+                            writeAllowed: p.mcp_mode?.write_allowed ?? false
+                        )
                     }
                     actionFooter(p)
                 } else {
@@ -88,12 +92,13 @@ struct BurnMicroscopeCard: View {
                         .fixedSize(horizontal: true, vertical: false)
 
                     if let p = burnStore.payload {
-                        Text(String(format: "5h 余 %.0f%%", p.remain_pct_5h))
+                        let noLogs = (p.data_status == "no_logs")
+                        Text(noLogs ? "近 5h 无日志" : String(format: "本地估余 %.0f%%", p.remain_pct_5h))
                             .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(p.remain_pct_5h <= 20 ? Theme.statusErr : (p.remain_pct_5h <= 45 ? Theme.statusWarn : Theme.statusOk))
+                            .foregroundStyle(noLogs ? Theme.textSecondary : (p.remain_pct_5h <= 20 ? Theme.statusErr : (p.remain_pct_5h <= 45 ? Theme.statusWarn : Theme.statusOk)))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill((p.remain_pct_5h <= 20 ? Theme.statusErr : Theme.statusOk).opacity(0.14)))
+                            .background(Capsule().fill((noLogs ? Theme.textSecondary : (p.remain_pct_5h <= 20 ? Theme.statusErr : Theme.statusOk)).opacity(0.14)))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
 
@@ -205,7 +210,7 @@ struct BurnMicroscopeCard: View {
     }
 
     // MARK: - Full 模式超 45 分钟回落守卫条
-    private func fullModeFallbackBanner(_ guardInfo: FullGuardInfo, target: String) -> some View {
+    private func fullModeFallbackBanner(_ guardInfo: FullGuardInfo, writeTarget: String, writeAllowed: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "clock.badge.exclamationmark")
                 .font(.system(size: 13, weight: .semibold))
@@ -216,9 +221,13 @@ struct BurnMicroscopeCard: View {
                 .lineLimit(1)
             Spacer(minLength: 6)
             Button {
-                burnStore.applySemanticMode("eco-code", target: target)
+                if writeAllowed {
+                    burnStore.applySemanticMode("eco-code", writeTarget: writeTarget, writeAllowed: true)
+                } else {
+                    store.navigate(to: .governance)
+                }
             } label: {
-                Text("一键退回 Eco-Code")
+                Text(writeAllowed ? "一键退回 Eco-Code" : "前往省额中心调整")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
@@ -245,34 +254,35 @@ struct BurnMicroscopeCard: View {
     // MARK: - 底部操作栏：三段式作战模式 + 复制黄金 /compact + 无损交接切号
     private func actionFooter(_ p: BurnMicroscopePayload) -> some View {
         let currentMode = p.mcp_mode?.semantic_mode ?? "custom"
-        let mcpTarget = p.mcp_mode?.target ?? "master"
+        let writeTarget = p.mcp_mode?.write_target ?? ""
+        let writeAllowed = p.mcp_mode?.write_allowed ?? false
         let estK = Double(p.mcp_mode?.est_tokens_per_turn ?? 0) / 1000.0
         let compact = p.compact_inflection
 
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
-                modePicker(currentMode: currentMode, target: mcpTarget, estK: estK)
+                modePicker(currentMode: currentMode, writeTarget: writeTarget, writeAllowed: writeAllowed, estK: estK)
                 Spacer(minLength: 8)
                 hemostasisButtons(compact: compact)
             }
             VStack(alignment: .leading, spacing: 8) {
-                modePicker(currentMode: currentMode, target: mcpTarget, estK: estK)
+                modePicker(currentMode: currentMode, writeTarget: writeTarget, writeAllowed: writeAllowed, estK: estK)
                 hemostasisButtons(compact: compact)
             }
         }
     }
 
-    private func modePicker(currentMode: String, target: String, estK: Double) -> some View {
+    private func modePicker(currentMode: String, writeTarget: String, writeAllowed: Bool, estK: Double) -> some View {
         HStack(spacing: 6) {
             HStack(spacing: 2) {
-                modeButton(id: "eco-code", title: "Eco-Code", currentMode: currentMode, target: target)
-                modeButton(id: "dev", title: "Dev", currentMode: currentMode, target: target)
-                modeButton(id: "full", title: "Full", currentMode: currentMode, target: target)
+                modeButton(id: "eco-code", title: "Eco-Code", currentMode: currentMode, writeTarget: writeTarget, writeAllowed: writeAllowed)
+                modeButton(id: "dev", title: "Dev", currentMode: currentMode, writeTarget: writeTarget, writeAllowed: writeAllowed)
+                modeButton(id: "full", title: "Full", currentMode: currentMode, writeTarget: writeTarget, writeAllowed: writeAllowed)
             }
             .padding(2)
             .background(Capsule().fill(Theme.subtleBg))
 
-            Text(String(format: "底噪 %.1fK/轮", estK))
+            Text(String(format: "底噪 %.1fK/轮%@", estK, writeAllowed ? "" : " · 主模板"))
                 .font(.system(size: 11, weight: .medium).monospacedDigit())
                 .foregroundStyle(estK <= 6.0 ? Theme.statusOk : Theme.textSecondary)
                 .lineLimit(1)
@@ -280,10 +290,15 @@ struct BurnMicroscopeCard: View {
         }
     }
 
-    private func modeButton(id: String, title: String, currentMode: String, target: String) -> some View {
+    private func modeButton(id: String, title: String, currentMode: String, writeTarget: String, writeAllowed: Bool) -> some View {
         let isActive = currentMode == id
         return Button {
-            burnStore.applySemanticMode(id, target: target)
+            if writeAllowed {
+                burnStore.applySemanticMode(id, writeTarget: writeTarget, writeAllowed: true)
+            } else {
+                burnStore.applySemanticMode(id, writeTarget: "", writeAllowed: false)
+                store.navigate(to: .governance)
+            }
         } label: {
             Text(title)
                 .font(.system(size: 11, weight: isActive ? .semibold : .medium))
