@@ -4697,6 +4697,21 @@ def detect_running_gemini_instance(app_info: Optional[dict] = None):
     return found_main if found_main else ("", 0)
 
 
+def _get_gemini_slot_birth_time(slot: str) -> int:
+    """只读返回本机 Gemini 原生槽位目录的创建时间（st_birthtime，秒级整型），绝不触碰 auth 目录。"""
+    if not re.match(r"^user\d+$", slot or ""):
+        return 0
+    slot_dir = HOME / "Library" / "Application Support" / "com.google.GeminiMacOS" / "Data" / slot
+    try:
+        if slot_dir.is_dir():
+            st = slot_dir.stat()
+            bt = int(getattr(st, "st_birthtime", 0) or 0)
+            return bt if bt > 0 else 0
+    except OSError:
+        pass
+    return 0
+
+
 def inspect_gemini_native_state() -> dict:
     """只读感知本机原生 com.google.GeminiMacOS 的多用户槽位（user1/user2...）与最近任务目录，绝不触碰 auth 凭据。"""
     app_sup = HOME / "Library" / "Application Support" / "com.google.GeminiMacOS"
@@ -4759,17 +4774,26 @@ def inspect_gemini_native_state() -> dict:
                 "files": files,
             })
 
+    slot_birth_times = {slot: _get_gemini_slot_birth_time(slot) for slot in native_slots}
     return {
         "native_slots": native_slots,
         "active_slot": active_slot,
+        "slot_birth_times": slot_birth_times,
         "recent_tasks": recent_tasks,
     }
 
 
-def build_gemini_native_account_map(state: dict, native_slots: List[str], active_slot: str) -> tuple:
-    """结合 state.gemini_native_emails 与 AGY 唯一账号池，生成原生槽位详情与未接入 Gemini App 的 AGY 账号列表。"""
+def build_gemini_native_account_map(
+    state: dict,
+    native_slots: List[str],
+    active_slot: str,
+    slot_birth_times: Optional[Dict[str, int]] = None,
+) -> tuple:
+    """结合 state.gemini_native_emails、目录创建时间防漂移校验与 AGY 唯一账号池，生成原生槽位详情与未接入列表。"""
     slot_email_map = state.get("gemini_native_emails") if isinstance(state.get("gemini_native_emails"), dict) else {}
+    slot_epoch_map = state.get("gemini_native_slot_epochs") if isinstance(state.get("gemini_native_slot_epochs"), dict) else {}
     slot_cd_map = state.get("gemini_native_cooldowns") if isinstance(state.get("gemini_native_cooldowns"), dict) else {}
+    birth_map = slot_birth_times if isinstance(slot_birth_times, dict) else {}
     now_ts = time.time()
     agy_accounts, _, _, _ = list_accounts(state)
 
@@ -4795,6 +4819,18 @@ def build_gemini_native_account_map(state: dict, native_slots: List[str], active
     linked_emails = set()
     for slot in native_slots:
         em = str(slot_email_map.get(slot) or "").strip().lower()
+        slot_reset = False
+        stale_email = ""
+        if em:
+            try:
+                saved_epoch = int(slot_epoch_map.get(slot) or 0)
+                cur_epoch = int(birth_map.get(slot) or 0)
+            except (TypeError, ValueError):
+                saved_epoch, cur_epoch = 0, 0
+            if saved_epoch > 0 and cur_epoch > 0 and abs(cur_epoch - saved_epoch) > 5:
+                slot_reset = True
+                stale_email = em
+                em = ""
         agy_match = email_to_agy.get(em) if em else None
         note = str(agy_match.get("note") or "") if agy_match else ""
         tier = _infer_tier(note)
@@ -4818,6 +4854,8 @@ def build_gemini_native_account_map(state: dict, native_slots: List[str], active
             "cooling": is_cooling,
             "cooldown_remaining_min": cd_rem_min,
             "cooldown_until": cd_until_str,
+            "slot_reset": slot_reset,
+            "stale_email": stale_email,
         })
 
     unlinked_agy_accounts: List[dict] = []
@@ -4847,12 +4885,22 @@ def bind_gemini_native_email(slot: str, email: str, state: dict) -> dict:
     if not isinstance(mapping, dict):
         mapping = {}
         state["gemini_native_emails"] = mapping
+    epoch_map = state.setdefault("gemini_native_slot_epochs", {})
+    if not isinstance(epoch_map, dict):
+        epoch_map = {}
+        state["gemini_native_slot_epochs"] = epoch_map
     if not em:
         mapping.pop(slot, None)
+        epoch_map.pop(slot, None)
     else:
         if "@" not in em or len(em) > 120:
             raise ValueError(f"邮箱格式无效: {em}")
         mapping[slot] = em
+        bt = _get_gemini_slot_birth_time(slot)
+        if bt > 0:
+            epoch_map[slot] = bt
+        else:
+            epoch_map.pop(slot, None)
     save_state(state)
     return {"ok": True, "slot": slot, "email": em}
 
@@ -6840,7 +6888,10 @@ def main():
             app_info, g_accounts, g_running = list_gemini_accounts(state)
             native_info = inspect_gemini_native_state()
             slot_details, unlinked_agy = build_gemini_native_account_map(
-                state, native_info["native_slots"], native_info["active_slot"]
+                state,
+                native_info["native_slots"],
+                native_info["active_slot"],
+                slot_birth_times=native_info.get("slot_birth_times"),
             )
             ws = state.get("workspace", DEFAULT_WORKSPACE)
             check_and_handle_gemini_slot_change(ws, native_info["active_slot"])

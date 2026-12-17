@@ -525,6 +525,8 @@ struct GeminiNativeSlotDetail: Decodable, Identifiable {
     let cooling: Bool?
     let cooldown_remaining_min: Int?
     let cooldown_until: String?
+    let slot_reset: Bool?
+    let stale_email: String?
 }
 
 struct GeminiUnlinkedAccount: Decodable, Identifiable {

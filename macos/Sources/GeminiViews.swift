@@ -271,6 +271,8 @@ struct GeminiAppView: View {
     ) -> some View {
         let slotEmail = (detail?.email ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let slotTier = (detail?.tier ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isReset = detail?.slot_reset ?? false
+        let staleEmail = (detail?.stale_email ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let isCooling = detail?.cooling ?? false
         let remMin = detail?.cooldown_remaining_min ?? 0
         let cdUntil = detail?.cooldown_until ?? ""
@@ -280,14 +282,16 @@ struct GeminiAppView: View {
         let displayName = slotEmail.isEmpty
             ? slot
             : (slotEmail.components(separatedBy: "@").first ?? slotEmail)
-        let dotColor: Color = isCooling
+        let dotColor: Color = (isReset || isCooling)
             ? Theme.statusWarn
             : (isActive ? Theme.statusOk : Theme.textSecondary.opacity(0.45))
-        let statusLabel: String = isCooling
-            ? "冷却 \(cdLabel)\(cdUntil.isEmpty ? "" : "（至 \(cdUntil)）")"
-            : "\(slot) · \(isActive ? "正在使用" : "就绪备用")"
+        let statusLabel: String = isReset
+            ? "\(slot) · 槽位已换号，请点 ⋯ 重新绑定"
+            : (isCooling
+                ? "冷却 \(cdLabel)\(cdUntil.isEmpty ? "" : "（至 \(cdUntil)）")"
+                : "\(slot) · \(isActive ? "正在使用" : "就绪备用")")
 
-        return BentoCard(topAccent: isCooling ? Theme.statusWarn : (isActive ? Theme.accent : nil), compact: true) {
+        return BentoCard(topAccent: (isReset || isCooling) ? Theme.statusWarn : (isActive ? Theme.accent : nil), compact: true) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 6) {
                     Button {
@@ -351,6 +355,13 @@ struct GeminiAppView: View {
                 }
 
                 StatusDot(color: dotColor, label: statusLabel)
+
+                if isReset && !staleEmail.isEmpty {
+                    Text("原绑定 \(staleEmail) 已失效（检测到本地槽位目录重建）")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.statusWarn)
+                        .lineLimit(2)
+                }
 
                 if isCooling {
                     VStack(alignment: .leading, spacing: 6) {

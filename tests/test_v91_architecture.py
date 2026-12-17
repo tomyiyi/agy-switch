@@ -100,6 +100,51 @@ class TestV91Architecture(unittest.TestCase):
             after_files = sorted(p.name for p in state_dir.iterdir())
             self.assertEqual(before_files, after_files)
 
+    def test_gemini_slot_epoch_detects_reset_and_prevents_stale_email_mismatch(self) -> None:
+        from unittest import mock
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        import server
+
+        fake_accounts = [
+            {"id": "2-old", "label": "2-old", "email": "old@gmail.com", "note": "FREE", "duplicate_of": ""},
+            {"id": "5-new", "label": "5-new", "email": "new@gmail.com", "note": "PRO", "duplicate_of": ""},
+        ]
+        state = {"gemini_native_emails": {}, "gemini_native_slot_epochs": {}}
+        with mock.patch.object(server, "save_state"), \
+             mock.patch.object(server, "_get_gemini_slot_birth_time", return_value=1700000100), \
+             mock.patch.object(server, "list_accounts", return_value=(fake_accounts, "", "", {})):
+            server.bind_gemini_native_email("user1", "old@gmail.com", state)
+            self.assertEqual(state["gemini_native_slot_epochs"]["user1"], 1700000100)
+
+            # 1. 同目录创建时间：正常展示绑定邮箱
+            details, unlinked = server.build_gemini_native_account_map(
+                state, ["user1"], "user1", slot_birth_times={"user1": 1700000100}
+            )
+            self.assertEqual(details[0]["email"], "old@gmail.com")
+            self.assertFalse(details[0]["slot_reset"])
+            self.assertEqual([x["email"] for x in unlinked], ["new@gmail.com"])
+
+            # 2. 退登重登导致 Data/user1 重建（birthtime 变化）：自动拦截张冠李戴
+            details2, unlinked2 = server.build_gemini_native_account_map(
+                state, ["user1"], "user1", slot_birth_times={"user1": 1700099999}
+            )
+            self.assertEqual(details2[0]["email"], "")
+            self.assertTrue(details2[0]["slot_reset"])
+            self.assertEqual(details2[0]["stale_email"], "old@gmail.com")
+            self.assertEqual(sorted(x["email"] for x in unlinked2), ["new@gmail.com", "old@gmail.com"])
+
+        # 3. 重新绑定新号后恢复正常
+        with mock.patch.object(server, "save_state"), \
+             mock.patch.object(server, "_get_gemini_slot_birth_time", return_value=1700099999), \
+             mock.patch.object(server, "list_accounts", return_value=(fake_accounts, "", "", {})):
+            server.bind_gemini_native_email("user1", "new@gmail.com", state)
+            details3, _ = server.build_gemini_native_account_map(
+                state, ["user1"], "user1", slot_birth_times={"user1": 1700099999}
+            )
+            self.assertEqual(details3[0]["email"], "new@gmail.com")
+            self.assertFalse(details3[0]["slot_reset"])
+
 
 if __name__ == "__main__":
     unittest.main()
