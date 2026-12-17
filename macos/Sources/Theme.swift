@@ -16,14 +16,25 @@ enum Theme {
     static let textPrimary = dynamic(light: (0.067, 0.075, 0.095, 1.0), dark: (1.000, 1.000, 1.000, 0.96))   // #111318 / white 0.96
     static let textSecondary = dynamic(light: (0.380, 0.400, 0.440, 1.0), dark: (1.000, 1.000, 1.000, 0.62)) // #616670 / white 0.62
 
-    // 3. 收敛品牌与语义色（tokens.json color.accent）
-    static let accent = Color(red: 0.36, green: 0.58, blue: 0.98)       // #5C94FA Brand Blue
-    static let statusOk = Color(red: 0.30, green: 0.86, blue: 0.56)     // #4CDB90 Luminous Emerald
-    static let statusWarn = Color(red: 0.98, green: 0.75, blue: 0.32)   // #FABE52 Amber
-    static let statusErr = Color(red: 1.00, green: 0.48, blue: 0.46)    // #FF7A75 Coral
+    // 3. 收敛品牌与语义色（动态明暗 SemanticPalette，浅色模式校准 ≥4.5:1 WCAG AA 对比度，暗色保持通透高亮）
+    enum SemanticPalette {
+        /// 品牌蓝：Light #1C5CD1 (5.63:1) / Dark #5C94FA
+        static let accent = Theme.dynamic(light: (0.11, 0.36, 0.82), dark: (0.36, 0.58, 0.98))
+        /// 翡翠绿：Light #0D8045 (4.74:1) / Dark #4CDB90
+        static let statusOk = Theme.dynamic(light: (0.05, 0.50, 0.27), dark: (0.30, 0.86, 0.56))
+        /// 琥珀橙：Light #9E5C00 (4.92:1) / Dark #FABE52
+        static let statusWarn = Theme.dynamic(light: (0.62, 0.36, 0.00), dark: (0.98, 0.75, 0.32))
+        /// 珊瑚红：Light #C72E2E (5.10:1) / Dark #FF7A75
+        static let statusErr = Theme.dynamic(light: (0.78, 0.18, 0.18), dark: (1.00, 0.48, 0.46))
+    }
+
+    static let accent = SemanticPalette.accent
+    static let statusOk = SemanticPalette.statusOk
+    static let statusWarn = SemanticPalette.statusWarn
+    static let statusErr = SemanticPalette.statusErr
     static let auroraViolet = Color(red: 0.68, green: 0.56, blue: 1.00) // #AD8FFF Violet
     static let auroraCyan = Color(red: 0.32, green: 0.82, blue: 0.92)   // #52D1EB Ice Cyan
-    static let heatmapBase = Color(red: 0.30, green: 0.86, blue: 0.56)  // #4CDB90
+    static let heatmapBase = SemanticPalette.statusOk
 
     // 4. 同心几何与排版标尺（tokens.json radius & typography）
     static let cardRadius: CGFloat = 16       // radius.xl

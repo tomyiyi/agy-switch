@@ -1,24 +1,6 @@
 import Cocoa
 import SwiftUI
 
-private final class LockedDataBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage = Data()
-
-    func set(_ data: Data) {
-        lock.lock()
-        storage = data
-        lock.unlock()
-    }
-
-    func get() -> Data {
-        lock.lock()
-        let copy = storage
-        lock.unlock()
-        return copy
-    }
-}
-
 final class SwitchStore: ObservableObject {
     @Published var status: StatusPayload?
     @Published var geminiStatus: GeminiStatusPayload?
@@ -72,7 +54,7 @@ final class SwitchStore: ObservableObject {
     @Published var requestedNavTab: PrimaryNavTab? = nil
 
     var currentAppVersion: String {
-        status?.version ?? "8.9.9"
+        status?.version ?? APP_VERSION
     }
 
     var hasNewAppRelease: Bool {

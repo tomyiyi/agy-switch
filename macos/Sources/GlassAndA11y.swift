@@ -76,7 +76,7 @@ private struct AgyGlassCapsuleModifier: ViewModifier {
         let capsule = Capsule(style: .continuous)
         if reduceTransparency {
             content
-                .background(Theme.cardBg, in: capsule)
+                .background(tint ?? Theme.cardBg, in: capsule)
                 .overlay(capsule.stroke(Theme.border, lineWidth: contrast == .increased ? 1.0 : 0.5))
         } else if #available(macOS 26.0, *) {
             let base: Glass = clear ? .clear : .regular
@@ -86,6 +86,11 @@ private struct AgyGlassCapsuleModifier: ViewModifier {
         } else {
             content
                 .background(.ultraThinMaterial, in: capsule)
+                .background {
+                    if let tint {
+                        capsule.fill(tint)
+                    }
+                }
                 .overlay(capsule.stroke(Theme.border.opacity(0.75), lineWidth: 0.5))
         }
     }
@@ -133,25 +138,65 @@ extension View {
 
 struct AgyGlassButtonStyle: ButtonStyle {
     var prominent: Bool = false
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
 
     func makeBody(configuration: Configuration) -> some View {
-        if #available(macOS 26.0, *) {
-            if prominent {
-                configuration.label.buttonStyle(.glassProminent)
+        let pressed = configuration.isPressed
+        let highContrast = (contrast == .increased)
+        let fgColor: Color = {
+            if !isEnabled { return Theme.textSecondary }
+            if prominent && reduceTransparency { return .white }
+            return Theme.textPrimary
+        }()
+
+        let label = configuration.label
+            .font(.system(size: 12, weight: prominent ? .semibold : .medium))
+            .foregroundStyle(fgColor)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+
+        Group {
+            if reduceTransparency {
+                let capsule = Capsule(style: .continuous)
+                label
+                    .background(
+                        capsule.fill(
+                            prominent
+                                ? (isEnabled ? Theme.accent.opacity(pressed ? 0.85 : 1.0) : Theme.subtleBg)
+                                : Theme.cardBg.opacity(pressed ? 0.78 : 1.0)
+                        )
+                    )
+                    .overlay(
+                        capsule.stroke(
+                            prominent
+                                ? (highContrast ? Theme.textPrimary.opacity(0.45) : Color.clear)
+                                : Theme.border.opacity(highContrast ? 1.0 : 0.85),
+                            lineWidth: highContrast ? 1.0 : 0.5
+                        )
+                    )
             } else {
-                configuration.label.buttonStyle(.glass)
+                let tint: Color? = prominent
+                    ? (isEnabled ? Theme.accent.opacity(pressed ? 0.36 : 0.28) : Color.gray.opacity(0.18))
+                    : nil
+                label
+                    .agyGlassCapsule(tint: tint, interactive: isEnabled)
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .stroke(
+                                highContrast
+                                    ? (prominent ? Theme.accent : Theme.border)
+                                    : Color.clear,
+                                lineWidth: highContrast ? 1.0 : 0
+                            )
+                    )
             }
-        } else {
-            configuration.label
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(prominent ? Theme.accent.opacity(configuration.isPressed ? 0.85 : 1.0) : Theme.subtleBg)
-                )
-                .foregroundStyle(prominent ? Color.white : Theme.textPrimary)
-                .opacity(configuration.isPressed ? 0.9 : 1.0)
         }
+        .opacity(pressed ? 0.90 : 1.0)
+        .scaleEffect(reduceMotion ? 1.0 : (pressed ? 0.985 : 1.0))
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: pressed)
     }
 }
 

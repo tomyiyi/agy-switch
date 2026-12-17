@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v9.0.0-111827?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-v9.1.0-111827?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-macOS%2014%2B-0071E3?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/stack-SwiftUI%20%2B%20Python%203-10B981?style=flat-square" alt="Stack" />
   <img src="https://img.shields.io/badge/tests-177%20passed-22C55E?style=flat-square" alt="Tests" />

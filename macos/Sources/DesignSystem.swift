@@ -124,16 +124,17 @@ struct FamilyVisual {
     }
 }
 
-// MARK: - Liquid Glass 通用胶囊按钮样式（macOS 26+ 原生 .glassEffect + 四态降级）
+// MARK: - Liquid Glass 通用胶囊按钮样式（统一委托 GlassAndA11y.agyGlassCapsule，集中处理 macOS 26+ 与四态降级）
 struct PrimaryPillButtonStyle: ButtonStyle {
     var compact: Bool = false
     var tint: Color = Theme.accent
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
-        let labelInk: Color = (tint == Theme.statusWarn)
+        let labelInk: Color = (tint == Theme.statusWarn && colorScheme == .dark)
             ? Color(red: 0.10, green: 0.08, blue: 0.02)
             : .white
         let baseLabel = configuration.label
@@ -142,56 +143,29 @@ struct PrimaryPillButtonStyle: ButtonStyle {
             .padding(.horizontal, compact ? 12 : 16)
             .padding(.vertical, compact ? 5 : 8)
 
-        Group {
-            if !reduceTransparency, #available(macOS 26.0, *) {
-                baseLabel
-                    .glassEffect(
-                        .regular
-                            .tint(isEnabled ? tint.opacity(configuration.isPressed ? 0.72 : 0.88) : Color.gray.opacity(0.32))
-                            .interactive(isEnabled),
-                        in: Capsule(style: .continuous)
-                    )
-            } else {
-                baseLabel
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(isEnabled ? tint.opacity(configuration.isPressed ? 0.8 : 1.0) : Color.gray.opacity(0.30))
-                    )
-            }
-        }
-        .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.985 : 1.0))
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: configuration.isPressed)
+        let pillTint = isEnabled
+            ? tint.opacity(configuration.isPressed ? 0.72 : (reduceTransparency ? 1.0 : 0.88))
+            : Color.gray.opacity(0.32)
+
+        baseLabel
+            .agyGlassCapsule(tint: pillTint, interactive: isEnabled)
+            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.985 : 1.0))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: configuration.isPressed)
     }
 }
 
 struct SubtlePillButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
-        let baseLabel = configuration.label
+        configuration.label
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(Theme.textPrimary)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-
-        Group {
-            if !reduceTransparency, #available(macOS 26.0, *) {
-                baseLabel
-                    .glassEffect(
-                        .regular.interactive(),
-                        in: Capsule(style: .continuous)
-                    )
-            } else {
-                baseLabel
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Theme.cardBg.opacity(configuration.isPressed ? 0.72 : 1.0))
-                            .overlay(Capsule(style: .continuous).stroke(Theme.border, lineWidth: 0.5))
-                    )
-            }
-        }
-        .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.985 : 1.0))
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: configuration.isPressed)
+            .agyGlassCapsule(interactive: true)
+            .opacity(configuration.isPressed ? 0.82 : 1.0)
+            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.985 : 1.0))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: configuration.isPressed)
     }
 }

@@ -1,4 +1,4 @@
-# AGY Switch 视觉宪法 (v9.0.0)
+# AGY Switch 视觉宪法 (v9.1.0)
 
 > 每次修改 AGY Switch UI 必须遵守本规范，并联动项目内 5 套设计/工程 Skill：
 > - `.agents/skills/liquid-glass-design-spec`（macOS 26+ 原生 Liquid Glass 光学规范与 `tokens.json`）

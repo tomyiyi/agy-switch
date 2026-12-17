@@ -2,6 +2,11 @@
 
 > 版本线与 tag 对应：`v4.0.0` · `v5.0.0` · `v8.6.0`。v6 / v7 系列按下列里程碑归档（此前未单独打 tag，可从对应提交回溯）。
 
+## v9.1.0 (2026-12-17) — 模块化拆分 + Liquid Glass/无障碍修复 + Light 模式语义色校准 + CLI/测试加固
+- **Liquid Glass 与语义色升级（`GlassAndA11y.swift`、`DesignSystem.swift`、`Theme.swift`）**：修复 `AgyGlassButtonStyle` 在 macOS 26+ 调用 `.buttonStyle(.glassProminent)` 的无效写法，改为 `.agyGlassCapsule` 并完整响应降低透明度与高对比度；将 `#available(macOS 26.0, *)` 集中收口至 `GlassAndA11y.swift`；升级 `Theme.SemanticPalette` 动态明暗语义色（浅色模式 ≥4.5:1 WCAG AA 可读性）。
+- **巨石视图零回归拆解**：将 `Views.swift` 拆分为 `DashboardView` / `AccountsView` / `HandoffView` / `DoctorView` / `SettingsView` 5 个模块并移除死代码 `AboutView`；将 `Components.swift` 拆分为 `AccountCards` / `QuickSwitchHUD` / `NetworkPopoverAndEditor` 3 个模块；清理 `SwitchStore.swift` 中的死代码 `LockedDataBuffer` 与硬编码版本号。
+- **Python CLI 与只读防篡改测试加固**：统一 `server.py` CLI 帮助版本为 `v9.1.0`，新增 `tests/test_v91_architecture.py` 验证版本输出及只读体检命令零篡改 `state.json`。
+
 ## v9.0.0 (2026-12-17) — 纯第三方 CLI 白名单防逃逸守卫（第 19 项体检）+ 一键脱敏诊断报告 + 开源首发套件
 - **新增第 19 项防风控体检（`third_party_cli_guard.py`）**：支持纯第三方开发 CLI（GitHub CLI / Vercel CLI / Supabase CLI）可选共享（Opt-in，默认全隔离），严格叶级软链 + `state.lock` 排他锁 + 旧配置自动备份迁移；通过 `os.path.realpath()` 强校验黑名单（Google / Antigravity / Chromium / Keychain / `.ssh` / `.aws` / `.gitconfig`），触碰即红灯阻断。
 - **一键复制脱敏诊断报告**：体检页新增「脱敏报告」按钮，自动隐藏真实用户名、邮箱与绝对路径，一键导出 19 项体检 Markdown 便于开源 Issue 排障。

@@ -44,7 +44,7 @@ import burn_microscope
 import handoff_generator
 import savings_ledger
 
-APP_VERSION = "9.0.0"
+APP_VERSION = "9.1.0"
 DIRTY_EXIT_IPS = {
     "38.114.92.97",    # CNIX 16 个普通美区节点共用风控脏 IP
     "142.252.100.67",  # CNIX 2.4TB 21 个美区节点共用 EGIHosting 机房 IP（高延迟丢包）
@@ -6675,7 +6675,7 @@ def _read_state_snapshot() -> dict:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="AGY Switch v5.7 CLI Engine")
+    parser = argparse.ArgumentParser(description=f"AGY Switch v{APP_VERSION} CLI Engine")
     parser.add_argument("--cli-status", action="store_true", help="输出当前账号池状态 JSON（零公网阻塞）")
     parser.add_argument("--cli-network", action="store_true", help="并发探测当前代理节点与反重力鉴权通道并刷新缓存")
     parser.add_argument("--cli-clash-switch", nargs=2, metavar=("GROUP", "NODE"), help="切换指定 Clash 代理组节点（GROUP 可为空串自动匹配）")
