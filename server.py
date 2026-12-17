@@ -42,6 +42,7 @@ import mcp_profiles
 import third_party_cli_guard
 import burn_microscope
 import handoff_generator
+import savings_ledger
 
 APP_VERSION = "9.0.0"
 DIRTY_EXIT_IPS = {
@@ -6673,7 +6674,14 @@ def main():
     parser.add_argument("--cli-mcp-mode", choices=["eco-code", "dev", "full"], help="一键切换语义作战模式（eco-code / dev / full）并返回底噪差值")
     parser.add_argument("--account-id", default="", help="配合 --cli-burn-microscope / --cli-smart-handoff 指定账号目录名（默认自动取当前活跃账号）")
     parser.add_argument("--to-account", default="", help="配合 --cli-smart-handoff 标明目标切入账号")
-    parser.add_argument("--workspace-dir", default="", help="配合 --cli-smart-handoff 指定交接工作区路径（默认取当前 state.workspace）")
+    parser.add_argument("--workspace-dir", default="", help="配合 --cli-smart-handoff / --cli-offload-gemini 指定工作区路径（默认取当前 state.workspace）")
+    parser.add_argument("--cli-offload-gemini", action="store_true", help="将大文件或剪贴板文本分流给本机 Gemini App，落盘 <2KB 简报到 .agy_briefs/ 并计入省额账本")
+    parser.add_argument("--offload-file", action="append", default=[], help="配合 --cli-offload-gemini 指定待分流文件路径（可多次传入）")
+    parser.add_argument("--offload-text", default="", help="配合 --cli-offload-gemini 直接传入待分流文本")
+    parser.add_argument("--offload-clipboard", action="store_true", help="配合 --cli-offload-gemini 读取当前系统剪贴板文本作为输入")
+    parser.add_argument("--offload-hint", default="", help="配合 --cli-offload-gemini 附加任务意图说明")
+    parser.add_argument("--offload-live", action="store_true", help="配合 --cli-offload-gemini 同步通过 agy_gemini_bridge.py 派发到本机 Gemini App")
+    parser.add_argument("--cli-savings-summary", action="store_true", help="汇总三大省额战果（MCP 降噪 + rtk 截断 + Gemini App 外包分流）JSON")
     parser.add_argument("--cli-mcp-profile-apply", metavar="PROFILE_ID", help="按场景 Profile 原子切换目标 mcp_config.json 的 disabled 开关（绝不增删条目或动凭据）")
     parser.add_argument("--cli-mcp-profile-restore", action="store_true", help="一键原子回滚目标 mcp_config.json 到最近一次 Profile 切换前备份")
     parser.add_argument("--cli-mcp-toggle", action="store_true", help="按非互斥多选叠加方式开关指定 MCP server（配合 --enable / --disable）")
@@ -7215,6 +7223,58 @@ def main():
             res["after_est_tokens"] = int(after_est.get("est_tokens_per_turn") or 0)
             res["delta_est_tokens"] = res["before_est_tokens"] - res["after_est_tokens"]
             res["mcp_mode"] = after_est
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_offload_gemini:
+            state = _read_state_snapshot()
+            ws = Path(args.workspace_dir.strip() or state.get("workspace") or DEFAULT_WORKSPACE).expanduser()
+            raw_txt = args.offload_text or ""
+            if args.offload_clipboard and not raw_txt:
+                try:
+                    pb = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=2, check=False)
+                    if pb.returncode == 0:
+                        raw_txt = pb.stdout
+                except Exception:
+                    raw_txt = ""
+            res = savings_ledger.offload_to_gemini_app(
+                HOME,
+                ws,
+                file_paths=list(args.offload_file or []),
+                raw_text=raw_txt,
+                task_hint=args.offload_hint or "",
+                dispatch_live=bool(args.offload_live),
+                dry_run=bool(args.dry_run),
+            )
+            if res.get("ok") and res.get("agy_read_hint") and not bool(args.dry_run):
+                try:
+                    subprocess.run(["pbcopy"], input=res["agy_read_hint"].encode("utf-8"), timeout=2, check=False)
+                    res["copied_hint_to_clipboard"] = True
+                except Exception:
+                    res["copied_hint_to_clipboard"] = False
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+
+        if args.cli_savings_summary:
+            state = _read_state_snapshot()
+            ws = Path(args.workspace_dir.strip() or state.get("workspace") or DEFAULT_WORKSPACE).expanduser()
+            acc_id = args.account_id.strip() if args.account_id else ""
+            if not acc_id:
+                acc_id = burn_microscope.detect_most_recent_instance_id(MULTI_DIR)
+            turns_today = 0
+            if acc_id:
+                try:
+                    b = burn_microscope.analyze_instance_burn(MULTI_DIR / acc_id, account_id=acc_id)
+                    turns_today = int(b.get("turns_5h") or 0)
+                except Exception:
+                    turns_today = 0
+            res = savings_ledger.build_savings_summary(
+                HOME,
+                MULTI_DIR,
+                ws,
+                mcp_target="master",
+                turns_today=turns_today,
+            )
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return
 

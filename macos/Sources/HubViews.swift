@@ -1,25 +1,19 @@
 import Cocoa
 import SwiftUI
 
-// MARK: - 极简 6 栏一级导航枚举（驾驶舱 / 账号与通道 / 防爆与资产 / 会话检索 / 系统维护 / 设置）
+// MARK: - 极简 3 主导航枚举（驾驶舱 / 省额中心 / 账号与安全；设置与关于移至底部 ⌘, Sheet）
 enum PrimaryNavTab: String, CaseIterable, Identifiable {
     case dashboard = "驾驶舱"
-    case accounts = "账号与通道"
-    case governance = "防爆与资产"
-    case search = "会话检索"
-    case health = "系统维护"
-    case settings = "设置"
+    case governance = "省额中心"
+    case accounts = "账号与安全"
 
     var id: String { rawValue }
 
     var icon: String {
         switch self {
         case .dashboard: return "square.grid.2x2"
-        case .accounts: return "person.2"
         case .governance: return "flame"
-        case .search: return "magnifyingglass"
-        case .health: return "wrench.and.screwdriver"
-        case .settings: return "gearshape"
+        case .accounts: return "person.2.badge.key"
         }
     }
 }
@@ -81,28 +75,35 @@ private struct HubSegmentBar<Tab: Hashable & Identifiable>: View {
     }
 }
 
-// MARK: - ② 账号与通道（Antigravity 池 / Gemini 原生槽位 / 浏览器防混登 / 专题 Lane 监控）
+// MARK: - ③ 账号与安全（Antigravity 池 / 19 项防风控体检 / Gemini 槽位 / 浏览器防混登 / 会话检索 / 专题 Lane）
 struct AccountsHubView: View {
     @ObservedObject var store: SwitchStore
     @State private var subTab: SubTab = .antigravity
 
     enum SubTab: String, Identifiable {
         case antigravity
+        case doctor
         case gemini
         case browser
+        case search
         case lanes
         var id: String { rawValue }
     }
 
     var body: some View {
+        let errCount = (store.doctor?.checks ?? []).filter { $0.status == "error" }.count
+        let doctorLabel = errCount > 0 ? "防风控体检 (\(errCount)异常)" : "19 项防风控体检"
+
         VStack(spacing: 0) {
             HubSegmentBar(
-                title: "账号与通道",
+                title: "账号与安全",
                 items: [
                     (.antigravity, "Antigravity 池"),
-                    (.gemini, "Gemini 原生槽位"),
-                    (.browser, "浏览器防混登"),
-                    (.lanes, "专题 Lane 监控"),
+                    (.doctor, doctorLabel),
+                    (.gemini, "Gemini 槽位"),
+                    (.browser, "浏览器矩阵"),
+                    (.search, "会话检索"),
+                    (.lanes, "专题 Lane"),
                 ],
                 selection: $subTab
             )
@@ -111,10 +112,14 @@ struct AccountsHubView: View {
                 switch subTab {
                 case .antigravity:
                     AccountsView(store: store)
+                case .doctor:
+                    DoctorView(store: store)
                 case .gemini:
                     GeminiAppView(store: store)
                 case .browser:
                     BrowserAccountsView(store: store)
+                case .search:
+                    SearchView(store: store)
                 case .lanes:
                     LanesBoardCard()
                 }
@@ -287,13 +292,14 @@ struct LanesBoardCard: View {
     }
 }
 
-// MARK: - ③ 防爆与资产（独立一级入口：爆额归因与三层治理 / 交接与接力）
+// MARK: - ② 省额中心（战果 KPI + Gemini 分流阀 + 烧额与三层治理 / 用量复盘 / 交接与接力）
 struct GovernanceHubView: View {
     @ObservedObject var store: SwitchStore
     @State private var subTab: SubTab = .governance
 
     enum SubTab: String, Identifiable {
         case governance
+        case analytics
         case handoff
         var id: String { rawValue }
     }
@@ -301,18 +307,23 @@ struct GovernanceHubView: View {
     var body: some View {
         VStack(spacing: 0) {
             HubSegmentBar(
-                title: "防爆与资产",
+                title: "省额中心",
                 items: [
-                    (.governance, "爆额归因与三层治理"),
+                    (.governance, "烧额归因与三层治理"),
+                    (.analytics, "本机用量复盘"),
                     (.handoff, "交接与接力"),
                 ],
                 selection: $subTab
             )
 
+            SavingsKpiRibbon()
+
             Group {
                 switch subTab {
                 case .governance:
                     GovernanceView(store: store)
+                case .analytics:
+                    AnalyticsView(store: store)
                 case .handoff:
                     HandoffView(store: store)
                 }

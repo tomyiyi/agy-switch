@@ -104,6 +104,7 @@ final class HUDWindow: NSPanel {
 struct MainRootView: View {
     @ObservedObject var store: SwitchStore
     @State private var tab: PrimaryNavTab = .dashboard
+    @State private var showSettingsSheet: Bool = false
     @AppStorage("agy_sidebar_collapsed") private var sidebarCollapsed: Bool = false
     @State private var showToolbarNetworkPopover: Bool = false
     @State private var themeMode: String = ThemeManager.currentMode
@@ -197,10 +198,11 @@ struct MainRootView: View {
             .padding(.top, 14)
             .padding(.bottom, 12)
 
-            // 6 个扁平一级栏目
+            // 3 个极简主导航（驾驶舱 / 省额中心 / 账号与安全）
             VStack(spacing: 4) {
                 ForEach(PrimaryNavTab.allCases) { item in
                     let isActive = (tab == item)
+                    let doctorErrCount = (store.doctor?.checks ?? []).filter { $0.status == "error" }.count
                     Button {
                         tab = item
                     } label: {
@@ -210,13 +212,13 @@ struct MainRootView: View {
                                 .foregroundStyle(isActive ? Theme.accent : Theme.textSecondary)
                                 .frame(width: 20, alignment: .center)
                                 .overlay(alignment: .topTrailing) {
-                                    if item == .settings && store.hasNewAppRelease {
+                                    if item == .governance && (store.governanceSnapshot?.burn.active_red_count ?? 0) > 0 {
                                         Circle()
-                                            .fill(Theme.statusOk)
+                                            .fill(Theme.statusErr)
                                             .frame(width: 6, height: 6)
                                             .overlay(Circle().stroke(Theme.canvasBg, lineWidth: 1))
                                             .offset(x: 2, y: -2)
-                                    } else if item == .governance && (store.governanceSnapshot?.burn.active_red_count ?? 0) > 0 {
+                                    } else if item == .accounts && doctorErrCount > 0 {
                                         Circle()
                                             .fill(Theme.statusErr)
                                             .frame(width: 6, height: 6)
@@ -257,8 +259,46 @@ struct MainRootView: View {
                 .frame(height: 0.5)
                 .padding(.horizontal, 10)
 
-            // 底部极简外观切换 + 版本号
+            // 底部设置与关于（⌘,）+ 极简外观切换 + 版本号
             VStack(spacing: 8) {
+                Button {
+                    showSettingsSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                            .overlay(alignment: .topTrailing) {
+                                if store.hasNewAppRelease {
+                                    Circle()
+                                        .fill(Theme.statusOk)
+                                        .frame(width: 6, height: 6)
+                                        .offset(x: 2, y: -2)
+                                }
+                            }
+                        if !sidebarCollapsed {
+                            Text("设置与关于")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            Text("⌘,")
+                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(Theme.textSecondary.opacity(0.75))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: sidebarCollapsed ? .center : .leading)
+                    .padding(.horizontal, sidebarCollapsed ? 0 : 9)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Theme.subtleBg)
+                    )
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(",", modifiers: .command)
+                .help("系统设置与关于 (⌘,)")
+
                 if sidebarCollapsed {
                     Button {
                         let next = themeMode == "dark" ? "light" : "dark"
@@ -403,19 +443,32 @@ struct MainRootView: View {
                 switch tab {
                 case .dashboard:
                     DashboardView(store: store)
-                case .accounts:
-                    AccountsHubView(store: store)
                 case .governance:
                     GovernanceHubView(store: store)
-                case .search:
-                    SearchView(store: store)
-                case .health:
-                    HealthHubView(store: store)
-                case .settings:
-                    SettingsHubView(store: store)
+                case .accounts:
+                    AccountsHubView(store: store)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .sheet(isPresented: $showSettingsSheet) {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("AGY Switch 设置与关于")
+                            .font(.system(size: 14, weight: .semibold))
+                        Spacer()
+                        Button("完成") {
+                            showSettingsSheet = false
+                        }
+                        .keyboardShortcut(.escape, modifiers: [])
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .background(Theme.canvasBg)
+                    Divider()
+                    SettingsHubView(store: store)
+                }
+                .frame(minWidth: 780, minHeight: 560)
+            }
             .onChange(of: store.requestedNavTab) { _, targetTab in
                 if let t = targetTab {
                     tab = t
@@ -513,7 +566,7 @@ struct MainRootView: View {
                 .help("一键生成交接单 (HANDOFF_AUTO.md)")
 
                 Button {
-                    tab = .health
+                    tab = .accounts
                     store.runDoctor()
                 } label: {
                     ZStack(alignment: .topTrailing) {

@@ -461,6 +461,9 @@ struct MenuBarPopoverView: View {
                 .buttonStyle(.plain)
             }
 
+            // 阶段 2 轻量 4 行省额速控条（5h WBU + 回血倒计时 + Cache TTL + Eco/Dev/Full + 外包 Gemini）
+            CompactMenuBarQuotaStrip(store: store)
+
             // 迷你 512K 四段上下文液位条
             if let ctx = ctx {
                 let sumSeg = max(1, ctx.rulesTok + ctx.skillsTok + ctx.chatTok + ctx.toolTok)
@@ -580,8 +583,8 @@ struct MenuBarPopoverView: View {
                 .buttonStyle(PrimaryPillButtonStyle(compact: true))
             }
         }
-        .padding(13)
-        .frame(width: 344)
+        .padding(12)
+        .frame(width: 320)
         .agyGlass(.prominent, cornerRadius: 14)
         .agyA11yLabel("AGY Switch 菜单栏控制台")
     }

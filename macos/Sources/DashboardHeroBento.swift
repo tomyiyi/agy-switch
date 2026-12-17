@@ -177,7 +177,7 @@ struct DashboardHeroBento: View {
                 value: healthHeadline,
                 subtitle: healthSub
             ) {
-                store.navigate(to: .health)
+                store.navigate(to: .accounts)
             }
         }
     }

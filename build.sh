@@ -15,7 +15,7 @@ fi
 
 echo "0/5 工程质量门禁（版本一致性 + Python 语法 + 单元测试）..."
 /usr/bin/python3 "$ROOT_DIR/scripts/check_version_consistency.py"
-/usr/bin/python3 -m py_compile "$ROOT_DIR/server.py" "$ROOT_DIR/browser_guard.py" "$ROOT_DIR/fleet_telemetry.py" "$ROOT_DIR/clash_ledger.py" "$ROOT_DIR/relay_strategy.py" "$ROOT_DIR/powertools_bridge.py" "$ROOT_DIR/audit_engine.py" "$ROOT_DIR/phase2_planner.py" "$ROOT_DIR/mcp_profiles.py" "$ROOT_DIR/burn_microscope.py" "$ROOT_DIR/handoff_generator.py" "$ROOT_DIR/scripts/agy_gemini_bridge.py" "$ROOT_DIR/scripts/sync_cli_hackintosh.py"
+/usr/bin/python3 -m py_compile "$ROOT_DIR/server.py" "$ROOT_DIR/browser_guard.py" "$ROOT_DIR/fleet_telemetry.py" "$ROOT_DIR/clash_ledger.py" "$ROOT_DIR/relay_strategy.py" "$ROOT_DIR/powertools_bridge.py" "$ROOT_DIR/audit_engine.py" "$ROOT_DIR/phase2_planner.py" "$ROOT_DIR/mcp_profiles.py" "$ROOT_DIR/burn_microscope.py" "$ROOT_DIR/handoff_generator.py" "$ROOT_DIR/savings_ledger.py" "$ROOT_DIR/scripts/agy_gemini_bridge.py" "$ROOT_DIR/scripts/sync_cli_hackintosh.py"
 /usr/bin/python3 -m unittest discover -s "$ROOT_DIR/tests" -v >/dev/null
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
@@ -51,7 +51,7 @@ cp "$ROOT_DIR/scripts/egress_guard.py" "$APP_BUNDLE/Contents/Resources/scripts/e
 import sys, pathlib
 res = pathlib.Path(r'$APP_BUNDLE/Contents/Resources')
 sys.path.insert(0, str(res))
-for mod in ('server', 'relay_strategy', 'browser_guard', 'clash_ledger', 'fleet_telemetry', 'powertools_bridge', 'audit_engine', 'phase2_planner', 'mcp_profiles', 'third_party_cli_guard', 'burn_microscope', 'handoff_generator'):
+for mod in ('server', 'relay_strategy', 'browser_guard', 'clash_ledger', 'fleet_telemetry', 'powertools_bridge', 'audit_engine', 'phase2_planner', 'mcp_profiles', 'third_party_cli_guard', 'burn_microscope', 'handoff_generator', 'savings_ledger'):
     __import__(mod)
 assert (res / 'scripts' / 'egress_guard.py').is_file(), 'missing scripts/egress_guard.py'
 assert (res / 'CHANGELOG.md').is_file(), 'missing CHANGELOG.md'
