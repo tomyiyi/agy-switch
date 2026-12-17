@@ -4,6 +4,7 @@ import SwiftUI
 // MARK: - 4. 运行体检页（7 项巡检）
 struct DoctorView: View {
     @ObservedObject var store: SwitchStore
+    @State private var showDiagnosticDrawer: Bool = false
 
     var body: some View {
         let checks = store.doctor?.checks ?? []
@@ -129,6 +130,43 @@ struct DoctorView: View {
                             store.refreshEgressHealth(showFeedback: false)
                         }
                     }
+
+                    // 实时诊断抽屉（折叠卡片：展开挂载、收起自动触发 .onDisappear 取消流式子进程）
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "waveform.path.ecg")
+                                .foregroundColor(DS.brandBlue)
+                                .font(.system(size: 13, weight: .semibold))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("实时诊断抽屉（只读流式自检）")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("流式采集 20 项体检 / 出口同源 / 防风控审计日志，收起或切页自动中止子进程")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Button(showDiagnosticDrawer ? "收起抽屉" : "展开抽屉") {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    showDiagnosticDrawer.toggle()
+                                }
+                            }
+                            .buttonStyle(SubtlePillButtonStyle())
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                        if showDiagnosticDrawer {
+                            Divider()
+                            DiagnosticDrawerView(scriptPath: store.serverScriptPath, bridge: store.engineBridge)
+                                .frame(minHeight: 360, maxHeight: 420)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(DS.border.opacity(0.75), lineWidth: 1)
+                                )
+                        }
+                    }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(DS.cardBg))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(DS.border, lineWidth: 1))
 
                     if !store.upstreamRepos.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {

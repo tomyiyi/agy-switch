@@ -69,9 +69,12 @@ final class SwitchStore: ObservableObject {
     @Published var egressHealth: EgressHealthPayload?
     @Published var isHealingEgress: Bool = false
 
+    let engineBridge = AgyEngineBridge()
     private let cliQueue = DispatchQueue(label: "io.agyswitch.cli.serial", qos: .userInitiated)
     private let netQueue = DispatchQueue(label: "io.agyswitch.net.probe", qos: .utility)
     private let analyticsQueue = DispatchQueue(label: "io.agyswitch.analytics", qos: .userInitiated)
+    private var stateRefreshGeneration: UInt64 = 0
+    private let refreshGenerationLock = NSLock()
     private var lastAlertedAccount: String = ""
     private var lastAlertTime: Date = .distantPast
     private var prevLowG4Accounts: Set<String> = []
@@ -105,6 +108,8 @@ final class SwitchStore: ObservableObject {
         }
         return "/usr/bin/python3"
     }
+
+    var serverScriptPath: String { scriptPath }
 
     private var scriptPath: String {
         if let res = Bundle.main.resourcePath {
@@ -430,9 +435,31 @@ final class SwitchStore: ObservableObject {
         }
     }
 
+    private func nextStateRefreshGeneration() -> UInt64 {
+        refreshGenerationLock.lock()
+        defer { refreshGenerationLock.unlock() }
+        stateRefreshGeneration &+= 1
+        return stateRefreshGeneration
+    }
+
+    private func isCurrentStateRefreshGeneration(_ generation: UInt64) -> Bool {
+        refreshGenerationLock.lock()
+        defer { refreshGenerationLock.unlock() }
+        return stateRefreshGeneration == generation
+    }
+
+    private func conciseStderrSnippet(_ stderr: String, limit: Int = 120) -> String {
+        let lastLine = stderr
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .last ?? ""
+        return lastLine.count > limit ? String(lastLine.prefix(limit)) + "…" : lastLine
+    }
+
     /// 带超时熔断与 stderr 诊断捕获的子进程调用，彻底防止 cliQueue 永久死锁
-    private func runCLISync(_ args: [String], timeoutSec: TimeInterval = 30.0) -> (data: Data?, exitCode: Int32) {
-        // 子进程输出一律落临时文件，不用 Pipe：
+    private func runCLISync(_ args: [String], timeoutSec: TimeInterval = 30.0) -> (data: Data?, stderr: String, exitCode: Int32) {
+        // 子进程输出一律落独立临时文件（stdout 与 stderr 严格分流，防止 Python 警告/堆栈污染 JSON），不用 Pipe：
         //   1) 输出常态 >32KB（--cli-status 约 30KB，--cli-analytics 到数万字节），Pipe 满即阻塞写端；
         //   2) 读线程与 terminate 之间存在「子进程已死、读端还在 wait」的假超时。
         let py = pythonPath
@@ -445,19 +472,28 @@ final class SwitchStore: ObservableObject {
             proc.arguments = [scriptPath] + args
         }
 
-        let tmpURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("agy_cli_\(UUID().uuidString).out")
-        FileManager.default.createFile(atPath: tmpURL.path, contents: nil)
-        guard let outHandle = try? FileHandle(forWritingTo: tmpURL) else {
+        let runUUID = UUID().uuidString
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agy_cli_\(runUUID).out")
+        let errURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agy_cli_\(runUUID).err")
+        FileManager.default.createFile(atPath: outURL.path, contents: nil)
+        FileManager.default.createFile(atPath: errURL.path, contents: nil)
+        defer {
+            try? FileManager.default.removeItem(at: outURL)
+            try? FileManager.default.removeItem(at: errURL)
+        }
+        guard let outHandle = try? FileHandle(forWritingTo: outURL),
+              let errHandle = try? FileHandle(forWritingTo: errURL) else {
             appendCLIDiagnosticLog("temp file unavailable args=\(args.joined(separator: " "))")
-            return (nil, -1)
+            return (nil, "", -1)
         }
         proc.standardOutput = outHandle
-        proc.standardError = outHandle
+        proc.standardError = errHandle
         proc.standardInput = FileHandle.nullDevice
         defer {
             try? outHandle.close()
-            try? FileManager.default.removeItem(at: tmpURL)
+            try? errHandle.close()
         }
 
         // 明确声明「这不是空闲时间」，压住 App Nap 把整个子进程树一起挂起
@@ -473,7 +509,7 @@ final class SwitchStore: ObservableObject {
             try proc.run()
         } catch {
             appendCLIDiagnosticLog("launch failed args=\(args.joined(separator: " ")) err=\(error.localizedDescription)")
-            return (nil, -1)
+            return (nil, error.localizedDescription, -1)
         }
 
         let waitResult = exitSem.wait(timeout: .now() + max(2.0, timeoutSec))
@@ -481,18 +517,33 @@ final class SwitchStore: ObservableObject {
             if proc.isRunning { proc.terminate() }
             _ = exitSem.wait(timeout: .now() + 1.0)
             if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
-            let tail = (try? String(contentsOf: tmpURL, encoding: .utf8)) ?? ""
+            try? outHandle.synchronize()
+            try? errHandle.synchronize()
+            try? outHandle.close()
+            try? errHandle.close()
+            let stderrText = ((try? String(contentsOf: errURL, encoding: .utf8)) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let tail = stderrText.isEmpty ? ((try? String(contentsOf: outURL, encoding: .utf8)) ?? "") : stderrText
             let msg = "CLI timeout (\(Int(timeoutSec))s) args=\(args.joined(separator: " ")) stderr=\(tail.suffix(400))"
             NSLog("[AGY Switch] %@", msg)
             appendCLIDiagnosticLog(msg)
-            return (nil, -15)
+            return (nil, stderrText, -15)
         }
 
         try? outHandle.synchronize()
+        try? errHandle.synchronize()
         try? outHandle.close()
-        let data = (try? Data(contentsOf: tmpURL)) ?? Data()
+        try? errHandle.close()
+        let data = (try? Data(contentsOf: outURL)) ?? Data()
+        let stderrText = ((try? String(contentsOf: errURL, encoding: .utf8)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let status = proc.terminationStatus
-        return (data.isEmpty ? nil : data, status)
+        if status != 0 && !stderrText.isEmpty {
+            let msg = "CLI exit=\(status) args=\(args.joined(separator: " ")) stderr=\(stderrText.suffix(400))"
+            NSLog("[AGY Switch] %@", msg)
+            appendCLIDiagnosticLog(msg)
+        }
+        return (data.isEmpty ? nil : data, stderrText, status)
     }
 
     /// 统一校验退出码与 JSON {"error": ...}，杜绝写操作静默吞错假报成功
@@ -508,9 +559,16 @@ final class SwitchStore: ObservableObject {
             guard res.exitCode == 0,
                   let data = res.data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                let errSnippet = self.conciseStderrSnippet(res.stderr)
+                if res.exitCode == 0 && !res.stderr.isEmpty {
+                    let msg = "CLI decode failed args=\(args.joined(separator: " ")) stderr=\(res.stderr.suffix(400))"
+                    NSLog("[AGY Switch] %@", msg)
+                    self.appendCLIDiagnosticLog(msg)
+                }
                 DispatchQueue.main.async {
                     self.isBusy = false
-                    let reason = res.exitCode == -15 ? "操作超时已自动熔断，请重试" : "后端执行异常 (code \(res.exitCode))"
+                    let baseReason = res.exitCode == -15 ? "操作超时已自动熔断，请重试" : "后端执行异常 (code \(res.exitCode))"
+                    let reason = errSnippet.isEmpty ? baseReason : "\(baseReason)：\(errSnippet)"
                     self.showToast("操作失败：\(reason)", kind: .error)
                 }
                 return
@@ -556,7 +614,16 @@ final class SwitchStore: ObservableObject {
             guard res.exitCode == 0,
                   let data = res.data,
                   let decoded = try? JSONDecoder().decode(DoctorPayload.self, from: data) else {
-                DispatchQueue.main.async { self.showToast("体检读取失败", kind: .error) }
+                let errSnippet = self.conciseStderrSnippet(res.stderr)
+                if res.exitCode == 0 && !res.stderr.isEmpty {
+                    let msg = "CLI decode failed args=--cli-doctor stderr=\(res.stderr.suffix(400))"
+                    NSLog("[AGY Switch] %@", msg)
+                    self.appendCLIDiagnosticLog(msg)
+                }
+                DispatchQueue.main.async {
+                    let msg = errSnippet.isEmpty ? "体检读取失败" : "体检读取失败：\(errSnippet)"
+                    self.showToast(msg, kind: .error)
+                }
                 return
             }
             DispatchQueue.main.async { self.doctor = decoded }
@@ -614,17 +681,25 @@ final class SwitchStore: ObservableObject {
     }
 
     func refresh(showFeedback: Bool = false) {
-        DispatchQueue.main.async { self.isRefreshing = true }
+        let generation = nextStateRefreshGeneration()
+        DispatchQueue.main.async {
+            guard self.isCurrentStateRefreshGeneration(generation) else { return }
+            self.isRefreshing = true
+        }
         cliQueue.async { [weak self] in
             guard let self = self else { return }
+            guard self.isCurrentStateRefreshGeneration(generation) else { return }
             let t0 = Date()
             let res = self.runCLISync(["--cli-status"], timeoutSec: 30.0)
             let cost = Date().timeIntervalSince(t0)
             NSLog("[AGY Switch] --cli-status finished exit=%d in %.2fs", res.exitCode, cost)
             guard res.exitCode == 0, let data = res.data else {
+                let errSnippet = self.conciseStderrSnippet(res.stderr)
                 DispatchQueue.main.async {
+                    guard self.isCurrentStateRefreshGeneration(generation) else { return }
                     self.isRefreshing = false
-                    let detail = res.exitCode == -15 ? "状态读取超时已熔断" : "后端引擎退出异常 (exit \(res.exitCode))"
+                    let baseDetail = res.exitCode == -15 ? "状态读取超时已熔断" : "后端引擎退出异常 (exit \(res.exitCode))"
+                    let detail = errSnippet.isEmpty ? baseDetail : "\(baseDetail)：\(errSnippet)"
                     self.lastDecodeError = "\(detail)，请检查 ~/.agy-switch/ui_cli_errors.log 或运行体检"
                     if showFeedback { self.showToast("刷新失败：\(detail)", kind: .error) }
                 }
@@ -635,10 +710,21 @@ final class SwitchStore: ObservableObject {
                 decoded = try JSONDecoder().decode(StatusPayload.self, from: data)
             } catch {
                 let snippet = String(data: data.prefix(160), encoding: .utf8) ?? ""
+                let errSnippet = self.conciseStderrSnippet(res.stderr)
+                if !res.stderr.isEmpty {
+                    let msg = "CLI decode failed args=--cli-status stderr=\(res.stderr.suffix(400))"
+                    NSLog("[AGY Switch] %@", msg)
+                    self.appendCLIDiagnosticLog(msg)
+                }
                 DispatchQueue.main.async {
+                    guard self.isCurrentStateRefreshGeneration(generation) else { return }
                     self.isRefreshing = false
-                    self.lastDecodeError = "状态解码失败：\(error.localizedDescription) \(snippet.isEmpty ? "" : "[\(snippet)]")"
-                    if showFeedback { self.showToast("状态解码失败，已显示诊断提示", kind: .error) }
+                    let stderrPart = errSnippet.isEmpty ? "" : " | stderr: \(errSnippet)"
+                    self.lastDecodeError = "状态解码失败：\(error.localizedDescription) \(snippet.isEmpty ? "" : "[\(snippet)]")\(stderrPart)"
+                    if showFeedback {
+                        let toastMsg = errSnippet.isEmpty ? "状态解码失败，已显示诊断提示" : "状态解码失败：\(errSnippet)"
+                        self.showToast(toastMsg, kind: .error)
+                    }
                 }
                 return
             }
@@ -646,6 +732,7 @@ final class SwitchStore: ObservableObject {
             fmt.dateFormat = "HH:mm:ss"
             let nowStr = fmt.string(from: Date())
             DispatchQueue.main.async {
+                guard self.isCurrentStateRefreshGeneration(generation) else { return }
                 NSLog("[AGY Switch] status decoded accounts=%d sessions=%d running=%@ cost=%.2fs",
                       decoded.accounts.count, decoded.sessions.count, decoded.running_id, cost)
                 self.lastDecodeError = ""
@@ -729,12 +816,19 @@ final class SwitchStore: ObservableObject {
         }
     }
 
-    private func handleClashActionResult(_ res: (data: Data?, exitCode: Int32), fallbackPrefix: String) {
+    private func handleClashActionResult(_ res: (data: Data?, stderr: String, exitCode: Int32), fallbackPrefix: String) {
         guard res.exitCode == 0, let data = res.data,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            let errSnippet = self.conciseStderrSnippet(res.stderr)
+            if res.exitCode == 0 && !res.stderr.isEmpty {
+                let msg = "CLI decode failed (\(fallbackPrefix)) stderr=\(res.stderr.suffix(400))"
+                NSLog("[AGY Switch] %@", msg)
+                self.appendCLIDiagnosticLog(msg)
+            }
             DispatchQueue.main.async {
                 self.isSwitchingClash = false
-                self.showToast("\(fallbackPrefix)失败：Clash 服务未响应", kind: .error)
+                let reason = errSnippet.isEmpty ? "Clash 服务未响应" : errSnippet
+                self.showToast("\(fallbackPrefix)失败：\(reason)", kind: .error)
             }
             return
         }
@@ -994,9 +1088,16 @@ final class SwitchStore: ObservableObject {
             guard res.exitCode == 0,
                   let data = res.data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                let errSnippet = self.conciseStderrSnippet(res.stderr)
+                if res.exitCode == 0 && !res.stderr.isEmpty {
+                    let msg = "CLI decode failed args=\(args.joined(separator: " ")) stderr=\(res.stderr.suffix(400))"
+                    NSLog("[AGY Switch] %@", msg)
+                    self.appendCLIDiagnosticLog(msg)
+                }
                 DispatchQueue.main.async {
                     self.isBusy = false
-                    let msg = res.exitCode == -15 ? "切换超时已熔断，请检查进程状态" : "切换失败：后端异常退出"
+                    let baseMsg = res.exitCode == -15 ? "切换超时已熔断，请检查进程状态" : "切换失败：后端异常退出"
+                    let msg = errSnippet.isEmpty ? baseMsg : "\(baseMsg)（\(errSnippet)）"
                     self.showToast(msg, kind: .error)
                     self.sendSafeNotification(message: msg, title: "AGY Switch")
                 }
