@@ -723,6 +723,46 @@ def gemini_read_last_reply() -> Dict[str, Any]:
     }
 
 
+def _resolve_lane_candidates(lane_cfg: Dict[str, Any]) -> List[str]:
+    """返回该专题跨账号的全部已知对话 ID（优先最近活跃对话，再兜底历史主对话与多号映射）。"""
+    cids: List[str] = []
+    for k in ("latest_conversation_id", "conversation_id"):
+        v = str(lane_cfg.get(k) or "").strip()
+        if v and v not in cids:
+            cids.append(v)
+    acc_map = lane_cfg.get("account_conversations")
+    if isinstance(acc_map, dict):
+        for entry in acc_map.values():
+            v = str((entry or {}).get("conversation_id") if isinstance(entry, dict) else entry or "").strip()
+            if v and v not in cids:
+                cids.append(v)
+    elif isinstance(acc_map, list):
+        for entry in acc_map:
+            v = str((entry or {}).get("conversation_id") if isinstance(entry, dict) else entry or "").strip()
+            if v and v not in cids:
+                cids.append(v)
+    return cids
+
+
+def _collect_recent_outbox_context(lane_cfg: Dict[str, Any], limit: int = 3) -> str:
+    """跨新账号自动新开专题对话时，附带本地 outbox 最近产物路径以便秒接之前进度。"""
+    outbox_str = str(lane_cfg.get("outbox_dir") or "").strip()
+    if not outbox_str:
+        return ""
+    outbox_dir = Path(outbox_str)
+    if not outbox_dir.is_dir():
+        return ""
+    try:
+        files = [p for p in outbox_dir.iterdir() if p.is_file() and not p.name.startswith(".")]
+        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        recent = [p.name for p in files[: max(1, limit)]]
+    except Exception:
+        recent = []
+    if not recent:
+        return ""
+    return f"【跨账号接力上下文：本专题已有历史产物（优先只读按需参考）：{', '.join(recent)}】\n"
+
+
 def gemini_delegate(
     prompt: str,
     lane: str = "",
@@ -745,6 +785,8 @@ def gemini_delegate(
 
         lane_cfg = None
         prev_top_chat_id = ""
+        created_new_lane_chat = False
+        matched_cid = ""
         if lane:
             reg = _load_lanes()
             lane_cfg = (reg.get("lanes") or {}).get(lane)
@@ -753,14 +795,19 @@ def gemini_delegate(
             _, tree_pre, _ = _get_tree(pid, wid, max_elements=180, timeout_ms=POLL_TIMEOUT_MS)
             pre_chats = _parse_chats(tree_pre)
             prev_top_chat_id = pre_chats[0]["id"] if pre_chats else ""
-            if (not new_chat) and lane_cfg.get("conversation_id"):
-                sw = gemini_switch_chat(lane_cfg["conversation_id"])
-                if not sw.get("ok"):
-                    gemini_new_chat()
-            else:
+            if not new_chat:
+                for cand_cid in _resolve_lane_candidates(lane_cfg):
+                    sw = gemini_switch_chat(cand_cid)
+                    if sw.get("ok"):
+                        matched_cid = cand_cid
+                        break
+            if not matched_cid:
                 gemini_new_chat()
+                created_new_lane_chat = True
+            continuity = _collect_recent_outbox_context(lane_cfg) if created_new_lane_chat else ""
             prompt = (
                 f"【专题：{lane_cfg['name']} | 本地目录：{lane_cfg['workspace_dir']} | 产物目录：{lane_cfg['outbox_dir']}】\n"
+                f"{continuity}"
                 f"{prompt}"
             )
         elif new_chat:
@@ -820,8 +867,8 @@ def gemini_delegate(
             return {"ok": False, "error": f"点击提交按钮失败: {click_res}"}
 
         started_at = time.time()
-        bound_cid = lane_cfg.get("conversation_id", "") if lane_cfg else ""
-        if lane_cfg and (new_chat or not bound_cid):
+        bound_cid = matched_cid or (lane_cfg.get("conversation_id", "") if lane_cfg else "")
+        if lane_cfg and (created_new_lane_chat or new_chat or not bound_cid):
             time.sleep(1.5)
             _, tree_post, _ = _get_tree(pid, wid, max_elements=180, timeout_ms=POLL_TIMEOUT_MS)
             post_chats = _parse_chats(tree_post)
@@ -829,8 +876,18 @@ def gemini_delegate(
                 bound_cid = post_chats[0]["id"]
                 reg = _load_lanes()
                 if lane in (reg.get("lanes") or {}):
-                    reg["lanes"][lane]["conversation_id"] = bound_cid
-                    reg["lanes"][lane]["conversation_title"] = post_chats[0]["title"]
+                    entry = reg["lanes"][lane]
+                    if not entry.get("conversation_id"):
+                        entry["conversation_id"] = bound_cid
+                        entry["conversation_title"] = post_chats[0]["title"]
+                    entry["latest_conversation_id"] = bound_cid
+                    acc_map = entry.setdefault("account_conversations", {})
+                    if isinstance(acc_map, dict):
+                        acc_map[bound_cid] = {
+                            "conversation_id": bound_cid,
+                            "conversation_title": post_chats[0]["title"],
+                            "updated_at": int(time.time()),
+                        }
                     _save_lanes(reg)
 
     if not wait:
@@ -967,19 +1024,25 @@ def gemini_collect(
     lane_cfg = (reg.get("lanes") or {}).get(lane)
     if not lane_cfg:
         return {"ok": False, "error": f"未找到专题 lane: {lane}"}
-    cid = lane_cfg.get("conversation_id") or ""
-    if not cid:
+    candidates = _resolve_lane_candidates(lane_cfg)
+    if not candidates:
         return {"ok": False, "error": f"专题 {lane} 尚未绑定对话"}
 
     started_at = time.time()
     deadline = started_at + max(5, int(timeout_sec))
+    cid = candidates[0]
     while True:
         with _ui_lock(timeout_sec=30.0):
             win = _find_gemini_window(auto_launch=False)
             if not win:
                 return {"ok": False, "error": "Gemini App 未运行"}
             pid, wid = int(win["pid"]), int(win["window_id"])
-            sw = gemini_switch_chat(cid)
+            sw: Dict[str, Any] = {"ok": False, "error": f"未找到对话: {cid}"}
+            for cand in candidates:
+                sw = gemini_switch_chat(cand)
+                if sw.get("ok"):
+                    cid = cand
+                    break
             if not sw.get("ok"):
                 return sw
             snap_light, tree_light, _ = _get_tree(pid, wid, max_elements=POLL_MAX_ELEMENTS, timeout_ms=POLL_TIMEOUT_MS)
