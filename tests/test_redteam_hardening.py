@@ -164,6 +164,18 @@ class TestRedTeamHardening(unittest.TestCase):
         )
         self.assertAlmostEqual(r3["calibrated_wbu_budget"], 20_000_000.0, places=1)
 
+    def test_detect_running_instance_clears_cache_on_pgrep_exit_1(self) -> None:
+        import subprocess
+        from unittest import mock
+
+        server._RUNNING_CACHE["ts"] = 9999999999.0
+        server._RUNNING_CACHE["val"] = ("5-tomyi0703", 12345)
+        err = subprocess.CalledProcessError(1, ["pgrep", "-fl", "Antigravity"])
+        with mock.patch.object(server.subprocess, "check_output", side_effect=err):
+            rid, pid = server.detect_running_instance(force=True)
+        self.assertEqual((rid, pid), ("", 0))
+        self.assertEqual(server._RUNNING_CACHE["val"], ("", 0))
+
 
 if __name__ == "__main__":
     unittest.main()

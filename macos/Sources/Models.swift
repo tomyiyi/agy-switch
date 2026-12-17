@@ -328,6 +328,7 @@ struct BlockedSwitchAlert: Identifiable {
     let title: String
     let message: String
     let cancelTitle: String
+    var allowForce: Bool = true
 }
 
 struct LongSessionGuard: Decodable {

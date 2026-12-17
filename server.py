@@ -447,6 +447,15 @@ def detect_running_instance(force: bool = False):
         out = subprocess.check_output(
             ["pgrep", "-fl", "Antigravity"], text=True, stderr=subprocess.DEVNULL, timeout=4.0
         )
+    except subprocess.CalledProcessError as exc:
+        # pgrep exit code 1 表示当前确实无任何 Antigravity 进程在运行，绝不能回退旧缓存造成“假活”导致切号失败！
+        if exc.returncode == 1:
+            _RUNNING_CACHE["ts"] = now
+            _RUNNING_CACHE["val"] = ("", 0)
+            return ("", 0)
+        _RUNNING_CACHE["ts"] = now
+        _RUNNING_CACHE["val"] = cached
+        return cached
     except subprocess.TimeoutExpired:
         _RUNNING_CACHE["ts"] = now
         _RUNNING_CACHE["val"] = cached
@@ -4368,20 +4377,18 @@ def perform_switch(
     4. 非登录场景自动透传原工作目录 workspace，确保切号后直接回到原项目目录。
     """
     stash_uncollected_login_if_needed(source_id or "main", target_id=target_id)
-    rid, pid = detect_running_instance()
+    rid, pid = detect_running_instance(force=True)
     if rid:
-        try:
-            subprocess.run(
-                ["/usr/bin/osascript", "-e", 'tell application "Antigravity" to quit'],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-            )
-        except Exception:
-            pass
+        # 严格按精确 PID 发送 SIGTERM 优雅退出，绝不调用 `tell application "Antigravity" to quit`
+        # （避免 macOS AppleEvents 误唤醒原生 /Applications/Antigravity.app 即 main/0702！）
+        if pid > 0:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
 
-        for _ in range(24):
-            rid, pid = detect_running_instance()
+        for _ in range(28):
+            rid, pid = detect_running_instance(force=True)
             if not rid:
                 break
             time.sleep(0.25)
@@ -4391,8 +4398,8 @@ def perform_switch(
                 os.kill(pid, signal.SIGTERM)
             except OSError:
                 pass
-            for _ in range(8):
-                rid, _ = detect_running_instance()
+            for _ in range(12):
+                rid, _ = detect_running_instance(force=True)
                 if not rid:
                     break
                 time.sleep(0.25)
@@ -7037,16 +7044,20 @@ def main():
                     except OSError:
                         continue
                 subprocess.run(["/usr/bin/pbcopy"], input=paste_text, text=True, check=False, timeout=2)
-                paste_sc = (
-                    'tell application "Antigravity" to activate\n'
-                    'delay 0.6\n'
-                    'tell application "System Events"\n'
-                    '    keystroke "n" using {command down}\n'
-                    '    delay 0.5\n'
-                    '    keystroke "v" using {command down}\n'
-                    'end tell'
-                )
-                subprocess.run(["/usr/bin/osascript", "-e", paste_sc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+                # 严格按当前真实运行的精确 PID 置前激活，绝不调用 `tell application "Antigravity" to activate`
+                # （避免隔离实例启动间隙被 macOS 误拉起原生 /Applications/Antigravity.app 即 0702！）
+                _cur_rid, _cur_pid = detect_running_instance(force=True)
+                if _cur_pid > 0:
+                    paste_sc = (
+                        f'tell application "System Events"\n'
+                        f'    set frontmost of first process whose unix id is {_cur_pid} to true\n'
+                        f'    delay 0.5\n'
+                        f'    keystroke "n" using {{command down}}\n'
+                        f'    delay 0.5\n'
+                        f'    keystroke "v" using {{command down}}\n'
+                        f'end tell'
+                    )
+                    subprocess.run(["/usr/bin/osascript", "-e", paste_sc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
             except Exception:
                 pass
             return
@@ -7841,17 +7852,20 @@ def main():
                     except Exception:
                         pass
 
+            # 本机禁用 / 外部设备专享账号硬拦截：即使传 --force 也不允许随便启动，必须先解除禁用
+            assigned_owner = str((snap.get("account_assignments") or {}).get(target["id"]) or "").strip()
+            if assigned_owner and not is_login:
+                print(json.dumps({
+                    "error": f"账号 {target['label']} ({target['id']}) 已设为「{assigned_owner}」禁用本机启动！为防跨机/Bot 并发撞车风控已硬拦截。如需在本机使用，请先在「账号与安全」右键解除禁用。",
+                    "code": "ASSIGNED_EXTERNAL_BLOCKED",
+                    "target_id": target["id"],
+                    "assigned_to": assigned_owner,
+                    "allow_force": False,
+                }, ensure_ascii=False))
+                return
+
             # 启动前出口预检与节点健康门禁：严禁自动换节点（防跨 IP 跳变），支持 --force 强制旁路
             if not args.force and not is_login:
-                assigned_owner = str((snap.get("account_assignments") or {}).get(target["id"]) or "").strip()
-                if assigned_owner:
-                    print(json.dumps({
-                        "error": f"账号 {target['id']} 已标记为「{assigned_owner}」专用，为防跨机/Bot 并发撞车风控已拦截启动；如确需在本机接管请点「仍要强制启动」",
-                        "code": "ASSIGNED_EXTERNAL_BLOCKED",
-                        "target_id": target["id"],
-                        "assigned_to": assigned_owner,
-                    }, ensure_ascii=False))
-                    return
                 egress_guard = check_egress_preflight_guard()
                 if egress_guard.get("blocked"):
                     print(json.dumps({

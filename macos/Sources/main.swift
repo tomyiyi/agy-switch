@@ -136,14 +136,22 @@ struct MainRootView: View {
         .background(LiquidAuroraCanvasBackground())
         .frame(minWidth: 780, minHeight: 580)
         .alert(item: $store.blockedSwitchAlert) { alertItem in
-            Alert(
-                title: Text(alertItem.title),
-                message: Text(alertItem.message),
-                primaryButton: .destructive(Text("仍要强制启动")) {
-                    store.switchTo(alertItem.targetId, force: true)
-                },
-                secondaryButton: .cancel(Text(alertItem.cancelTitle))
-            )
+            if alertItem.allowForce {
+                return Alert(
+                    title: Text(alertItem.title),
+                    message: Text(alertItem.message),
+                    primaryButton: .destructive(Text("仍要强制启动")) {
+                        store.switchTo(alertItem.targetId, force: true)
+                    },
+                    secondaryButton: .cancel(Text(alertItem.cancelTitle))
+                )
+            } else {
+                return Alert(
+                    title: Text(alertItem.title),
+                    message: Text(alertItem.message),
+                    dismissButton: .default(Text(alertItem.cancelTitle))
+                )
+            }
         }
     }
 

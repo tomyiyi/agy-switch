@@ -927,6 +927,34 @@ final class SwitchStore: ObservableObject {
 
     func switchTo(_ targetId: String, force: Bool = false) {
         guard !isBusy else { return }
+        // 1) 本机禁用 / 外部设备专享账号最高优先级硬拦截（无论是否 force，均强提示且不提供强启按钮）
+        if !targetId.isEmpty,
+           let targetAcc = status?.accounts.first(where: { $0.id == targetId }),
+           targetAcc.isAssignedExternal {
+            let alertTitle = "该账号已禁用本机启动"
+            let msg = "账号 \(targetAcc.label) 已设为「\(targetAcc.assignedLabel)」，为防跨机/Bot 撞车已禁止在本机启动。\n如需使用，请先在「账号与安全」右键该账号解除禁用。"
+            let cancelTitle = "知道了（保持禁用）"
+            showToast(msg, kind: .warning)
+            let hasVisibleMain = NSApp.windows.contains { !($0 is HUDWindow) && $0.isVisible }
+            if hasVisibleMain {
+                blockedSwitchAlert = BlockedSwitchAlert(
+                    targetId: targetId,
+                    title: alertTitle,
+                    message: msg,
+                    cancelTitle: cancelTitle,
+                    allowForce: false
+                )
+            } else {
+                let alert = NSAlert()
+                alert.messageText = alertTitle
+                alert.informativeText = msg
+                alert.alertStyle = .critical
+                alert.addButton(withTitle: cancelTitle)
+                NSApp.activate(ignoringOtherApps: true)
+                _ = alert.runModal()
+            }
+            return
+        }
         if !force {
             let currentId = status?.running_id ?? ""
             let lockedPair: (String, WatchLockInfo)? = {
@@ -1009,8 +1037,8 @@ final class SwitchStore: ObservableObject {
                             alertTitle = "独享 VPS 单出口账号数提醒"
                             cancelTitle = "取消（仅轮换已用号）"
                         } else if code == "ASSIGNED_EXTERNAL_BLOCKED" {
-                            alertTitle = "该账号已专用于外部设备/Bot，已拦截启动"
-                            cancelTitle = "取消（防双机撞车）"
+                            alertTitle = "该账号已禁用本机启动"
+                            cancelTitle = "知道了（保持禁用）"
                         } else if code == "EGRESS_LEAK_BLOCKED" || code == "EGRESS_SPLIT_BLOCKED" {
                             alertTitle = "检测到出口泄漏或分裂，已拦截切号"
                             cancelTitle = "取消（先一键自愈）"
@@ -1021,18 +1049,21 @@ final class SwitchStore: ObservableObject {
                             alertTitle = "代理节点异常，已拦截启动"
                             cancelTitle = "取消（去切节点）"
                         }
+                        let allowForce = (code != "ASSIGNED_EXTERNAL_BLOCKED")
                         let hasVisibleMain = NSApp.windows.contains { !($0 is HUDWindow) && $0.isVisible }
                         if hasVisibleMain {
-                            self.blockedSwitchAlert = BlockedSwitchAlert(targetId: blockedTarget, title: alertTitle, message: err, cancelTitle: cancelTitle)
+                            self.blockedSwitchAlert = BlockedSwitchAlert(targetId: blockedTarget, title: alertTitle, message: err, cancelTitle: cancelTitle, allowForce: allowForce)
                         } else {
                             let alert = NSAlert()
                             alert.messageText = alertTitle
                             alert.informativeText = err
-                            alert.alertStyle = .warning
+                            alert.alertStyle = allowForce ? .warning : .critical
                             alert.addButton(withTitle: cancelTitle)
-                            alert.addButton(withTitle: "仍要强制启动")
+                            if allowForce {
+                                alert.addButton(withTitle: "仍要强制启动")
+                            }
                             NSApp.activate(ignoringOtherApps: true)
-                            if alert.runModal() == .alertSecondButtonReturn {
+                            if allowForce && alert.runModal() == .alertSecondButtonReturn {
                                 self.switchTo(blockedTarget, force: true)
                             }
                         }
