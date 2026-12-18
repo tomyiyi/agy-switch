@@ -4226,10 +4226,13 @@ def _is_antigravity_dock_item(item: dict) -> tuple:
 def sync_dock_antigravity_icon() -> dict:
     """
     清理 macOS Dock 中的重复 Antigravity 图标：
-    - persistent-apps 中最多保留 1 个 Antigravity 图标（原地替换为 /Applications/Antigravity.app）
-    - recent-apps 中移除所有 Antigravity-*.app 包装器条目（以及已有固定图标时的主应用条目）
+    - 若 main 槽位已在 account_assignments 中禁用，则移除 Dock 中全部 Antigravity 图标（防误触原生槽位）
+    - 否则 persistent-apps 中最多保留 1 个 Antigravity 图标（原地替换为 /Applications/Antigravity.app）
+    - recent-apps 中移除所有 Antigravity-*.app 包装器条目（以及已有固定图标或 main 禁用时的主应用条目）
     """
     try:
+        snap = _read_state_snapshot()
+        main_disabled = bool(str((snap.get("account_assignments") or {}).get("main") or "").strip())
         raw = subprocess.check_output(["/usr/bin/defaults", "export", "com.apple.dock", "-"], timeout=5)
         data = plistlib.loads(raw)
         changed = False
@@ -4242,7 +4245,7 @@ def sync_dock_antigravity_icon() -> dict:
             if not is_agy:
                 new_persistent.append(item)
                 continue
-            if seen_agy:
+            if main_disabled or seen_agy:
                 removed_count += 1
                 changed = True
                 continue
@@ -4265,7 +4268,7 @@ def sync_dock_antigravity_icon() -> dict:
         new_recent = []
         for item in data.get("recent-apps", []):
             is_agy, is_wrapper = _is_antigravity_dock_item(item)
-            if is_wrapper or (is_agy and seen_agy):
+            if is_wrapper or (is_agy and (main_disabled or seen_agy)):
                 removed_count += 1
                 changed = True
                 continue
@@ -4285,7 +4288,12 @@ def sync_dock_antigravity_icon() -> dict:
                 stderr=subprocess.DEVNULL,
                 timeout=5,
             )
-        return {"ok": True, "changed": changed, "removed_duplicates": removed_count}
+        return {
+            "ok": True,
+            "changed": changed,
+            "removed_duplicates": removed_count,
+            "main_disabled": main_disabled,
+        }
     except Exception as e:
         return {"ok": False, "changed": False, "error": str(e)}
 

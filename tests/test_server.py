@@ -1232,31 +1232,106 @@ class TestAgySwitchEngine(unittest.TestCase):
             ],
         }
         raw_plist = plistlib.dumps(sample_dock, fmt=plistlib.FMT_BINARY)
-        with mock.patch("subprocess.check_output", return_value=raw_plist), \
-             mock.patch("subprocess.run") as run_mock:
-            res = server.sync_dock_antigravity_icon()
+        with tempfile.TemporaryDirectory() as td:
+            empty_state = Path(td) / "state.json"
+            with mock.patch.object(server, "STATE_FILE", empty_state), \
+                 mock.patch("subprocess.check_output", return_value=raw_plist), \
+                 mock.patch("subprocess.run") as run_mock:
+                res = server.sync_dock_antigravity_icon()
 
-        self.assertTrue(res["ok"])
-        self.assertTrue(res["changed"])
-        self.assertEqual(run_mock.call_count, 2)
-        imported = plistlib.loads(run_mock.call_args_list[0].kwargs["input"])
-        self.assertEqual(len(imported["persistent-apps"]), 2)
-        self.assertEqual(imported["persistent-apps"][0]["tile-data"]["file-label"], "AGY Switch")
-        agy_td = imported["persistent-apps"][1]["tile-data"]
-        self.assertEqual(agy_td["bundle-identifier"], "com.google.antigravity")
-        self.assertEqual(agy_td["file-label"], "Antigravity")
-        self.assertEqual(agy_td["file-data"]["_CFURLString"], "file:///Applications/Antigravity.app/")
-        self.assertNotIn("book", agy_td)
-        self.assertEqual(imported["recent-apps"], [])
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["changed"])
+            self.assertEqual(run_mock.call_count, 2)
+            imported = plistlib.loads(run_mock.call_args_list[0].kwargs["input"])
+            self.assertEqual(len(imported["persistent-apps"]), 2)
+            self.assertEqual(imported["persistent-apps"][0]["tile-data"]["file-label"], "AGY Switch")
+            agy_td = imported["persistent-apps"][1]["tile-data"]
+            self.assertEqual(agy_td["bundle-identifier"], "com.google.antigravity")
+            self.assertEqual(agy_td["file-label"], "Antigravity")
+            self.assertEqual(agy_td["file-data"]["_CFURLString"], "file:///Applications/Antigravity.app/")
+            self.assertNotIn("book", agy_td)
+            self.assertEqual(imported["recent-apps"], [])
 
-        # Already normalized -> no-op, no defaults import or killall Dock
-        clean_raw = plistlib.dumps(imported, fmt=plistlib.FMT_BINARY)
-        with mock.patch("subprocess.check_output", return_value=clean_raw), \
-             mock.patch("subprocess.run") as run_mock2:
-            res2 = server.sync_dock_antigravity_icon()
-        self.assertTrue(res2["ok"])
-        self.assertFalse(res2["changed"])
-        run_mock2.assert_not_called()
+            # Already normalized -> no-op, no defaults import or killall Dock
+            clean_raw = plistlib.dumps(imported, fmt=plistlib.FMT_BINARY)
+            with mock.patch.object(server, "STATE_FILE", empty_state), \
+                 mock.patch("subprocess.check_output", return_value=clean_raw), \
+                 mock.patch("subprocess.run") as run_mock2:
+                res2 = server.sync_dock_antigravity_icon()
+            self.assertTrue(res2["ok"])
+            self.assertFalse(res2["changed"])
+            run_mock2.assert_not_called()
+
+    def test_sync_dock_antigravity_icon_removes_all_when_main_disabled(self):
+        import plistlib
+        with tempfile.TemporaryDirectory() as td:
+            state_file = Path(td) / "state.json"
+            state_file.write_text(
+                json.dumps({"account_assignments": {"main": "已禁用 · 0702勿在本机启动"}}),
+                encoding="utf-8",
+            )
+            sample_dock = {
+                "persistent-apps": [
+                    {
+                        "tile-type": "file-tile",
+                        "tile-data": {
+                            "file-label": "AGY Switch",
+                            "bundle-identifier": "io.agyswitch.app",
+                            "file-data": {"_CFURLString": "file:///Applications/AGY%20Switch.app/", "_CFURLStringType": 15},
+                        },
+                    },
+                    {
+                        "tile-type": "file-tile",
+                        "tile-data": {
+                            "file-label": "Antigravity",
+                            "bundle-identifier": "com.google.antigravity",
+                            "file-data": {"_CFURLString": "file:///Applications/Antigravity.app/", "_CFURLStringType": 15},
+                        },
+                    },
+                    {
+                        "tile-type": "file-tile",
+                        "tile-data": {
+                            "file-label": "Antigravity-3-acct03",
+                            "bundle-identifier": "com.google.antigravity.instance.3-acct03",
+                            "file-data": {"_CFURLString": "file://~/Desktop/Antigravity-3-acct03.app/", "_CFURLStringType": 15},
+                        },
+                    },
+                ],
+                "recent-apps": [
+                    {
+                        "tile-type": "file-tile",
+                        "tile-data": {
+                            "file-label": "Antigravity",
+                            "bundle-identifier": "com.google.antigravity",
+                            "file-data": {"_CFURLString": "file:///Applications/Antigravity.app/", "_CFURLStringType": 15},
+                        },
+                    },
+                ],
+            }
+            raw_plist = plistlib.dumps(sample_dock, fmt=plistlib.FMT_BINARY)
+            with mock.patch.object(server, "STATE_FILE", state_file), \
+                 mock.patch("subprocess.check_output", return_value=raw_plist), \
+                 mock.patch("subprocess.run") as run_mock:
+                res = server.sync_dock_antigravity_icon()
+
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["changed"])
+            self.assertTrue(res["main_disabled"])
+            self.assertEqual(run_mock.call_count, 2)
+            imported = plistlib.loads(run_mock.call_args_list[0].kwargs["input"])
+            self.assertEqual(len(imported["persistent-apps"]), 1)
+            self.assertEqual(imported["persistent-apps"][0]["tile-data"]["file-label"], "AGY Switch")
+            self.assertEqual(imported["recent-apps"], [])
+
+            clean_raw = plistlib.dumps(imported, fmt=plistlib.FMT_BINARY)
+            with mock.patch.object(server, "STATE_FILE", state_file), \
+                 mock.patch("subprocess.check_output", return_value=clean_raw), \
+                 mock.patch("subprocess.run") as run_mock2:
+                res2 = server.sync_dock_antigravity_icon()
+            self.assertTrue(res2["ok"])
+            self.assertFalse(res2["changed"])
+            self.assertTrue(res2["main_disabled"])
+            run_mock2.assert_not_called()
 
     def test_perform_switch_isolated_app_runs_launcher_directly(self):
         import subprocess
